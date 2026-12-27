@@ -144,6 +144,7 @@ The goal is 10 ms for the deepest crowd on the RTX 3050. More passes alone won't
   little different.
 - **Reading each block's header only once made rays slower.** The shader reads it again for every
   voxel, even in the same block. Keeping it in a variable cost 4 to 5% on the M1 Max.
+- **More ways to speed up rays** are in [Seven ways to draw and bake faster](speedups.md).
 - **Coarser voxels in the farther slices** could help, because most of them are hidden. This hasn't
   been tried, and it would change the image.
 
