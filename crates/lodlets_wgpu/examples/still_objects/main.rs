@@ -116,8 +116,9 @@ struct Args {
     view: Place,
     /// See [`FrameSettings::crowds`].
     crowds: bool,
-    /// Maximum number of passes to draw the camera's voxels.
-    /// See [`FrameSettings::voxel_passes`] for the default and how this affects performance.
+    /// Limit how many passes the camera uses to draw voxels (up to 8).
+    /// Omit `--passes` for the default of 1 on Metal and 4 elsewhere. Use 1 to draw nearby
+    /// voxels first in a single pass. Use 0 to skip sorting by distance, even for shadows.
     passes: Option<usize>,
     /// The most twigs in each part of the leaves. All of them share one part if this is `None`.
     split: Option<u32>,

@@ -904,7 +904,8 @@ struct Lists {
     /// Range of those rows for each view, counted in the same way.
     spread_ranges: Vec<Range<usize>>,
     draws: Vec<Draw>,
-    /// List offset, sampling phase and the app's two words for each draw.
+    /// Each draw stores its offset into the index list, the sampling phase and two values
+    /// supplied by the app for this view.
     starts: Vec<[u32; 4]>,
     items: u64,
     entries: u64,
@@ -912,11 +913,16 @@ struct Lists {
 }
 
 impl Lists {
-    /// Supply a far mesh tag or [`NONE`] per object. `seen(view, object)` must include
-    /// every object whose voxels could be visible in that view. `cuts` specifies the depths that
-    /// divide each view into slices. `marks` holds each view's sampling phase and then the app's
-    /// two words. `passes` limits camera passes from near to far. Each slice has one list per
-    /// buffer and format combination (`kinds` in total).
+    /// Builds draw lists for the camera and shadow maps. For each object, supply its distant
+    /// mesh tag or [`NONE`] in `far`. Return true from `seen(view, object)` whenever the object's
+    /// voxels might be visible in that view.
+    ///
+    /// For each view, `cuts` gives the depths that divide it into slices. Each slice has
+    /// `kinds` lists, one per buffer and format combination. `passes` limits how many passes
+    /// the camera uses to draw these slices from near to far.
+    ///
+    /// Each entry in `marks` holds the view's sampling phase, which shifts the sample pattern
+    /// between frames, followed by two values supplied by the app.
     ///
     /// Returns an error if a list is too long for the device.
     fn new(

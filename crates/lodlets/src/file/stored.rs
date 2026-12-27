@@ -176,8 +176,8 @@ impl StoredVoxels {
         pinned(self.levels.iter().map(|l| l.entry.bounds.is_none()))
     }
 
-    /// Whether the coarsest voxels are opaque. Returns `None` if they are still in the file or in
-    /// a compact format.
+    /// Checks whether every voxel in the coarsest nonempty level blocks light.
+    /// Returns `None` if the selected level is unloaded or uses compact storage.
     pub(crate) fn is_opaque(&self) -> Option<bool> {
         let level = &self.levels[self.coarsest()];
         let words = level.words().filter(|_| !level.packed())?;

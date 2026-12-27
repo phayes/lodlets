@@ -230,8 +230,8 @@ fn anchor(m: mat4x4f, lower: vec3f) -> u32 {
     return bitcast<u32>(cell.x) + 65537u * bitcast<u32>(cell.y);
 }
 
-// Count the empty cells between the grid's faces and the voxels. Round towards too few, because
-// positions far from the model's origin are less exact.
+// Count the empty cells that rays can skip at each end of each axis. Far from the model origin,
+// coordinates lose precision. Round conservatively so rays still check cells near the boundary.
 fn empty_cells(level: Level) -> vec2u {
     let below = vec3u(max(floor((level.low - level.lower) / level.edge + 0.2), vec3f(0.)));
     let end = vec3u(max(ceil((level.high - level.lower) / level.edge - 0.2), vec3f(0.)));

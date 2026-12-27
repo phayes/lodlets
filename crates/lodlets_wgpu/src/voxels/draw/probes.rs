@@ -127,7 +127,7 @@ fn handoff_covers_partial_workgroups_and_uses_authored_spacing() {
     }
 }
 
-/// Compiles a shader from `tests/custom`.
+/// Compiles `tests/custom/<module>.wesl` to WGSL with the LODlets shader imports available.
 fn custom(module: &str) -> String {
     let mut resolver =
         wesl::resolver::StandardResolver::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/custom"));
@@ -145,7 +145,8 @@ fn custom(module: &str) -> String {
 #[ignore = "uses a native wgpu adapter"]
 fn packed_margins_never_hide_a_voxel() {
     let (device, queue) = open();
-    // Different numbers on every side reveal swapped axes. The last ones are too large to store.
+    // Distinct counts on all six sides catch swapped axes or ends. Also check that zero margins
+    // keep the whole grid and that counts above 1023 leave extra empty cells in the search area.
     let counts = [
         [[1u32, 2, 3, 0], [4, 5, 6, 0]],
         [[0; 4]; 2],

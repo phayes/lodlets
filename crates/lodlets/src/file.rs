@@ -299,15 +299,18 @@ impl ModelFile {
         })
     }
 
-    /// Makes a one-part voxel model with no source triangles or placements. Its policy says whether
-    /// the voxels are opaque.
+    /// Creates a model with one part made entirely of voxels, with no triangles or placements.
+    ///
+    /// The renderer uses the coarsest nonempty level to decide whether to optimise for voxels
+    /// that block all light. If that level is unloaded or stored in compact form, the model
+    /// defaults to `solid = true`. This hint affects drawing speed without changing the voxels.
     pub fn from_voxels(voxels: StoredVoxels) -> Result<Self> {
         let levels = voxels.levels();
         let mut policy = ModelConfig::default().policy(None);
         policy.lod = Use::Voxlets.into();
         policy.fit = levels[0].entry.fit;
         policy.compact = levels.iter().any(StoredLevel::packed);
-        // See-through voxels take much longer to draw if they are marked as opaque.
+        // The solid hint can slow down drawing when rays pass through many translucent voxels.
         policy.solid = voxels.is_opaque().unwrap_or(policy.solid);
         let part = Part {
             tag: None,

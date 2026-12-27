@@ -16,7 +16,7 @@ public fn line(item:Instance,xy:vec2f,z:f32)->Line {
     let far=view.world*vec4f(xy,0.,1.);
     return Line(item.inv*(far+z*view.world[2]),item.inv*far);
 }
-// Limit a ray to the part of the grid that can contain voxels.
+// Keep the ray's distance limit `stop` and skip empty space around the edges of the grid.
 public fn occupied_bounds(item:Instance,stop:f32)->RayBounds {
     let own=extent(item);
     return RayBounds(own.low,own.high,stop);

@@ -51,7 +51,7 @@ fn solid_voxels_block_about_as_much_light() {
         };
         let [translucent, solid] = [false, true].map(bake);
 
-        // A model made from the voxels knows which ones are solid.
+        // Check that the model infers the original solid setting from the baked voxels.
         for (level, expected) in [(&translucent, false), (&solid, true)] {
             let voxels = Voxels::new([0; 16], vec![level.clone()]).unwrap();
             let voxels = lodlets::StoredVoxels::new(&voxels, false);

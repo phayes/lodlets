@@ -104,7 +104,8 @@ fn a_voxel_model_knows_whether_it_is_opaque() {
         edge: 0.1,
     };
     let dense = 10_000f32.to_bits();
-    // 10,000 on every axis in half precision, then on all but one.
+    // Each 0x70e2 stores 10,000 as a 16-bit float. The second voxel lets light through
+    // along the z axis, so it should count as translucent.
     let sheet = [[0x70e2_70e2, 0x70e2], [0x70e2_70e2, 0]];
     for (fit, [a, b], opaque) in [
         (Fit::Scalar, [dense, 0], true),
@@ -114,7 +115,8 @@ fn a_voxel_model_knows_whether_it_is_opaque() {
     ] {
         let mut record = CELL;
         (record[4], record[5]) = (a, b);
-        // The finer voxels are the opposite, because only the coarsest ones decide.
+        // Give the finer level the opposite opacity to check that only the coarsest
+        // nonempty level sets the model's solid flag.
         let mut other = CELL;
         if !opaque {
             (other[4], other[5]) = match fit {
