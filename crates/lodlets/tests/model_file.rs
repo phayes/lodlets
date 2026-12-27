@@ -97,6 +97,43 @@ fn saved(voxels: &StoredVoxels) -> Vec<u8> {
 }
 
 #[test]
+fn a_voxel_model_knows_whether_it_is_opaque() {
+    let grid = Grid {
+        dims: UVec3::splat(4),
+        lower: Vec3::ZERO,
+        edge: 0.1,
+    };
+    let dense = 10_000f32.to_bits();
+    // 10,000 on every axis in half precision, then on all but one.
+    let sheet = [[0x70e2_70e2, 0x70e2], [0x70e2_70e2, 0]];
+    for (fit, [a, b], opaque) in [
+        (Fit::Scalar, [dense, 0], true),
+        (Fit::Scalar, [CELL[4], 0], false),
+        (Fit::Directional, sheet[0], true),
+        (Fit::Directional, sheet[1], false),
+    ] {
+        let mut record = CELL;
+        (record[4], record[5]) = (a, b);
+        // The finer voxels are the opposite, because only the coarsest ones decide.
+        let mut other = CELL;
+        if !opaque {
+            (other[4], other[5]) = match fit {
+                Fit::Scalar => (dense, 0),
+                Fit::Directional => (sheet[0][0], sheet[0][1]),
+            };
+        }
+        for compact in [false, true] {
+            let fine = Level::pack(grid, fit, [(3, other)]).unwrap();
+            let coarse = Level::pack(cluster_grid(grid), fit, [(0, record)]).unwrap();
+            let voxels = Voxels::new([7; 16], vec![fine, coarse]).unwrap();
+            let model = ModelFile::from_voxels(StoredVoxels::new(&voxels, compact)).unwrap();
+            let solid = model.layout().parts[0].policy.solid;
+            assert_eq!(solid, opaque, "{fit:?}, {a:x} {b:x}");
+        }
+    }
+}
+
+#[test]
 fn a_voxel_model_has_finite_bounds_without_reading_finer_levels() {
     // Each level contributes a different extreme. Neither fills the whole grid.
     let fine = Grid {

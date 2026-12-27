@@ -299,13 +299,16 @@ impl ModelFile {
         })
     }
 
-    /// Makes a one-part voxel model with no source triangles or placements.
+    /// Makes a one-part voxel model with no source triangles or placements. Its policy says whether
+    /// the voxels are opaque.
     pub fn from_voxels(voxels: StoredVoxels) -> Result<Self> {
         let levels = voxels.levels();
         let mut policy = ModelConfig::default().policy(None);
         policy.lod = Use::Voxlets.into();
         policy.fit = levels[0].entry.fit;
         policy.compact = levels.iter().any(StoredLevel::packed);
+        // See-through voxels take much longer to draw if they are marked as opaque.
+        policy.solid = voxels.is_opaque().unwrap_or(policy.solid);
         let part = Part {
             tag: None,
             policy,

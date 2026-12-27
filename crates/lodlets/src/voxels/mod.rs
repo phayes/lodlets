@@ -121,6 +121,29 @@ pub struct Level {
     words: Vec<u32>,
 }
 
+/// The density that solid mode gives to voxels of this size. Must match `finished` in
+/// `field.wesl`.
+pub(crate) fn opaque_rate(edge: f32) -> f32 {
+    /// Optical depth across an opaque cell.
+    const OPAQUE: f32 = 1000.;
+    (OPAQUE / edge).min(f16::MAX.to_f32())
+}
+
+/// Whether every voxel is as dense as those that the baker makes in solid mode. Also true if
+/// there are none. Pass the grid, fit and [`Level::words`] of one level.
+pub(crate) fn all_opaque(grid: Grid, fit: Fit, words: &[u32]) -> bool {
+    // Allow for rounding to half precision.
+    let least = 0.99 * opaque_rate(grid.edge);
+    let records = &words[grid.cells() as usize / 64 * 3..];
+    records.chunks_exact(fit.stride()).all(|r| match fit {
+        Fit::Scalar => f32::from_bits(r[4]) >= least,
+        Fit::Directional => {
+            let [x, y] = pair(r[4]);
+            x.min(y).min(pair(r[5])[0]) >= least
+        }
+    })
+}
+
 fn pair(x: u32) -> [f32; 2] {
     [x as u16, (x >> 16) as u16].map(|v| f16::from_bits(v).to_f32())
 }

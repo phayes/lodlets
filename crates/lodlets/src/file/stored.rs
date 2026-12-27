@@ -5,7 +5,7 @@ use super::{
     ranges::RangeSource,
 };
 use crate::voxels::{
-    Error, Level, MAX_LEVELS, Result, Voxels,
+    Error, Level, MAX_LEVELS, Result, Voxels, all_opaque,
     encoding::{Encoding, Profile},
 };
 use std::{fmt, sync::Arc};
@@ -174,6 +174,14 @@ impl StoredVoxels {
     /// Index of the coarsest size that has any voxels, or of the coarsest one if all are empty.
     pub fn coarsest(&self) -> usize {
         pinned(self.levels.iter().map(|l| l.entry.bounds.is_none()))
+    }
+
+    /// Whether the coarsest voxels are opaque. Returns `None` if they are still in the file or in
+    /// a compact format.
+    pub(crate) fn is_opaque(&self) -> Option<bool> {
+        let level = &self.levels[self.coarsest()];
+        let words = level.words().filter(|_| !level.packed())?;
+        Some(all_opaque(level.entry.grid, level.entry.fit, words))
     }
 
     /// Returns `None` if some voxels are still in the file or in a compact format.

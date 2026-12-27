@@ -28,8 +28,6 @@ pub(super) struct Cell {
 pub(super) fn solid(grid: Grid, fit: Fit, seed: u32, id: u32, cell: Cell) -> [u32; 6] {
     /// Scales the density that decides how many cells to keep.
     const SHARE: f32 = 0.55;
-    /// Optical depth across an opaque cell.
-    const OPAQUE: f32 = 1000.;
 
     let mut record = cell.record;
     let half = |word: u32| f16::from_bits(word as u16).to_f32();
@@ -42,7 +40,7 @@ pub(super) fn solid(grid: Grid, fit: Fit, seed: u32, id: u32, cell: Cell) -> [u3
     };
 
     let chance = 1. - (-SHARE * density * grid.edge).exp();
-    let opaque = (OPAQUE / grid.edge).min(65504.);
+    let opaque = crate::voxels::opaque_rate(grid.edge);
     let stays = cell.filled || jitter(seed ^ id.wrapping_mul(0x9e3779b9)) < chance;
     let [first, second] = match (stays, fit) {
         (false, _) => [0; 2],
