@@ -13,9 +13,25 @@ public struct Instance {
     // `custom` holds two unsigned integers supplied by the app for this object.
     model:mat4x4f, inv:mat4x4f, old:mat3x4f, shift:u32, nearest:f32, custom:vec2u,
     rect:vec4f, lower:vec3f, edge:f32, dims:vec3u, flags:u32,
-    // `field` is the voxel buffer offset in 32-bit words. The app supplies the same pair of
-    // `words` for every object in this view.
-    seed:u32, field:u32, words:vec2u,
+    // `field` is the voxel buffer offset in 32-bit words. `margins` counts the empty cells around
+    // the voxels. Fill it with `pack_margins`, or use zero to search the whole grid.
+    seed:u32, field:u32, margins:vec2u,
+}
+const MOST_MARGIN:u32=1023u;
+// Pack how many cells are empty below and above the voxels along each axis. Rays skip them. Counts
+// above 1023 are safe, but rays skip only 1023 cells.
+public fn pack_margins(below:vec3u,above:vec3u)->vec2u {
+    let a=min(below,vec3u(MOST_MARGIN));
+    let b=min(above,vec3u(MOST_MARGIN));
+    return vec2u(a.x|(a.y<<10u)|(a.z<<20u),b.x|(b.y<<10u)|(b.z<<20u));
+}
+// Opposite corners of a box in object units, relative to `Instance.lower`.
+public struct Extent { low:vec3f, high:vec3f }
+// Return the part of the grid that can contain voxels.
+public fn extent(item:Instance)->Extent {
+    let below=(item.margins.xxx>>vec3u(0u,10u,20u))&vec3u(MOST_MARGIN);
+    let above=(item.margins.yyy>>vec3u(0u,10u,20u))&vec3u(MOST_MARGIN);
+    return Extent(item.edge*vec3f(below),item.edge*vec3f(item.dims-above));
 }
 // Set in an instance's flags to show its voxels in `VOXEL_PAINT`.
 public const PAINTED_VOXELS:u32=2u;

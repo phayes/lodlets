@@ -1,7 +1,7 @@
 // Draw a combined model's voxels into Bevy's G-buffer and shadow maps.
 import package::bevy::{DepthOutput, gbuffer};
-import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit};
-import lodlets::voxlets::items;
+import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit, view_words};
+@if(recolor) import lodlets::voxlets::items;
 @if(recolor) import lodlets::scene::PAINTED_VOXELS;
 
 // With the feature `recolor`, append an app's `recolor` to the compiled shader:
@@ -36,7 +36,7 @@ fn output(in: Box, hit: VoxelHit) -> DepthOutput {
     if (items[in.item].flags & PAINTED_VOXELS) == 0u {
         color = max(recolor(color, hit.world, n, items[in.item].custom, values), vec3f());
     }
-    let words = gbuffer(color, n, items[in.item].words);
+    let words = gbuffer(color, n, view_words(in));
     return DepthOutput(hit.depth, words, 1u, vec4f(n * 0.5 + 0.5, 1.), hit.motion);
 }
 

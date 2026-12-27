@@ -2,7 +2,7 @@
 // each shadow map after setting each part's voxel share. Models and voxel sizes can share a draw
 // list when they use the same buffer and format.
 import lodlets::selection::{projected_scale, level_fits, far_eligible};
-import lodlets::scene::{CASTS, Instance, REST, Row, SOLID, far_seed, follow, part_seed};
+import lodlets::scene::{CASTS, Instance, REST, Row, SOLID, far_seed, follow, pack_margins, part_seed};
 
 const NONE: u32 = 0xffffffffu;
 public const THREADS: u32 = 64u;
@@ -61,8 +61,6 @@ public struct Eye {
     viewport: vec4f,
     // Ray origin in world space. A zero w indicates parallel rays.
     origin: vec4f,
-    // Two numbers that the app chose in `Formats::words`.
-    words: vec2u,
     phase: u32,
     // Keeps the pattern of samples fixed to the object instead of the screen.
     anchored: u32,
@@ -232,6 +230,14 @@ fn anchor(m: mat4x4f, lower: vec3f) -> u32 {
     return bitcast<u32>(cell.x) + 65537u * bitcast<u32>(cell.y);
 }
 
+// Count the empty cells between the grid's faces and the voxels. Round towards too few, because
+// positions far from the model's origin are less exact.
+fn empty_cells(level: Level) -> vec2u {
+    let below = vec3u(max(floor((level.low - level.lower) / level.edge + 0.2), vec3f(0.)));
+    let end = vec3u(max(ceil((level.high - level.lower) / level.edge - 0.2), vec3f(0.)));
+    return pack_margins(below, level.dims - min(end, level.dims));
+}
+
 // List visible parts with a nonzero voxel share. Use one workgroup for every THREADS objects in
 // this view.
 @compute @workgroup_size(THREADS)
@@ -330,7 +336,7 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
             object.world, object.inverse, mat3x4f(previous[0], previous[1], previous[2]),
             select(0u, anchor(m, finest.lower), eye.anchored != 0u), bounds.nearest, object.custom,
             bounds.rect, level.lower, level.edge, level.dims, (own << 16u) | (part.flags & (DIRECTIONAL | SOLID)) | eye.paint | rest | select(0u, CASTS, eye.shadow != 0u),
-            seed, level.field, eye.words,
+            seed, level.field, empty_cells(level),
         );
         let depth = vec4f(clamp(bounds.nearest, 0., 1.));
         let behind = vec4u(depth < eye.cuts[0]) + vec4u(depth < eye.cuts[1]);

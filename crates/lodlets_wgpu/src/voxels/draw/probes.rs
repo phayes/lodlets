@@ -127,20 +127,49 @@ fn handoff_covers_partial_workgroups_and_uses_authored_spacing() {
     }
 }
 
-#[test]
-#[ignore = "uses a native wgpu adapter"]
-fn trace_finds_cells_at_nonzero_offsets() {
-    let (device, queue) = open();
+/// Compiles a shader from `tests/custom`.
+fn custom(module: &str) -> String {
     let mut resolver =
         wesl::resolver::StandardResolver::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/custom"));
     for package in lodlets_wesl::shader_packages() {
         resolver.add_package(package);
     }
-    let source = wesl::Compiler::new(Default::default())
+    wesl::Compiler::new(Default::default())
         .with_resolver(resolver)
-        .compile_module(&"package::trace".parse().unwrap())
+        .compile_module(&format!("package::{module}").parse().unwrap())
         .unwrap()
-        .to_string();
+        .to_string()
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn packed_margins_never_hide_a_voxel() {
+    let (device, queue) = open();
+    // Different numbers on every side reveal swapped axes. The last ones are too large to store.
+    let counts = [
+        [[1u32, 2, 3, 0], [4, 5, 6, 0]],
+        [[0; 4]; 2],
+        [[1023, 1024, 0, 0], [2000, 1022, 4000, 0]],
+    ];
+    let cells = compute_words(
+        &device,
+        &queue,
+        &custom("margins"),
+        "probe",
+        &[(5, U::STORAGE, bytemuck::cast_slice(&counts))],
+        (6, &[0; 18]),
+        1,
+    );
+    assert_eq!(cells[..6], [1, 2, 3, 4092, 4091, 4090]);
+    assert_eq!(cells[6..12], [0, 0, 0, 4096, 4096, 4096]);
+    assert_eq!(cells[12..], [1023, 1023, 0, 3073, 3074, 3073]);
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn trace_finds_cells_at_nonzero_offsets() {
+    let (device, queue) = open();
+    let source = custom("trace");
     let grid = Grid {
         lower: Vec3::ZERO,
         edge: 1.,
