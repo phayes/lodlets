@@ -611,7 +611,7 @@ pub fn settings(quality: ViewQuality) -> FrameSettings {
         paint: false,
         store_shadows: false,
         crowds: true,
-        voxel_passes: 4,
+        voxel_passes: None,
         list_bytes: 64 << 20,
     }
 }

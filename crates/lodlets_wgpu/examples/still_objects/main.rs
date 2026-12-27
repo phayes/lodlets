@@ -116,9 +116,9 @@ struct Args {
     view: Place,
     /// See [`FrameSettings::crowds`].
     crowds: bool,
-    /// Maximum number of passes to draw the camera's voxels. Defaults to 4.
-    /// See [`FrameSettings::voxel_passes`] for how this affects performance.
-    passes: usize,
+    /// Maximum number of passes to draw the camera's voxels.
+    /// See [`FrameSettings::voxel_passes`] for the default and how this affects performance.
+    passes: Option<usize>,
     /// The most twigs in each part of the leaves. All of them share one part if this is `None`.
     split: Option<u32>,
     /// Smallest voxel width for a whole tree. `None` keeps the trunk and leaves separate.
@@ -213,7 +213,7 @@ impl Args {
                 }
                 "--frames" => own.frames = value.parse()?,
                 "--models" => own.models = value.parse()?,
-                "--passes" => own.passes = value.parse()?,
+                "--passes" => own.passes = Some(value.parse()?),
                 "--split" => own.split = Some(value.parse()?),
                 "--shared" => own.shared = Some(value.parse()?),
                 "--coarser" => own.coarser = value.parse()?,

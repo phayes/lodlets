@@ -101,8 +101,9 @@ struct Args {
     still: bool,
     /// Limit voxel drawing passes for the camera. Values above 8 have no further effect.
     /// Use 1 for a single pass from near to far or 0 for no particular order, even in shadow maps.
-    #[arg(long, default_value_t = LodDrawSettings::default().voxel_passes)]
-    passes: usize,
+    /// Omit it to let LODlets choose for this GPU.
+    #[arg(long)]
+    passes: Option<usize>,
 }
 
 fn add(world: &mut World, voxels: StoredVoxels) -> Result<Handle<LodModelAsset>> {

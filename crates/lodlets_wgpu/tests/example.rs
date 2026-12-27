@@ -769,8 +769,9 @@ fn trees_look_the_same_in_slices() {
     if early.is_none() {
         eprintln!("this device lacks early depth tests");
     }
-    let devices = [0, 1, 4, 8].map(|allowed| (allowed, &plain)).into_iter();
-    let devices = devices.chain(early.iter().map(|own| (4, own)));
+    let limits = [Some(0), Some(1), Some(4), Some(8), None];
+    let devices = limits.map(|allowed| (allowed, &plain)).into_iter();
+    let devices = devices.chain(early.iter().map(|own| (Some(4), own)));
     let mut apps: Vec<_> = devices
         .map(|(allowed, own)| (allowed, own, start(&own.0, &own.1)))
         .collect();
@@ -832,10 +833,14 @@ fn trees_look_the_same_in_slices() {
         }
     }
     eprintln!("slices, passes and split images: {used:?}, {worst:?} pixels at worst");
-    for ((allowed, ..), (slices, passes, split)) in apps.iter().zip(&used).skip(1) {
-        assert_eq!((slices, passes), (&8, allowed));
+    for ((allowed, own, _), (slices, passes, split)) in apps.iter().zip(&used).skip(1) {
+        let allowed = allowed.unwrap_or(match own.0.adapter_info().backend {
+            w::Backend::Metal => 1,
+            _ => 4,
+        });
+        assert_eq!((*slices, *passes), (8, allowed));
         // Views with few trees should take just one pass, even with a higher limit.
-        assert!(*allowed == 1 || (5..80).contains(split), "{split} images");
+        assert!(allowed == 1 || (5..80).contains(split), "{split} images");
     }
     // Allow a few pixels to differ due to rounding.
     assert!(worst.iter().all(|&own| own < 30));

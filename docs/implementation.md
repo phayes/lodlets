@@ -73,8 +73,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 
 `LodDrawSettings` has a few settings for all cameras: how the random pattern changes between
 frames, whether shadows are stored for reuse, whether to skip voxels behind other objects, and how
-many passes the voxels of dense crowds take. The defaults suit most apps. On Apple's GPUs, try
-[`voxel_passes: 1`](dense-crowds.md#how-many-passes) in open landscapes.
+[many passes](dense-crowds.md#how-many-passes) the voxels of dense crowds take. The defaults suit
+most apps. On Apple's GPUs, try `voxel_passes: Some(4)` if your scenes are always dense crowds.
 
 ### Voxels without triangles
 
