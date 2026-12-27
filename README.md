@@ -17,30 +17,17 @@ and still see gaps in the canopy across a valley.
 
 LODlets has four levels of APIs:
 
-1. A WESL shader toolkit for building your own LOD system with meshlets, voxlets and lodlets.
-2. A general purpose Rust toolkit.
-3. A more specialized wgpu crate, but still pretty general.
-4. `bevy_lodlets`, a ready-to-use plugin for Bevy.
+1. A [WESL shader toolkit](docs/shaders.md) for building your own LOD system with meshlets, voxlets and lodlets.
+2. A general purpose [Rust crate `lodlets`](docs/rust.md).
+3. A more specialized [wgpu crate](docs/renderer.md), but still pretty general.
+4. A ready-to-use [bevy plugin](docs/implementation.md).
 
-| What do you want to control? | Start here | Try it |
-| --- | --- | --- |
-| Your own shaders, buffers, selection and draw calls | [WESL package `lodlets`](docs/shaders.md) | `cargo run -p lodlets_wesl --example custom_pipeline -- tree.png` |
-| Model planning, CPU baking, `.lodlets` files and LOD decisions without a device | [Rust crate `lodlets`](docs/rust.md) | `cargo run -p lodlets --example plan` |
-| GPU baking, streaming and rendering in your own frame | [`lodlets_wgpu`](docs/renderer.md) | `cargo run -p lodlets_wgpu --example lodlets_renderer -- forest.png` |
-| Assets, cameras and materials in a [Bevy](https://bevy.org/) app | [`bevy_lodlets`](docs/implementation.md) | `cargo run -p bevy_lodlets --example model` |
-
-The shader and Rust toolkits work independently. The wgpu renderer uses both
-and the plugin integrates that renderer with Bevy. All three model policies
-use the same `.lodlets` file, whether they draw triangles, voxels or both.
 
 **LODlets is pre-alpha.** The GPU APIs require a [fork of wgpu](docs/renderer.md#add-it-to-your-app),
 and the plugin requires a [fork of Bevy](docs/implementation.md#add-to-a-bevy-app).
 The API and format can change. See [what works so far](docs/early-alpha.md).
 
 ![A trail through trees and rocks overlooking a forested valley in Wooded Ridge](docs/ridge.webp)
-
-*An earlier renderer drew this view of Wooded Ridge using voxels everywhere.
-[Tree models adapted from the JRC's RAMI data.](docs/test-assets.md#source-and-reuse)*
 
 ## Try it
 
