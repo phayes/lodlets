@@ -3,21 +3,22 @@
 What came of the experiments in [issue 29](https://github.com/phayes/lodlets/issues/29). **A landscape
 of 100,000 trees now takes 15 to 21% less GPU time on an M1 Max.** Some dense crowds take longer.
 
-| Scene | Before | Now | Change |
-| --- | ---: | ---: | ---: |
-| 100,000 trees, seen from inside, still camera | 25.0 | **20.1** | −20% |
-| The same with a moving camera | 25.6 | **20.2** | −21% |
-| 100,000 trees, seen from the edge, still camera | 24.3 | **20.6** | −15% |
-| The same with a moving camera | 24.4 | **20.7** | −15% |
-| Ridge, overlook | 24.9 | **23.8** | −4% |
-| Ridge, pines | 23.5 | 23.5 | 0 |
-| 4,096 pines, about 11 deep, solid voxels | 25.3 | **23.8** | −6% |
-| 4,096 lindens, about 11 deep, solid voxels | **15.9** | 16.2 | +2% |
-| The same with see-through voxels | **29.2** | 31.6 | +8% |
+| Scene | Before | Now | Change | Slow frames before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100,000 trees, seen from inside, still camera | 25.0 | **20.1** | −20% | 26.0 | 20.7 |
+| The same with a moving camera | 25.8 | **20.3** | −21% | 27.3 | 21.9 |
+| 100,000 trees, seen from the edge, still camera | 24.3 | **20.6** | −15% | 25.2 | 21.1 |
+| The same with a moving camera | 24.5 | **20.8** | −15% | 25.6 | 21.6 |
+| Ridge, overlook | 24.8 | **23.8** | −4% | | |
+| Ridge, pines | 23.5 | 23.6 | 0 | | |
+| 4,096 pines, 88 pixels wide and crowded, solid voxels | 25.5 | **23.8** | −6% | 28.4 | 24.5 |
+| The same with lindens | **15.9** | 16.1 | +2% | 16.1 | 16.5 |
+| The same with lindens of see-through voxels | **29.1** | 32.0 | +10% | 30.2 | 34.4 |
 
-These are whole frames in ms of GPU time, measured on 27 December 2026 with Metal, as medians of two
-runs of each version that took turns. "Before" is commit `4982cbe`. The RTX 3050 wasn't available, so
-**none of this has been timed on NVIDIA**.
+These are whole frames in ms of GPU time, measured on 27 December 2026 with Metal. 95% of frames are
+faster than the slow one. Each number is the median of four runs that took turns with the other
+version, after one pair that doesn't count, and of two runs for Ridge. "Before" is commit `4982cbe`.
+The RTX 3050 wasn't available, so **none of this has been timed on NVIDIA**.
 
 The deepest crowds take longer because they are now drawn in one pass.
 [`voxel_passes: Some(4)`](dense-crowds.md#how-many-passes) brings back their earlier passes.
@@ -28,9 +29,9 @@ The deepest crowds take longer because they are now drawn in one pass.
   voxels, and large boxes are drawn with tighter faces. This alone saves 5 to 6% in landscapes and
   dense solid crowds. Tighter faces changed 778 of 921,600 pixels in a test image by rounding.
 - **One pass with Metal** (experiment 6). Four passes cost landscapes about 3 ms and save dense crowds
-  0.4 to 2.7 ms. Nothing the CPU knows about a scene
-  [tells which is better](dense-crowds.md#how-many-passes). A choice based on what the GPU measures
-  wasn't tried.
+  0.4 to 2.9 ms. How much of the screen the trees cover
+  [doesn't tell which is better](dense-crowds.md#how-many-passes), even if only large ones count. A
+  choice based on what the GPU measures wasn't tried.
 - **Models from `voxlets_cli` know whether their voxels are solid** (found during experiment 7). They
   were always marked as solid, so see-through ones used a loop made for solid voxels. The right one
   takes 29.0 ms instead of 43.1 for 4,096 dense crowns. Bake such files again to get this.
@@ -68,7 +69,7 @@ The deepest crowds take longer because they are now drawn in one pass.
 ### Groups between branches and the whole crown (experiment 3)
 
 A nearby tree can be part triangles and part voxels. Then all its pieces are drawn on their own. To
-see what grouping them could save, these pieces were left out altogether:
+estimate what grouping them could save, these pieces were left out altogether:
 
 - **Ridge gains nothing** with its pieces of 256 twigs. Only 10 to 44 of 1,300 to 3,000 boxes are such
   pieces. With pieces of 32 it could gain 0.2 of 24.6 ms, but they cost 1 ms to begin with.
@@ -98,7 +99,17 @@ ready, including the CPU. Afterwards, a frame takes 9.1 ms.
 ### Strips of shadow maps (rest of experiment 1)
 
 Shadow maps already [follow the camera](still-objects.md#shadow-maps-that-follow-the-camera) with a
-margin. When one reaches its edge, only the strip that comes into view would have to be drawn. **A
-walking camera could save 1 to 2% at most:** its frames take 20.4 ms on average, and those of a still
-camera 20.0. It would take 5% at four times that speed, and 10 to 14% at 16 times, or 48 units per
-second. These limits include redraws for trees that change, which strips can't avoid.
+margin. When one reaches its edge, only the strip that comes into view would have to be drawn. **That
+isn't worth it at walking speed, but it could help fast cameras.** With 100,000 trees, a frame that
+redraws a map at its edge takes about 2 ms longer from inside and 7 ms longer from the edge of the
+landscape. Over all frames, that comes to:
+
+| Speed in units per second | From inside | From the edge | Slow frames, inside | Slow frames, edge |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 (walking) | 0.06 | 0.19 | 22.0 | 21.5 |
+| 12 | 0.36 | 0.85 | 23.0 | 27.7 |
+| 48 | 1.53 | 2.93 | 27.5 | 27.9 |
+
+Times are in ms, from one run of 200 frames each. Strips could save part of the first two columns. A
+frame without a redraw takes 20.3 to 21.0 ms. From speed 12 on, most of the slowest frames are ones
+that redraw a map at its edge. Maps are also redrawn when trees change, which strips can't avoid.
