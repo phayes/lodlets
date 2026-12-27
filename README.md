@@ -5,9 +5,7 @@
   <img src="assets/logo/wordmarks/leafy.png" width="293" alt="LODlets">
 </p>
 
-LODlets is a hybrid level of detail (LOD) system. As a model gets smaller on screen,
-lodlets draws it with less detail. That way you can see individual leaves up close
-and still see gaps in the canopy across a valley.
+LODlets is a hybrid level of detail (LOD) system, combining the best prts of both meshlets and voxlets. 
 
  - Close up, all geometry is rendered using full meshes 
  - At middle distances, it splits:
