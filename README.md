@@ -15,7 +15,12 @@ and still see gaps in the canopy across a valley.
     - sparse objects are rendered using voxlets (hierarchical voxels mips)
  - At very far distances, voxlets are baked back into meshlets at runtime.
 
-## Choose an API
+LODlets has four levels of APIs:
+
+1. A WESL shader toolkit for building your own LOD system with meshlets, voxlets and lodlets.
+2. A general purpose Rust toolkit.
+3. A more specialized wgpu crate, but still pretty general.
+4. `bevy_lodlets`, a ready-to-use plugin for Bevy.
 
 | What do you want to control? | Start here | Try it |
 | --- | --- | --- |
