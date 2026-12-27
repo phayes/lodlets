@@ -5,9 +5,15 @@
   <img src="assets/logo/wordmarks/leafy.png" width="293" alt="LODlets">
 </p>
 
-LODlets draws detailed models at a range of distances. Close to a tree you see
-triangles. Farther away, sparse parts such as leaves turn into voxels while the
-trunk keeps its triangles. In the distance one mesh can stand in for a grove.
+LODlets is a hybrid level of detail (LOD) system. As a model gets smaller on screen,
+lodlets draws it with less detail. That way you can see individual leaves up close
+and still see gaps in the canopy across a valley.
+
+ - Close up, all geometry is rendered using full meshes 
+ - At middle distances, it splits:
+    - solid objects are rendered using meshlets
+    - sparse objects are rendered using voxlets (hierarchical voxels mips)
+ - At very far distances, voxlets are baked back into meshlets at runtime.
 
 ## Choose an API
 
