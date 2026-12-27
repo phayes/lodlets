@@ -28,7 +28,8 @@ lodlets = { workspace = true, features = ["import", "parallel"] }
 naga = { version = "=31.0.0", features = ["wgsl-in"] }
 bevy = { git = "https://github.com/phayes/bevy", rev = "61e62ea87cfcea4537450f8ba0a26e5814431a27", default-features = false, features = [
     "default_app", "multi_threaded", "bevy_winit", "x11", "bevy_anti_alias", "bevy_post_process",
-    "png", "tonemapping_luts", "zstd_rust", "bevy_ui_render", "default_font", "bevy_log"
+    "png", "tonemapping_luts", "zstd_rust", "bevy_ui_render", "default_font", "bevy_log",
+    "bevy_feathers", "bevy_scene", "custom_cursor"
 ] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }

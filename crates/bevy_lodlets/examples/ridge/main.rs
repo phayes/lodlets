@@ -11,6 +11,7 @@ mod hud;
 #[path = "../common/measure.rs"]
 pub mod measure;
 mod models;
+mod panel;
 mod sky;
 #[path = "../common/stand.rs"]
 pub mod stand;
@@ -347,6 +348,7 @@ fn app(window: Option<Window>, memory: u64) -> App {
     // Rendering moves to its own thread below, so add everything that runs there first.
     if !headless {
         hud::install(&mut app);
+        panel::install(&mut app);
     }
     while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
@@ -452,6 +454,7 @@ fn follow(
 /// Handles the keys that change something once, such as jumping to another view.
 fn switch(
     keys: Res<ButtonInput<KeyCode>>,
+    taken: Res<panel::Taken>,
     mut walk: ResMut<Walk>,
     mut quality: ResMut<LodQuality>,
     mut exit: MessageWriter<AppExit>,
@@ -462,7 +465,7 @@ fn switch(
     if keys.just_pressed(Escape) {
         exit.write(AppExit::Success);
     }
-    if keys.just_pressed(Space) {
+    if keys.just_pressed(Space) && !taken.keys {
         walk.paused = !walk.paused;
     }
     if keys.just_pressed(KeyV) {
@@ -510,20 +513,25 @@ fn travel(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     time: Res<Time<Real>>,
+    taken: Res<panel::Taken>,
     mut walk: ResMut<Walk>,
 ) {
     use KeyCode::*;
     let seconds = time.delta_secs().min(0.1);
     let axis = |more, less| f32::from(keys.pressed(more)) - f32::from(keys.pressed(less));
     let way = Vec3::new(axis(KeyD, KeyA), axis(KeyE, KeyQ), axis(KeyW, KeyS));
-    let step = axis(ArrowRight, ArrowLeft);
-    let drag = match buttons.pressed(MouseButton::Left) {
+    let step = match taken.keys {
+        true => 0.,
+        false => axis(ArrowRight, ArrowLeft),
+    };
+    let drag = match buttons.pressed(MouseButton::Left) && !taken.drag {
         true => motion.delta,
         false => Vec2::ZERO,
     };
 
     if let Some(survey) = &mut walk.survey {
         let lines = match scroll.unit {
+            _ if taken.scroll => 0.,
             MouseScrollUnit::Line => scroll.delta.y,
             MouseScrollUnit::Pixel => 0.025 * scroll.delta.y,
         };
@@ -667,6 +675,7 @@ mod tests {
         world.init_resource::<AccumulatedMouseScroll>();
         world.init_resource::<Messages<AppExit>>();
         world.init_resource::<LodQuality>();
+        world.init_resource::<panel::Taken>();
         let camera = world.spawn_empty().id();
         world.insert_resource(Walk { camera, ..walk() });
         let pose = |world: &World| world.resource::<Walk>().pose();
@@ -690,6 +699,23 @@ mod tests {
         assert!(!world.resource::<Walk>().voxels);
         press(&mut world, &[ArrowLeft]);
         assert!(world.resource::<Walk>().position() < 0.5);
+
+        // The panel uses the same keys while one of its sliders or buttons has focus.
+        world.resource_mut::<panel::Taken>().keys = true;
+        let before = (pose(&world), world.resource::<Walk>().paused);
+        press(&mut world, &[ArrowLeft, Space]);
+        assert_eq!((pose(&world), world.resource::<Walk>().paused), before);
+
+        // A drag that starts on the panel doesn't turn the camera.
+        world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(40., 0.);
+        let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
+        buttons.press(MouseButton::Left);
+        world.resource_mut::<panel::Taken>().drag = true;
+        press(&mut world, &[]);
+        assert_eq!(pose(&world), before.0);
+        world.resource_mut::<panel::Taken>().drag = false;
+        press(&mut world, &[]);
+        assert_ne!(pose(&world), before.0);
     }
 
     #[test]

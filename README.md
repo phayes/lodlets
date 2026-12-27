@@ -61,6 +61,12 @@ Press **Space** to pause the walk. Use **WASD** to fly and drag with the left
 mouse button to look around. Press **F** for a distant view and **C** to see
 far meshes in pink. Press **R** to return to the trail.
 
+In the panel on the right, choose **High** for the most detail, **Low** for speed
+or **Medium** for a balance of the two. Drag the sliders to adjust the scenery and
+shadows. Cell width and memory changes take effect when you release the slider.
+Presets keep your memory limit. Press **H** to hide or show the
+panel and the other on-screen information.
+
 ## Use your own models
 
 [Tag and bake a glTF model](docs/models.md#bake-a-tagged-model) or
