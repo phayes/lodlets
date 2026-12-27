@@ -5,7 +5,7 @@
   <img src="assets/logo/wordmarks/leafy.png" width="293" alt="LODlets">
 </p>
 
-LODlets is a hybrid level of detail (LOD) system, combining the best prts of both meshlets and voxlets. 
+LODlets is a hybrid level of detail (LOD) system that combines the best of both meshlets and voxlets.
 
  - Close up, all geometry is rendered using full meshes 
  - At middle distances, it splits:
