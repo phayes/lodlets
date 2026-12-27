@@ -1082,7 +1082,8 @@ fn simpler(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let stats = check.stats();
     ensure!(stats.far_draws == 0 && stats.camera_voxels > 0, "{stats:?}");
     for (p, pixel) in own.iter().enumerate() {
-        let voxels = owns(p as u32, 32767 << 16 | salt(id), 0);
+        // Half of 65,535 may round up, which gives one more sample to the voxels.
+        let voxels = owns(p as u32, 32768 << 16 | salt(id), 0);
         ensure!(voxels || pixel[0] == 0, "a faded mesh shows at {p}");
     }
     let left = covered(&own) as f32 / covered(&whole) as f32;
