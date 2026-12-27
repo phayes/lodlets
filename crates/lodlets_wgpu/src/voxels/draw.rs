@@ -86,7 +86,6 @@ struct EyeRow {
     clip_from_world: Mat4,
     viewport: Vec4,
     origin: Vec4,
-    words: [u32; 2],
     phase: u32,
     anchored: u32,
     bias: f32,
@@ -98,9 +97,9 @@ struct EyeRow {
     paint: u32,
     voxel_switch: f32,
     wants: u32,
-    pad: [u32; 3],
+    pad: u32,
     cuts: Cuts,
-    pad2: [u32; 16],
+    pad2: [u32; 20],
 }
 const _: () = assert!(size_of::<EyeRow>() as u64 == STRIDE);
 /// The most bytes of draw lists for views in slices. Views aren't split if they need more.
@@ -905,24 +904,30 @@ struct Lists {
     /// Range of those rows for each view, counted in the same way.
     spread_ranges: Vec<Range<usize>>,
     draws: Vec<Draw>,
-    /// List offset and sampling phase for each draw.
-    starts: Vec<[u32; 2]>,
+    /// Each draw stores its offset into the index list, the sampling phase and two values
+    /// supplied by the app for this view.
+    starts: Vec<[u32; 4]>,
     items: u64,
     entries: u64,
     counts: usize,
 }
 
 impl Lists {
-    /// Supply a far mesh tag or [`NONE`] per object. `seen(view, object)` must include
-    /// every object whose voxels could be visible in that view. `cuts` specifies the depths that
-    /// divide each view into slices. `phases` shifts each view's sampling pattern. `passes`
-    /// limits camera passes from near to far. Each slice has one list per buffer and format
-    /// combination (`kinds` in total).
+    /// Builds draw lists for the camera and shadow maps. For each object, supply its distant
+    /// mesh tag or [`NONE`] in `far`. Return true from `seen(view, object)` whenever the object's
+    /// voxels might be visible in that view.
+    ///
+    /// For each view, `cuts` gives the depths that divide it into slices. Each slice has
+    /// `kinds` lists, one per buffer and format combination. `passes` limits how many passes
+    /// the camera uses to draw these slices from near to far.
+    ///
+    /// Each entry in `marks` holds the view's sampling phase, which shifts the sample pattern
+    /// between frames, followed by two values supplied by the app.
     ///
     /// Returns an error if a list is too long for the device.
     fn new(
         device: &w::Device,
-        (cuts, phases, passes, kinds): (&[Cuts], &[u32], usize, usize),
+        (cuts, marks, passes, kinds): (&[Cuts], &[[u32; 3]], usize, usize),
         objects: &[Object],
         (shares, far): (&Shares, &[u32]),
         seen: impl Fn(usize, usize) -> bool,
@@ -990,7 +995,8 @@ impl Lists {
                     list,
                     row: lists.counts,
                 });
-                lists.starts.push([lists.entries as u32, phases[view]]);
+                let [phase, a, b] = marks[view];
+                lists.starts.push([lists.entries as u32, phase, a, b]);
                 lists.counts += 1;
                 lists.entries += room as u64;
             }
@@ -1162,10 +1168,13 @@ impl Frame {
             }
         }
 
-        let phases: Vec<_> = eyes.iter().map(|eye| eye.phase).collect();
+        let marks = eyes
+            .iter()
+            .map(|eye| [eye.phase, eye.words[0], eye.words[1]]);
+        let marks: Vec<_> = marks.collect();
         let list = |cuts: &[Cuts]| {
             let seen = |v: usize, o: usize| seen[v][o];
-            let draws = (cuts, &phases[..], passes, kinds.len());
+            let draws = (cuts, &marks[..], passes, kinds.len());
             Lists::new(device, draws, objects, (shares, far), seen)
         };
         let mut lists = list(&cuts);
@@ -1248,7 +1257,7 @@ impl Frame {
         }
         let starts = lists.starts.iter().map(|&start| {
             let mut row = [0u32; STRIDE as usize / 4];
-            row[..2].copy_from_slice(&start);
+            row[..4].copy_from_slice(&start);
             row
         });
         let starts: Vec<_> = starts.collect();
@@ -1592,7 +1601,6 @@ impl From<Eye> for EyeRow {
             clip_from_world: eye.clip_from_world,
             viewport: eye.viewport,
             origin: eye.origin,
-            words: eye.words,
             phase: eye.phase,
             anchored: eye.anchored,
             bias: eye.bias,

@@ -11,7 +11,7 @@ checkout beside your application, add this to your app's manifest:
 
 ```toml
 [dependencies]
-bevy = { git = "https://github.com/phayes/bevy", rev = "61e62ea87cfcea4537450f8ba0a26e5814431a27", default-features = false, features = [
+bevy = { git = "https://github.com/phayes/bevy", rev = "0d6522963eb9752b6ba672fc47981068610a3aa1", default-features = false, features = [
     "default_app", "multi_threaded", "bevy_winit", "x11", "bevy_anti_alias", "bevy_post_process",
     "png", "tonemapping_luts", "zstd_rust", "bevy_log"
 ] }
@@ -73,8 +73,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 
 `LodDrawSettings` has a few settings for all cameras: how the random pattern changes between
 frames, whether shadows are stored for reuse, whether to skip voxels behind other objects, and how
-many passes the voxels of dense crowds take. The defaults suit most apps. On Apple's GPUs, try
-[`voxel_passes: 1`](dense-crowds.md#how-many-passes) in open landscapes.
+[many passes](dense-crowds.md#how-many-passes) the voxels of dense crowds take. The defaults suit
+most apps. On Apple's GPUs, try `voxel_passes: Some(4)` if your scenes are always dense crowds.
 
 ### Voxels without triangles
 

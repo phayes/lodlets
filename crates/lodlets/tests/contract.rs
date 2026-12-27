@@ -51,6 +51,14 @@ fn solid_voxels_block_about_as_much_light() {
         };
         let [translucent, solid] = [false, true].map(bake);
 
+        // Check that the model infers the original solid setting from the baked voxels.
+        for (level, expected) in [(&translucent, false), (&solid, true)] {
+            let voxels = Voxels::new([0; 16], vec![level.clone()]).unwrap();
+            let voxels = lodlets::StoredVoxels::new(&voxels, false);
+            let model = lodlets::ModelFile::from_voxels(voxels).unwrap();
+            assert_eq!(model.layout().parts[0].policy.solid, expected);
+        }
+
         // The voxels that remain keep their colour and shape, and no light gets through them.
         for cell in solid.occupied_cells() {
             let [old, new] = [&translucent, &solid].map(|l| &l.record(cell).unwrap()[..4]);

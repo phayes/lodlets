@@ -109,7 +109,9 @@ same time as before.
 - **Each map needs 27% more memory while it moves.** The limit for all of them is now 128 MiB. Maps that
   don't fit are drawn as before.
 - **The map must move by whole pixels,** as Bevy's do. Turning the light or zooming draws it again.
-- **Fast cameras gain less,** because they reach the edge sooner.
+- **Fast cameras gain less,** because they reach the edge sooner. Redrawing only the strips that come
+  into view [wouldn't save much](speedups.md#strips-of-shadow-maps-rest-of-experiment-1) at walking
+  speed.
 
 The test `shadow_maps_that_follow_the_camera_are_reused` compares them with fresh ones, and the
 `joined` part of Bevy's checks does so for three cascades.

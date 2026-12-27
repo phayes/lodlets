@@ -1,7 +1,7 @@
 // Draw voxels with a shader of your own. Every part of a model is drawn as one box. Call
 // `box_corner` in the vertex shader and `camera_hit` in the pixel shader, which traces a ray
 // through the voxels inside. Shadow maps use `shadow_hit`.
-import package::scene::{CASTS, Instance, PAINTED_VOXELS};
+import package::scene::{CASTS, Instance, PAINTED_VOXELS, extent};
 import package::surface::{Surface, VOXEL_PAINT, matte, painted};
 import package::layout::voxel_view::{Line, line, motion, trace, view};
 import package::voxlets::{
@@ -9,8 +9,9 @@ import package::voxlets::{
 };
 
 @group(0) @binding(4) var depth_before: texture_depth_2d;
-// Each draw reads indices into `items` from `lists`. `list_start.x` gives the offset into
-// `lists` and `list_start.y` shifts the sampling pattern between frames.
+// Each entry in `lists` is an index into `items`. For this draw, `list_start.x` selects the first
+// entry and `list_start.y` shifts the sampling pattern between frames. Use `view_words` to read
+// the two values the app supplied for this view (`list_start.zw`).
 @group(0) @binding(18) var<storage, read> lists: array<u32>;
 @group(0) @binding(19) var<uniform> list_start: vec4u;
 
@@ -60,12 +61,16 @@ fn face_corner(item: Instance, axis: u32, corner: vec2f) -> vec4f {
     let widest = max(pixels.x, pixels.y);
     if widest < FACES || (item.flags & CASTS) != 0u { return vec4f(0.); }
 
-    // Pad each axis separately so rounding does not cut off voxels on unevenly scaled objects.
-    let size = item.edge * vec3f(item.dims);
-    let middle = item.lower + 0.5 * size;
+    // Expand the box slightly so rounding cannot cut off edge voxels. Account for the object's
+    // scale along each axis separately.
+    let own = extent(item);
+    let size = own.high - own.low;
+    let middle = item.lower + 0.5 * (own.low + own.high);
     let model = item.model;
     let scale = vec3f(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
-    let half = 0.5 * size + 0.25 * length(size * scale) / (widest * max(scale, vec3f(1e-20)));
+    // Allow extra room far from the model origin, where coordinates lose precision.
+    let half = 0.5 * size + 0.25 * length(size * scale) / (widest * max(scale, vec3f(1e-20)))
+        + 2.4e-7 * (abs(item.lower) + own.high);
     let clip = view.clip * model;
     let rows = transpose(clip);
     let near = rows[3] - rows[2];
@@ -142,4 +147,4 @@ public fn shadow_hit(in: Box) -> f32 {
 
 // Application data, stable across the handoff.
 public fn object_words(in: Box) -> vec2u { return items[in.item].custom; }
-public fn view_words(in: Box) -> vec2u { return items[in.item].words; }
+public fn view_words(in: Box) -> vec2u { return list_start.zw; }

@@ -53,16 +53,17 @@ pub struct LodDrawSettings {
     /// Stop looking for voxels behind meshes that are already drawn. This never changes the
     /// image and is usually faster. Defaults to true.
     pub opaque_depth_clipping: bool,
-    /// Maximum number of passes to draw voxels in the camera's view. The default is 4. Values above
-    /// 8 have no further effect. The image stays the same apart from tiny rounding errors.
+    /// Limits how many passes the camera uses to draw voxels. The default (`None`) allows
+    /// one pass on Metal and up to four elsewhere. The limit is capped at eight.
     ///
-    /// Enable [`Self::opaque_depth_clipping`] to use multiple passes. Drawing nearby voxels first
-    /// lets later passes skip voxels hidden behind them. More passes can speed up dense crowds but
-    /// slow down other scenes, especially on Apple GPUs. Try 1 there.
+    /// Enable [`Self::opaque_depth_clipping`] to use multiple passes. Drawing nearby
+    /// voxels first lets later passes skip work hidden behind them. This can speed up crowded
+    /// scenes, but extra passes can slow down other scenes, especially on Apple GPUs.
     ///
-    /// Set this to 1 to draw voxels from near to far in one pass. Set it to 0 to draw them in no
-    /// particular order, including in shadow maps.
-    pub voxel_passes: usize,
+    /// Use `Some(1)` to draw nearby voxels first in a single pass. Use `Some(0)` to skip sorting
+    /// by distance, even for shadow maps. The image should look the same apart from small
+    /// rounding differences.
+    pub voxel_passes: Option<usize>,
 }
 
 impl Default for LodDrawSettings {
@@ -71,7 +72,7 @@ impl Default for LodDrawSettings {
             sampling: LodSampling::Auto,
             shadow_cache: ShadowCache::Auto,
             opaque_depth_clipping: true,
-            voxel_passes: 4,
+            voxel_passes: None,
         }
     }
 }

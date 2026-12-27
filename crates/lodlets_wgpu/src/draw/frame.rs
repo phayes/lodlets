@@ -49,16 +49,17 @@ pub struct FrameSettings {
     /// Let the GPU list distant objects, which saves a lot of CPU time in large scenes. The image
     /// stays the same, apart from tiny rounding errors.
     pub crowds: bool,
-    /// Maximum number of passes to draw voxels in the camera's view. Start with 4. Values above 8
-    /// have no further effect. The image stays the same apart from tiny rounding errors.
+    /// Limits how many passes the camera uses to draw voxels. The default (`None`) allows
+    /// one pass on Metal and up to four elsewhere. The limit is capped at eight.
     ///
-    /// Enable `clip` in [`Renderer::record`] to use multiple passes. Drawing nearby voxels first
-    /// lets later passes skip voxels hidden behind them. More passes can speed up dense crowds but
-    /// slow down other scenes, especially on Apple GPUs. Try 1 there.
+    /// Enable `clip` in [`Renderer::record`] to use multiple passes. Drawing nearby
+    /// voxels first lets later passes skip work hidden behind them. This can speed up crowded
+    /// scenes, but extra passes can slow down other scenes, especially on Apple GPUs.
     ///
-    /// Set this to 1 to draw voxels from near to far in one pass. Set it to 0 to draw them in no
-    /// particular order, including in shadow maps.
-    pub voxel_passes: usize,
+    /// Use `Some(1)` to draw nearby voxels first in a single pass. Use `Some(0)` to skip sorting
+    /// by distance, even for shadow maps. The image should look the same apart from small
+    /// rounding differences.
+    pub voxel_passes: Option<usize>,
     /// Target bytes for each list of meshlets. Larger scenes are drawn in several rounds.
     pub list_bytes: u64,
 }
@@ -844,6 +845,15 @@ impl Renderer {
         } else {
             None
         };
+
+        // Metal defaults to one pass because extra passes are especially costly on Apple GPUs.
+        let voxel_passes =
+            settings
+                .voxel_passes
+                .unwrap_or_else(|| match device.adapter_info().backend {
+                    w::Backend::Metal => 1,
+                    _ => 4,
+                });
         let mut voxels = voxels::Frame::new(
             (device, queue),
             &pipelines.voxels,
@@ -851,7 +861,7 @@ impl Renderer {
             (&all, &eyes, &ids),
             (&table.buffer, Some(&table.members), places),
             (fields.clone(), &placed, &shares, &choice.tags),
-            (targets, wide_views.as_ref(), settings.voxel_passes),
+            (targets, wide_views.as_ref(), voxel_passes),
         )?;
         let base = voxels.share_base();
         let ownership = |object| (shares.of(object), base + shares.start(object));

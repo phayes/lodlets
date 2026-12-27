@@ -99,10 +99,11 @@ struct Args {
     /// Keep every crown still, as in a landscape without wind. The camera still moves.
     #[arg(long, requires = "pairs")]
     still: bool,
-    /// Limit voxel drawing passes for the camera. Values above 8 have no further effect.
-    /// Use 1 for a single pass from near to far or 0 for no particular order, even in shadow maps.
-    #[arg(long, default_value_t = LodDrawSettings::default().voxel_passes)]
-    passes: usize,
+    /// Limit how many passes the camera uses to draw voxels (up to 8).
+    /// Omit `--passes` for the default of 1 on Metal and 4 elsewhere. Use 1 to draw nearby
+    /// voxels first in a single pass. Use 0 to skip sorting by distance, even for shadows.
+    #[arg(long)]
+    passes: Option<usize>,
 }
 
 fn add(world: &mut World, voxels: StoredVoxels) -> Result<Handle<LodModelAsset>> {

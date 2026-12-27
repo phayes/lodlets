@@ -19,6 +19,11 @@ struct Latest(Arc<Mutex<LodModelStats>>);
 #[derive(Component)]
 struct Readout;
 
+/// Marks the readout, keyboard shortcuts and quality controls so H can hide or show them together.
+#[derive(Component, Clone, Default)]
+#[require(Visibility)]
+pub struct Panel;
+
 pub fn install(app: &mut App) {
     let latest = Latest::default();
     app.insert_resource(latest.clone())
@@ -34,6 +39,7 @@ pub fn install(app: &mut App) {
 fn setup(mut commands: Commands) {
     let panel = |top, bottom| {
         (
+            Panel,
             Node {
                 position_type: PositionType::Absolute,
                 left: px(20),
@@ -57,7 +63,7 @@ fn update(
     latest: Res<Latest>,
     settings: Res<LodModelSettings>,
     mut readout: Single<&mut Text, With<Readout>>,
-    mut panels: Query<&mut Visibility, With<Text>>,
+    mut panels: Query<&mut Visibility, With<Panel>>,
 ) {
     let shown = match walk.show_text {
         true => Visibility::Inherited,

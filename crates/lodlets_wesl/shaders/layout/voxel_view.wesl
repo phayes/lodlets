@@ -1,5 +1,5 @@
 // Trace voxels along the rays of a camera or shadow map.
-import package::scene::Instance;
+import package::scene::{Instance, extent};
 import package::surface::screen;
 import package::view::{Previous, View};
 import package::voxlets::{Events, Hit, Ray, RayBounds, walk};
@@ -16,8 +16,10 @@ public fn line(item:Instance,xy:vec2f,z:f32)->Line {
     let far=view.world*vec4f(xy,0.,1.);
     return Line(item.inv*(far+z*view.world[2]),item.inv*far);
 }
-public fn full_bounds(item:Instance,stop:f32)->RayBounds {
-    return RayBounds(vec3f(0.),vec3f(item.dims)*item.edge,stop);
+// Keep the ray's distance limit `stop` and skip empty space around the edges of the grid.
+public fn occupied_bounds(item:Instance,stop:f32)->RayBounds {
+    let own=extent(item);
+    return RayBounds(own.low,own.high,stop);
 }
 // Use a ray starting at depth 1 when stopping at `stop_z`. Pass 0 to trace through the whole box,
 // including for shadow rays that start beyond depth 1.
@@ -30,7 +32,7 @@ public fn trace(item:Instance,line:Line,seed:u32,stop_z:f32,field:u32)->Hit {
     var stop=1e20;
     if stop_z>0. { stop=long*(1.-stop_z)/(mix(far.w,near.w,stop_z)*near.w); }
     let ray=Ray(near.xyz/near.w,along/long);
-    return walk(item,ray,full_bounds(item,stop),seed,field,false,&unused);
+    return walk(item,ray,occupied_bounds(item,stop),seed,field,false,&unused);
 }
 public fn motion(item:Instance,hit:Hit,pos:vec4f)->vec2f {
     return screen(view.stable*pos)-screen(previous.stable*vec4f(vec4f(hit.pos,1.)*item.old,1.));

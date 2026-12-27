@@ -51,7 +51,7 @@ deep, 4 slices took 9.9 ms instead of 10.8 in a single run.
 
 - **Tiles stay on.** The CPU picks depths that split a view into eight slices with about as many
   voxels each. A shader then puts each box of voxels into its slice.
-- **The camera shares its slices among up to four passes,** unless you choose
+- **The camera shares its slices among up to four passes,** or just one with Metal. You can choose
   [another number](#how-many-passes). The order within a pass still helps the GPU skip pixels.
 - **Shadow maps use slices too,** in one pass, because their rays don't stop at other surfaces.
 - **Slices are used only where boxes of voxels cover the image about four times over.** Other scenes
@@ -65,8 +65,8 @@ time.
 ## How many passes
 
 Set the most passes with `LodDrawSettings::voxel_passes` in Bevy, or `FrameSettings::voxel_passes` in
-your own renderer. The default is 4. With 1, voxels are still drawn from near to far. With 0, they
-are drawn in no particular order.
+your own renderer. By default, LODlets uses 1 with Metal and 4 with other graphics APIs. With 1,
+voxels are still drawn from near to far. With 0, they are drawn in no particular order.
 
 On the M1 Max, **more passes save time in dense crowds and cost time in open landscapes**:
 
@@ -93,7 +93,10 @@ the versions taking turns.
   tiles on the chip, which they have to write out and read back between passes.
 - **How deep a crowd is doesn't tell how many passes are best.** By the estimate that turns slices
   on, the landscape is 5 layers deep from inside and 9 from the edge. More passes help crowns that
-  are 5 deep, but not the landscape.
+  are 5 deep, but not the landscape. Counting only trees above a certain size on screen doesn't help
+  either. Trees over 64 pixels wide cover the landscape 6 times over when seen from the edge, where
+  four passes took 13% longer on 27 December, after rays had become cheaper. They cover a crowd of 256 large trees 5 times, where four passes are
+  7% faster.
 - **The estimate is too high for Ridge,** at 34 to 50 layers. It counts the whole size of a tree even
   if only some of its parts are voxels.
 - **The CPU hardly notices.** With 100,000 trees, "prepare: voxels" takes 0.35 ms instead of 0.28. If
@@ -141,6 +144,7 @@ The goal is 10 ms for the deepest crowd on the RTX 3050. More passes alone won't
   little different.
 - **Reading each block's header only once made rays slower.** The shader reads it again for every
   voxel, even in the same block. Keeping it in a variable cost 4 to 5% on the M1 Max.
+- **More ways to speed up rays** are in [Seven ways to draw and bake faster](speedups.md).
 - **Coarser voxels in the farther slices** could help, because most of them are hidden. This hasn't
   been tried, and it would change the image.
 

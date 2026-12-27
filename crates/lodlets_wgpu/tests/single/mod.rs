@@ -166,7 +166,7 @@ impl Settings {
             paint: false,
             store_shadows: false,
             crowds: false,
-            voxel_passes: self.passes,
+            voxel_passes: Some(self.passes),
             list_bytes: 64 << 20,
         }
     }

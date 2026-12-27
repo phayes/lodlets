@@ -121,6 +121,29 @@ pub struct Level {
     words: Vec<u32>,
 }
 
+/// Returns the density used to block light in a solid voxel with side length `edge`.
+/// Keep this calculation in sync with `finished` in `field.wesl`.
+pub(crate) fn opaque_rate(edge: f32) -> f32 {
+    /// Target optical depth, a measure of how much light the voxel blocks across one side.
+    const OPAQUE: f32 = 1000.;
+    (OPAQUE / edge).min(f16::MAX.to_f32())
+}
+
+/// Checks whether every occupied cell is dense enough to count as opaque in all directions.
+/// An empty level also passes. Use the grid, fit and [`Level::words`] from the same level.
+pub(crate) fn all_opaque(grid: Grid, fit: Fit, words: &[u32]) -> bool {
+    // Allow a 1% margin because storing densities as 16-bit floats can round them down.
+    let least = 0.99 * opaque_rate(grid.edge);
+    let records = &words[grid.cells() as usize / 64 * 3..];
+    records.chunks_exact(fit.stride()).all(|r| match fit {
+        Fit::Scalar => f32::from_bits(r[4]) >= least,
+        Fit::Directional => {
+            let [x, y] = pair(r[4]);
+            x.min(y).min(pair(r[5])[0]) >= least
+        }
+    })
+}
+
 fn pair(x: u32) -> [f32; 2] {
     [x as u16, (x >> 16) as u16].map(|v| f16::from_bits(v).to_f32())
 }
