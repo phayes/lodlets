@@ -7,9 +7,9 @@ use lodlets::{Quality, ViewQuality};
 
 /// Default quality for all cameras drawing [`LodModel`](super::LodModel) assets.
 ///
-/// Start with [`Self::HIGH`], [`Self::MEDIUM`] or [`Self::LOW`] and adjust individual
-/// settings at runtime. See [`Quality`] for what they do. The same `.lodlets` files work at
-/// every quality.
+/// Start with [`Self::MAX`], [`Self::HIGH`], [`Self::MEDIUM`] or [`Self::LOW`] and adjust
+/// individual settings at runtime. See [`Quality`] for what they do. The same `.lodlets` files
+/// work at every quality.
 ///
 /// Changes to `view` apply in the next frame, except to cameras with a [`CameraQuality`].
 ///
@@ -24,9 +24,10 @@ pub struct LodQuality(pub Quality);
 
 impl LodQuality {
     /// Default preset with the most detail.
+    pub const MAX: Self = Self(Quality::MAX);
     pub const HIGH: Self = Self(Quality::HIGH);
     pub const MEDIUM: Self = Self(Quality::MEDIUM);
-    /// Favours speed.
+    /// Favours speed the most, with rough shapes and blocky shadows.
     pub const LOW: Self = Self(Quality::LOW);
 }
 

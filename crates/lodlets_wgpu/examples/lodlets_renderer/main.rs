@@ -63,7 +63,7 @@ fn main() -> Result<()> {
             paint: !paint.is_empty(),
             ..settings(ViewQuality {
                 far_switch: 3.5,
-                ..ViewQuality::HIGH
+                ..ViewQuality::MAX
             })
         },
         far: build_far.then_some(0.4),

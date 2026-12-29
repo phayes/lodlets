@@ -241,7 +241,7 @@ fn main() -> Result<()> {
     });
     // Most checks expect shadows to switch to voxels with the camera. Use a low threshold so only
     // very small voxels can cast shadows sooner.
-    let mut quality = LodQuality::HIGH;
+    let mut quality = LodQuality::MAX;
     quality.view.shadow_switch = 0.25;
     world.insert_resource(quality);
     world.insert_resource(LodDrawSettings {

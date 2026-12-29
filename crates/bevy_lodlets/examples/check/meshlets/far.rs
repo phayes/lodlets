@@ -105,9 +105,9 @@ pub(super) fn cell_size(shot: &Shot, (low, high): (Vec3, Vec3)) -> f32 {
         }
 }
 
-/// Choose a switch scale that puts the midpoint at this cell width in pixels on high quality.
+/// Choose a switch scale that puts the midpoint at this cell width in pixels on max quality.
 fn switch(pixels: f32) -> f32 {
-    pixels / ViewQuality::HIGH.far_switch
+    pixels / ViewQuality::MAX.far_switch
 }
 
 /// Far mesh share from 0 to 65,535. Divide the cell's pixel width by its midpoint width

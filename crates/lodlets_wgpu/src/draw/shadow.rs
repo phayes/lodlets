@@ -1160,16 +1160,16 @@ mod tests {
             quality,
         };
         let mut stored = shadows(&[1, 3], near);
-        let high = ViewQuality::HIGH;
-        stored.follows(stamp(high));
+        let max = ViewQuality::MAX;
+        stored.follows(stamp(max));
         stored.follows(stamp(ViewQuality {
             voxel_size: 3.,
-            ..high
+            ..max
         }));
         assert_eq!(stored.views.len(), 2);
         stored.follows(stamp(ViewQuality {
             shadow_switch: 0.,
-            ..high
+            ..max
         }));
         assert!(stored.views.is_empty());
     }

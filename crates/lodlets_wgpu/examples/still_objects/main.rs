@@ -34,7 +34,8 @@
 //! `--coarser 3` (0.64, 1.28 and 2.56 units).
 //! Leaf voxels and shared tree voxels are opaque by default. Use `--solid off` to allow
 //! partial transparency. This can preserve finer detail up close but takes longer to draw.
-//! Use `--quality medium` or `--quality low` to compare faster presets with the default `high`.
+//! Use `--quality high`, `--quality medium` or `--quality low` to compare faster presets with the
+//! default `max`.
 //!
 //! Use `--shadows stay` to keep the shadow maps over the same ground as the camera moves.
 //! Most frames can then reuse stored shadows. Use `--store off` to redraw them every frame.
@@ -150,7 +151,7 @@ struct Args {
     far_switch: Option<f32>,
     /// Make leaf voxels and shared tree voxels opaque. Defaults to `true`.
     solid: bool,
-    /// Detail preset for the camera and its shadows. Defaults to high.
+    /// Detail preset for the camera and its shadows. Defaults to max.
     quality: ViewQuality,
 }
 
@@ -184,7 +185,7 @@ impl Args {
             width: None,
             view: Place::Inside,
             crowds: true,
-            passes: settings(ViewQuality::HIGH).voxel_passes,
+            passes: settings(ViewQuality::MAX).voxel_passes,
             split: None,
             shared: None,
             coarser: 0,
@@ -194,13 +195,13 @@ impl Args {
             store: true,
             mode: HandoffMode::Auto,
             shadow_size: 2048,
-            lists: settings(ViewQuality::HIGH).list_bytes >> 20,
+            lists: settings(ViewQuality::MAX).list_bytes >> 20,
             motions: vec![Motion::Still, Motion::Moving],
             far: None,
             group: 32.,
             far_switch: None,
             solid: true,
-            quality: ViewQuality::HIGH,
+            quality: ViewQuality::MAX,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -252,10 +253,11 @@ impl Args {
                 }
                 "--quality" => {
                     own.quality = match value.as_str() {
+                        "max" => ViewQuality::MAX,
                         "high" => ViewQuality::HIGH,
                         "medium" => ViewQuality::MEDIUM,
                         "low" => ViewQuality::LOW,
-                        _ => bail!("--quality must be high, medium or low"),
+                        _ => bail!("--quality must be max, high, medium or low"),
                     }
                 }
                 "--shadow-size" => own.shadow_size = value.parse()?,

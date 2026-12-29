@@ -7,8 +7,8 @@ const MOST: f32 = 1e20;
 
 /// Quality of everything that is drawn.
 ///
-/// Start with [`Self::HIGH`], [`Self::MEDIUM`] or [`Self::LOW`] and adjust individual
-/// settings at runtime. The same model files work at every quality.
+/// Start with [`Self::MAX`], [`Self::HIGH`], [`Self::MEDIUM`] or [`Self::LOW`] and adjust
+/// individual settings at runtime. The same model files work at every quality.
 ///
 /// ```
 /// use lodlets::{Quality, ViewQuality};
@@ -30,7 +30,7 @@ pub struct Quality {
 
 /// Detail for one camera and its shadows. Sizes are in screen pixels.
 ///
-/// Nonfinite values use the corresponding [`Self::HIGH`] setting. Negative finite values
+/// Nonfinite values use the corresponding [`Self::MAX`] setting. Negative finite values
 /// act like zero. Zero can't cancel an infinite multiplier on a model, group or tag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewQuality {
@@ -86,16 +86,22 @@ pub struct FarQuality {
 
 impl Quality {
     /// Default preset with the most detail and the original far mesh cell width.
-    pub const HIGH: Self = Self {
-        view: ViewQuality::HIGH,
+    pub const MAX: Self = Self {
+        view: ViewQuality::MAX,
         far: FarQuality { pitch_scale: 1. },
     };
     /// Switches sooner and makes far mesh cells 1.5 times as wide.
-    pub const MEDIUM: Self = Self {
-        view: ViewQuality::MEDIUM,
+    pub const HIGH: Self = Self {
+        view: ViewQuality::HIGH,
         far: FarQuality { pitch_scale: 1.5 },
     };
-    /// Switches earliest and doubles the far mesh cell width.
+    /// Favours speed over detail and doubles the far mesh cell width.
+    pub const MEDIUM: Self = Self {
+        view: ViewQuality::MEDIUM,
+        far: FarQuality { pitch_scale: 2. },
+    };
+    /// Draws the fewest triangles and the coarsest shadows. Far mesh cells are as wide as with
+    /// [`Self::MEDIUM`].
     pub const LOW: Self = Self {
         view: ViewQuality::LOW,
         far: FarQuality { pitch_scale: 2. },
@@ -104,13 +110,13 @@ impl Quality {
 
 impl Default for Quality {
     fn default() -> Self {
-        Self::HIGH
+        Self::MAX
     }
 }
 
 impl ViewQuality {
-    /// Default view with the finest detail of the three presets.
-    pub const HIGH: Self = Self {
+    /// Default view with the finest detail of the four presets.
+    pub const MAX: Self = Self {
         voxel_switch: 1.,
         far_switch: 1.75,
         triangle_error: 1.,
@@ -120,9 +126,9 @@ impl ViewQuality {
         shadow_voxel_size: 1.5,
         shadow_switch: 1.,
     };
-    /// Switches to voxels closer to the camera than [`Self::HIGH`], draws fewer triangles and uses
+    /// Switches to voxels closer to the camera than [`Self::MAX`], draws fewer triangles and uses
     /// coarser voxels for shadows. Small objects fade out sooner.
-    pub const MEDIUM: Self = Self {
+    pub const HIGH: Self = Self {
         voxel_switch: 2.,
         far_switch: 3.5,
         triangle_error: 2.,
@@ -132,9 +138,9 @@ impl ViewQuality {
         shadow_voxel_size: 3.,
         shadow_switch: 2.,
     };
-    /// Favours speed over detail. Compared with [`Self::MEDIUM`], larger voxels can make objects
+    /// Favours speed over detail. Compared with [`Self::HIGH`], larger voxels can make objects
     /// and shadows look blockier, and fewer triangles can make outlines less smooth.
-    pub const LOW: Self = Self {
+    pub const MEDIUM: Self = Self {
         voxel_switch: 2.,
         far_switch: 5.,
         triangle_error: 4.,
@@ -144,6 +150,18 @@ impl ViewQuality {
         shadow_voxel_size: 6.,
         shadow_switch: 4.,
     };
+    /// Draws the fewest triangles and the coarsest shadows. Compared with [`Self::MEDIUM`], nearby
+    /// shapes look rough, shadows look blocky and thin leaves and twigs can stop casting shadows.
+    pub const LOW: Self = Self {
+        voxel_switch: 2.,
+        far_switch: 5.,
+        triangle_error: 16.,
+        voxel_size: 3.,
+        fade_out: 5.,
+        shadow_triangle_error: 16.,
+        shadow_voxel_size: 16.,
+        shadow_switch: 16.,
+    };
 
     /// Whether parts available as both triangles and voxels can switch automatically.
     pub fn switches(&self) -> bool {
@@ -152,27 +170,23 @@ impl ViewQuality {
 
     /// Raises values that are too small and replaces nonfinite values with defaults.
     pub fn checked(self) -> Self {
-        let high = Self::HIGH;
-        let check = |own: f32, high: f32, least| {
-            if own.is_finite() {
-                own.max(least)
-            } else {
-                high
-            }
+        let max = Self::MAX;
+        let check = |own: f32, max: f32, least| {
+            if own.is_finite() { own.max(least) } else { max }
         };
         Self {
-            voxel_switch: check(self.voxel_switch, high.voxel_switch, LEAST),
-            far_switch: check(self.far_switch, high.far_switch, LEAST),
-            triangle_error: check(self.triangle_error, high.triangle_error, 0.),
-            voxel_size: check(self.voxel_size, high.voxel_size, 0.),
-            fade_out: check(self.fade_out, high.fade_out, LEAST),
+            voxel_switch: check(self.voxel_switch, max.voxel_switch, LEAST),
+            far_switch: check(self.far_switch, max.far_switch, LEAST),
+            triangle_error: check(self.triangle_error, max.triangle_error, 0.),
+            voxel_size: check(self.voxel_size, max.voxel_size, 0.),
+            fade_out: check(self.fade_out, max.fade_out, LEAST),
             shadow_triangle_error: check(
                 self.shadow_triangle_error,
-                high.shadow_triangle_error,
+                max.shadow_triangle_error,
                 LEAST,
             ),
-            shadow_voxel_size: check(self.shadow_voxel_size, high.shadow_voxel_size, LEAST),
-            shadow_switch: check(self.shadow_switch, high.shadow_switch, 0.),
+            shadow_voxel_size: check(self.shadow_voxel_size, max.shadow_voxel_size, LEAST),
+            shadow_switch: check(self.shadow_switch, max.shadow_switch, 0.),
         }
     }
 
@@ -189,7 +203,7 @@ impl ViewQuality {
 
 impl Default for ViewQuality {
     fn default() -> Self {
-        Self::HIGH
+        Self::MAX
     }
 }
 

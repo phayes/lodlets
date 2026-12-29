@@ -134,7 +134,7 @@ impl Bed {
             mode: self.mode,
             settings: FrameSettings {
                 store_shadows: self.store_shadows,
-                ..settings(ViewQuality::HIGH)
+                ..settings(ViewQuality::MAX)
             },
             far: None,
         };

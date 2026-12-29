@@ -23,9 +23,9 @@ pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let mut own = check.app.world_mut().resource_mut::<LodDrawSettings>();
     own.sampling = LodSampling::Instance;
     own.shadow_cache = ShadowCache::Auto;
-    // Use the high preset as the reference image for each comparison.
+    // Use the max preset as the reference image for each comparison.
     let quality = *check.app.world().resource::<LodQuality>();
-    check.app.insert_resource(LodQuality::HIGH);
+    check.app.insert_resource(LodQuality::MAX);
 
     let shot = shots().remove(1);
     check.look(&shot);
@@ -109,7 +109,7 @@ fn same(
     let before = image(check, shot)?;
     set(check, own);
     let all = image(check, shot)?;
-    set(check, ViewQuality::HIGH);
+    set(check, ViewQuality::MAX);
     ensure!(image(check, shot)? == before, "{name}: the change stayed");
 
     let mut entity = check.app.world_mut().entity_mut(camera);
@@ -142,25 +142,25 @@ fn same(
 /// The limits for shadows must do the same whatever the limits of the camera are, and leave its
 /// view alone.
 fn shadows(check: &mut Check, shot: &Shot) -> Result<()> {
-    const HIGH: ViewQuality = ViewQuality::HIGH;
+    const MAX: ViewQuality = ViewQuality::MAX;
     const SCALE: f32 = 8.;
     let camera = check.camera;
     let before = image(check, shot)?;
     let own = ViewQuality {
-        shadow_triangle_error: SCALE * HIGH.shadow_triangle_error,
-        shadow_voxel_size: SCALE * HIGH.shadow_voxel_size,
-        ..HIGH
+        shadow_triangle_error: SCALE * MAX.shadow_triangle_error,
+        shadow_voxel_size: SCALE * MAX.shadow_voxel_size,
+        ..MAX
     };
     set(check, own);
     let all = image(check, shot)?;
     let coarse = ViewQuality {
-        triangle_error: SCALE * HIGH.triangle_error,
-        voxel_size: SCALE * HIGH.voxel_size,
+        triangle_error: SCALE * MAX.triangle_error,
+        voxel_size: SCALE * MAX.voxel_size,
         ..own
     };
     set(check, coarse);
     let coarse = image(check, shot)?;
-    set(check, HIGH);
+    set(check, MAX);
     ensure!(image(check, shot)? == before, "shadows: the change stayed");
 
     let world = check.app.world_mut();
@@ -191,7 +191,7 @@ fn counterparts(
     assets: &[Handle<LodModelAsset>; 3],
     sooner: &[Handle<LodModelAsset>; 2],
 ) -> Result<()> {
-    const HIGH: ViewQuality = ViewQuality::HIGH;
+    const MAX: ViewQuality = ViewQuality::MAX;
     fn asset(world: &mut World, entity: Entity, asset: &Handle<LodModelAsset>) {
         world.get_mut::<LodModel>(entity).unwrap().asset = asset.clone();
     }
@@ -201,7 +201,7 @@ fn counterparts(
 
     let own = ViewQuality {
         voxel_switch: 1.4,
-        ..HIGH
+        ..MAX
     };
     let change = |world: &mut World| asset(world, rocks.both, &sooner[0]);
     let undo = |world: &mut World| asset(world, rocks.both, &assets[0]);
@@ -209,7 +209,7 @@ fn counterparts(
 
     let own = ViewQuality {
         fade_out: 4.,
-        ..HIGH
+        ..MAX
     };
     let change = |world: &mut World| {
         asset(world, rocks.solid, &sooner[1]);
@@ -230,7 +230,7 @@ fn counterparts(
     let own = ViewQuality {
         triangle_error: 6.,
         shadow_triangle_error: 6.,
-        ..HIGH
+        ..MAX
     };
     let scale = |world: &mut World, scale: f32| {
         for entity in [rocks.both, rocks.solid] {
@@ -249,7 +249,7 @@ fn counterparts(
         voxel_size: 6.,
         shadow_voxel_size: 6.,
         shadow_switch: 4.,
-        ..HIGH
+        ..MAX
     };
     let scale = |world: &mut World, scale| {
         world.get_mut::<LodModel>(rocks.both).unwrap().voxel_scale = scale;
@@ -263,15 +263,15 @@ fn counterparts(
     voxels(check.app.world_mut(), HandoffMode::Auto);
 
     // Doubling the threshold should move the far mesh from invisible to halfway visible.
-    let start = cell_size(shot, bounds(check, rocks.far)) / HIGH.far_switch / 2.;
+    let start = cell_size(shot, bounds(check, rocks.far)) / MAX.far_switch / 2.;
     let scale = |world: &mut World, scale: f32| {
         let mut group = world.get_mut::<LodFarGroup>(rocks.group).unwrap();
         group.switch_scale = scale;
     };
     scale(check.app.world_mut(), start);
     let own = ViewQuality {
-        far_switch: 2. * HIGH.far_switch,
-        ..HIGH
+        far_switch: 2. * MAX.far_switch,
+        ..MAX
     };
     let change = |world: &mut World| scale(world, 2. * start);
     let undo = |world: &mut World| scale(world, start);
@@ -284,10 +284,10 @@ fn counterparts(
 
 /// Changing one camera's quality must leave the other camera's image unchanged.
 fn cameras(check: &mut Check, shot: &Shot) -> Result<()> {
-    let high = image(check, shot)?;
-    set(check, ViewQuality::LOW);
-    let low = image(check, shot)?;
-    set(check, ViewQuality::HIGH);
+    let max = image(check, shot)?;
+    set(check, ViewQuality::MEDIUM);
+    let medium = image(check, shot)?;
+    set(check, ViewQuality::MAX);
 
     // Capture the camera that draws last. Keep the second camera still so its motion
     // vectors distinguish the two images.
@@ -298,12 +298,12 @@ fn cameras(check: &mut Check, shot: &Shot) -> Result<()> {
         words.collect()
     };
     ensure!(
-        surface(&high) != surface(&low),
+        surface(&max) != surface(&medium),
         "both presets have the same surface"
     );
     for (own, other, first, last) in [
-        (None, Some(ViewQuality::LOW), &high, &low),
-        (Some(ViewQuality::LOW), None, &low, &high),
+        (None, Some(ViewQuality::MEDIUM), &max, &medium),
+        (Some(ViewQuality::MEDIUM), None, &medium, &max),
     ] {
         let world = check.app.world_mut();
         for (camera, quality) in [(check.camera, own), (second, other)] {
@@ -347,7 +347,12 @@ fn remade(check: &mut Check, shot: &Shot, rocks: &Rocks) -> Result<()> {
     }
     let fine = image(check, shot)?;
     ensure!(check.stats().far_draws == 1, "{:?}", check.stats());
-    for view in [ViewQuality::LOW, ViewQuality::MEDIUM, ViewQuality::HIGH] {
+    for view in [
+        ViewQuality::LOW,
+        ViewQuality::MEDIUM,
+        ViewQuality::HIGH,
+        ViewQuality::MAX,
+    ] {
         set(check, view);
         for _ in 0..10 {
             check.app.update();
@@ -414,9 +419,9 @@ fn remade(check: &mut Check, shot: &Shot, rocks: &Rocks) -> Result<()> {
         let mut group = world.get_mut::<LodFarGroup>(rocks.group).unwrap();
         group.switch_scale = scale;
     };
-    scale(check, size / ViewQuality::HIGH.far_switch / 0.7);
-    let (high, medium, low) = (LodQuality::HIGH, LodQuality::MEDIUM, LodQuality::LOW);
-    for preset in [high, low, high, medium, high] {
+    scale(check, size / ViewQuality::MAX.far_switch / 0.7);
+    let (max, high, medium) = (LodQuality::MAX, LodQuality::HIGH, LodQuality::MEDIUM);
+    for preset in [max, medium, max, high, max] {
         check.app.insert_resource(preset);
         let frames = until_ready(check, None)?;
         ensure!(frames > 3, "{preset:?}: no new mesh");

@@ -447,7 +447,7 @@ fn scene(camera: Camera, mode: HandoffMode, triangle_error: f32) -> Scene<'stati
         settings: settings(ViewQuality {
             triangle_error,
             shadow_switch: 0.25,
-            ..ViewQuality::HIGH
+            ..ViewQuality::MAX
         }),
         far: None,
     }
@@ -1474,7 +1474,7 @@ fn trees_can_move_away_from_their_far_mesh() {
     let trees = grove(6, Vec3::ZERO);
     let still = Scene {
         shadow_reach: 24.,
-        settings: settings(ViewQuality::LOW),
+        settings: settings(ViewQuality::MEDIUM),
         far: Some(0.3),
         trees: &trees,
         ..scene(camera(130.), HandoffMode::Auto, 1.)
@@ -1534,7 +1534,7 @@ fn shared_voxels_bring_trunks_into_a_far_mesh() {
         shadow_reach: 24.,
         settings: settings(ViewQuality {
             fade_out: 0.,
-            ..ViewQuality::LOW
+            ..ViewQuality::MEDIUM
         }),
         trees: &trees,
         ..scene(camera(130.), HandoffMode::Auto, 1.)
@@ -1576,7 +1576,7 @@ fn trunks_stay_with_a_far_mesh() {
         settings: settings(ViewQuality {
             // Trunks never fade.
             fade_out: 0.,
-            ..ViewQuality::LOW
+            ..ViewQuality::MEDIUM
         }),
         trees: &trees,
         ..scene(camera(130.), HandoffMode::Auto, 1.)
@@ -1647,7 +1647,7 @@ fn trees_come_back_when_their_far_mesh_is_dropped() {
     let trees = corners.map(|(x, z)| grove(4, Vec3::new(x, 0., z))).concat();
     let mut scene = Scene {
         shadow_reach: 24.,
-        settings: settings(ViewQuality::LOW),
+        settings: settings(ViewQuality::MEDIUM),
         far: Some(0.3),
         trees: &trees,
         ..scene(camera(130.), HandoffMode::Auto, 1.)
@@ -1821,7 +1821,7 @@ fn far_meshes_look_like_the_trees() {
         wind: 0.,
         time: 0.,
         mode: HandoffMode::Auto,
-        settings: settings(ViewQuality::LOW),
+        settings: settings(ViewQuality::MEDIUM),
         far: None,
     };
     let (alone, _) = app.draw(&scene).unwrap();

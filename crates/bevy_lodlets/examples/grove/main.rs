@@ -332,7 +332,7 @@ fn main() -> Result<()> {
         let mut model = LodModel::new(asset.clone());
         model.seed = Some(i as u32 + 101);
         model.cast_shadows = !a.no_shadows;
-        model.voxel_scale = a.cell_pixels / ViewQuality::HIGH.voxel_size;
+        model.voxel_scale = a.cell_pixels / ViewQuality::MAX.voxel_size;
         w.spawn((model, ChildOf(tip)));
         trees.push(joint);
     }

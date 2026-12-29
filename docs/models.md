@@ -440,7 +440,7 @@ fn plant(mut commands: Commands, assets: Res<AssetServer>) {
 ```
 
 The number is the width of the mesh's cells. About a tenth of an object's height is a good
-start. In an image 1080 pixels high with a 45° view and high quality, the mesh is halfway
+start. In an image 1080 pixels high with a 45° view and max quality, the mesh is halfway
 through taking over at about 750 times that width.
 
 - **Group things that don't move.** The mesh is made again when a member moves or changes.
@@ -471,7 +471,7 @@ use bevy::prelude::*;
 use bevy_lodlets::{CameraQuality, LodQuality, ViewQuality};
 
 fn lower(mut quality: ResMut<LodQuality>) {
-    *quality = LodQuality::MEDIUM;
+    *quality = LodQuality::HIGH;
 }
 
 /// Marks a second camera, for a small map in the corner of the screen.
@@ -483,17 +483,19 @@ fn simplify_map(mut commands: Commands, map: Single<Entity, With<MapCamera>>) {
 }
 ```
 
-`HIGH` is the default. For faster drawing, try `MEDIUM`. It switches to voxels and far meshes
+`MAX` is the default. For faster drawing, try `HIGH`. It switches to voxels and far meshes
 closer to the camera, draws fewer triangles, fades out small objects sooner and simplifies
-shadows. `LOW` draws even fewer triangles and uses larger voxels, so nearby objects can look
-blocky.
+shadows. `MEDIUM` draws even fewer triangles and uses larger voxels, so nearby objects can look
+blocky. `LOW` draws the fewest triangles and the coarsest shadows. Nearby shapes look rough, and
+thin leaves and twigs can stop casting shadows.
 
 The presets save the most with opaque voxels, which are the default. Avoid
 [`solid: false`](#2-write-the-settings) for leaves, needles and grass. In a test forest, opaque
 voxels cut frame time by 37 to 65%. With translucent voxels, switching presets saved much less time
 and sometimes none.
 
-To improve speed with as little visible change as possible, try these adjustments in order.
+To improve speed with as little visible change as possible, start with `MAX` and try these
+adjustments in order.
 
 1. Raise `voxel_switch` to 2 to switch trees to voxels sooner. This saves CPU time and helps
    most when many trees are at middle distances. Higher values make nearby leaves look blocky
@@ -506,8 +508,8 @@ To improve speed with as little visible change as possible, try these adjustment
    and switch to them sooner. Shadows can look blockier.
 5. Increase `voxel_size` last. Larger voxels have the most visible effect for the time saved.
 
-Keep `shadow_triangle_error` low. Raising it saves little time and can make leaves stop casting
-shadows.
+Keep `shadow_triangle_error` low if shadows of leaves matter. Raising it saves little time and can
+make leaves stop casting shadows. Only `LOW` raises it.
 
 - **`view`** applies in the next frame. A camera with a `CameraQuality` uses that instead.
 - **`far`** sets the size of the cells in far meshes, which all cameras share. After a change,
@@ -547,7 +549,7 @@ fn limit(mut settings: ResMut<LodModelSettings>) {
 ## What to expect
 
 GPU times in milliseconds on an M1 Max at 1920×1080, for one tree at different distances and
-high quality. They are for the whole frame, with its ground, lighting and smoothing. The
+max quality. They are for the whole frame, with its ground, lighting and smoothing. The
 shadows were redrawn in every frame, although models that stand still normally reuse them.
 
 | Distance, in tree heights | 0.5 | 1.5 | 3 | 12 |
@@ -559,9 +561,9 @@ shadows were redrawn in every frame, although models that stand still normally r
 
 Lower presets save the most time in views with many triangles. The table gives whole-frame GPU
 times in milliseconds for the forest in `ridge`, averaged over two runs with shadows reused as
-usual. To try Medium, run the example with `--wooded --quality medium`.
+usual. Low hasn't been timed. To try High, run the example with `--wooded --quality high`.
 
-| | High | Medium | Low |
+| | Max | High | Medium |
 | --- | ---: | ---: | ---: |
 | Above the trees (`--view overlook`) | 32.3 | 26.2 | 20.5 |
 | The whole forest from far away (`--view far`) | 4.3 | 3.6 | 3.0 |

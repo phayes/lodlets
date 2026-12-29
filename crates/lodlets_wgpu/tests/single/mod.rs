@@ -158,7 +158,7 @@ impl Settings {
                 triangle_error: self.error,
                 voxel_size: 1.,
                 shadow_voxel_size: 1.,
-                ..ViewQuality::HIGH
+                ..ViewQuality::MAX
             }
             .checked(),
             sharpness: 0.,

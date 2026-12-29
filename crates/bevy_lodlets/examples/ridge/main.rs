@@ -87,8 +87,8 @@ struct Args {
     /// Direction of the far view in degrees, measured from +Z.
     #[arg(long, default_value_t = -53., allow_hyphen_values = true)]
     azimuth: f32,
-    /// Choose the initial level of detail for models and shadows (high, medium or low).
-    #[arg(long, default_value = "high", value_parser = quality)]
+    /// Choose the initial level of detail for models and shadows (max, high, medium or low).
+    #[arg(long, default_value = "max", value_parser = quality)]
     quality: LodQuality,
     /// GPU memory for all voxels, in MiB.
     #[arg(long, default_value_t = 256)]
@@ -113,10 +113,11 @@ struct Args {
 /// Parses the preset name supplied with `--quality`.
 fn quality(text: &str) -> Result<LodQuality, String> {
     match text {
+        "max" => Ok(LodQuality::MAX),
         "high" => Ok(LodQuality::HIGH),
         "medium" => Ok(LodQuality::MEDIUM),
         "low" => Ok(LodQuality::LOW),
-        _ => Err("use high, medium or low".into()),
+        _ => Err("use max, high, medium or low".into()),
     }
 }
 
@@ -482,9 +483,10 @@ fn switch(
         };
     }
     for (key, preset) in [
-        (Digit1, LodQuality::HIGH),
-        (Digit2, LodQuality::MEDIUM),
-        (Digit3, LodQuality::LOW),
+        (Digit1, LodQuality::MAX),
+        (Digit2, LodQuality::HIGH),
+        (Digit3, LodQuality::MEDIUM),
+        (Digit4, LodQuality::LOW),
     ] {
         if keys.just_pressed(key) {
             *quality = preset;

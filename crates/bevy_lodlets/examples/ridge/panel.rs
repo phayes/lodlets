@@ -16,7 +16,8 @@ use bevy::{
 };
 use bevy_lodlets::{LodModelSettings, LodQuality};
 
-const PRESETS: [(&str, LodQuality); 3] = [
+const PRESETS: [(&str, LodQuality); 4] = [
+    ("Max", LodQuality::MAX),
     ("High", LodQuality::HIGH),
     ("Medium", LodQuality::MEDIUM),
     ("Low", LodQuality::LOW),
@@ -58,12 +59,12 @@ impl Knob {
             // At zero, distant trees would keep using triangles instead of voxels (3D blocks).
             Self::VoxelSwitch => ("Switch to voxels", [0.25, 6.], 2),
             Self::FarSwitch => ("Switch to far mesh", [0.25, 10.], 2),
-            Self::TriangleError => ("Triangle error", [0.25, 8.], 2),
+            Self::TriangleError => ("Triangle error", [0.25, 16.], 2),
             Self::VoxelSize => ("Voxel size", [0.5, 8.], 2),
             Self::FadeOut => ("Fade out", [0., 10.], 2),
-            Self::ShadowTriangleError => ("Triangle error", [0.25, 8.], 2),
-            Self::ShadowVoxelSize => ("Voxel size", [0.5, 12.], 2),
-            Self::ShadowSwitch => ("Early voxels", [0., 8.], 2),
+            Self::ShadowTriangleError => ("Triangle error", [0.25, 16.], 2),
+            Self::ShadowVoxelSize => ("Voxel size", [0.5, 16.], 2),
+            Self::ShadowSwitch => ("Early voxels", [0., 16.], 2),
             Self::FarCells => ("Cell width scale", [0.5, 4.], 2),
             Self::Memory => ("Voxels, MiB", [32., 1024.], 0),
         }
@@ -346,7 +347,7 @@ mod tests {
     #[test]
     fn each_slider_changes_only_its_own_setting() {
         for knob in ALL {
-            let (mut quality, mut settings) = (LodQuality::HIGH, LodModelSettings::default());
+            let (mut quality, mut settings) = (LodQuality::MAX, LodModelSettings::default());
             let before = ALL.map(|other| other.get(&quality, &settings));
             let value = knob.describe().1[1];
             knob.set(value, &mut quality, &mut settings);

@@ -47,7 +47,8 @@ use std::{
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
-const QUALITY: [(&str, LodQuality); 3] = [
+const QUALITY: [(&str, LodQuality); 4] = [
+    ("max", LodQuality::MAX),
     ("high", LodQuality::HIGH),
     ("medium", LodQuality::MEDIUM),
     ("low", LodQuality::LOW),
@@ -69,8 +70,8 @@ struct Args {
     /// Number of copies per side of the square grid. Use 4 for 16 models.
     #[arg(long, default_value_t = 1)]
     copies: u32,
-    /// Choose high, medium or low detail.
-    #[arg(long, default_value = "high", value_parser = QUALITY.map(|(name, _)| name))]
+    /// Choose max, high, medium or low detail.
+    #[arg(long, default_value = "max", value_parser = QUALITY.map(|(name, _)| name))]
     quality: String,
     /// For parts with both, switch by distance (auto) or force meshlets or voxels.
     #[arg(long, default_value = "auto", value_parser = ["auto", "meshlets", "voxels"])]
@@ -326,7 +327,7 @@ fn spawn(world: &mut World, model: LodModelAsset, bounds: Bounds) {
         world.spawn((
             Text::new(
                 "W / S   Zoom     1   Meshlets     2   Voxels     3   Automatic\n\
-                 Q   High, medium or low quality\n\
+                 Q   Max, high, medium or low quality\n\
                  C   Show meshlets in orange, voxels in blue and far meshes in pink",
             ),
             Node {

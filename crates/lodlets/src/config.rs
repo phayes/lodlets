@@ -188,7 +188,7 @@ pub struct VoxletSettings {
     /// Required if any part uses voxels.
     ///
     /// Smaller voxels let triangles turn into voxels closer to the camera. With 5 cm voxels,
-    /// high quality and the default [`Policy::switch`], the change is halfway at about 65 m
+    /// max quality and the default [`Policy::switch`], the change is halfway at about 65 m
     /// in a 1080-pixel-high image with a 45° view. Adding a finer size can speed up drawing
     /// at middle distances. It takes about four times the space of the previous finest size.
     pub edges: Vec<f32>,
