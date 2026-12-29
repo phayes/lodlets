@@ -16,7 +16,8 @@ public struct Level {
     lower: vec3f,
     edge: f32,
     dims: vec3u,
-    empty: u32,
+    // Number of occupied voxels.
+    cells: u32,
     // Bounds of occupied voxels only.
     low: vec3f,
     // For loaded voxels, `field` is the buffer offset in 32-bit words and `list` selects a draw
@@ -79,6 +80,8 @@ public struct Eye {
     voxel_switch: f32,
     // Offset into `counts` of the levels that `fill` wants, with one word per row of `parts`.
     wants: u32,
+    // Offset into `counts` of how many boxes the camera draws of each row of `levels`.
+    boxes: u32,
     // Depths between slices that are drawn one after the other, nearest first. Unused ones are
     // zero, which is the farthest. Each slice has its own draw lists.
     cuts: array<vec4f, 2>,
@@ -124,7 +127,8 @@ public struct Sight {
 @group(0) @binding(5) public var<storage, read_write> state: array<u32>;
 @group(0) @binding(6) var<storage, read_write> items: array<Instance>;
 // Four words for each draw call. The second is how many boxes of voxels to draw. Then, for each
-// part, the finest level that any view wants, counted from the coarsest and starting at one.
+// part, the finest level that any view wants, counted from the coarsest and starting at one. Last,
+// for each level, how many boxes the camera draws of it.
 @group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;
 @group(0) @binding(8) var<storage, read_write> lists: array<u32>;
 
@@ -308,16 +312,16 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
 
         // Draw the nearest coarser voxels until the wanted ones are loaded.
         var drawn = max(k, part.loaded);
-        while drawn != k && drawn + 1u < part.levels && levels[part.first_level + drawn].empty != 0u {
+        while drawn != k && drawn + 1u < part.levels && levels[part.first_level + drawn].cells == 0u {
             drawn += 1u;
         }
         let level = levels[part.first_level + drawn];
         var low = level.low;
         var high = level.high;
-        var empty = level.empty != 0u;
+        var empty = level.cells == 0u;
         // Include the finer level in the visibility test so a branch missing from the loaded level
         // can still trigger a request for finer voxels.
-        if drawn != k && levels[part.first_level + k].empty == 0u {
+        if drawn != k && levels[part.first_level + k].cells != 0u {
             let wanted = levels[part.first_level + k];
             low = select(min(low, wanted.low), wanted.low, empty);
             high = select(max(high, wanted.high), wanted.high, empty);
@@ -329,7 +333,8 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
         state[eye.choices + object.place + p] = k + 1u;
         if empty { continue; }
         atomicMax(&counts[eye.wants + sight.first_part + p], part.levels - k);
-        if hidden || level.empty != 0u { continue; }
+        if hidden || level.cells == 0u { continue; }
+        if eye.shadow == 0u { atomicAdd(&counts[eye.boxes + part.first_level + drawn], 1u); }
         let item = sight.first_item + boxes;
         boxes += 1u;
         items[item] = Instance(

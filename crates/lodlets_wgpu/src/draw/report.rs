@@ -23,8 +23,12 @@ pub struct Report {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Totals {
     pub meshlets: draw::Totals,
-    /// Voxel instances for the camera and for shadows.
+    /// Boxes of voxels drawn for the camera and for shadows. A box holds all voxels of one part of
+    /// an object. See [`Self::cells`] for the number of voxels.
     pub voxels: [u64; 2],
+    /// Voxels in the boxes drawn for the camera, at the size they are drawn in. This includes
+    /// voxels that others hide, and all those of parts that are still changing to or from voxels.
+    pub cells: u64,
     /// Number of distance ranges (slices) that contain voxels in the camera's view. Only scenes
     /// with many overlapping models use more than one slice. A single pass can draw several slices
     /// from near to far. See [`FrameSettings::voxel_passes`].
@@ -82,6 +86,7 @@ impl Report {
         Ok(Some(Totals {
             meshlets,
             voxels: self.voxels.drawn(rest),
+            cells: self.voxels.cells(rest),
             slices: self.voxels.slices(rest),
         }))
     }

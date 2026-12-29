@@ -78,6 +78,7 @@ fn handoff_covers_partial_workgroups_and_uses_authored_spacing() {
     let object = Row::new(Mat4::IDENTITY, Mat4::IDENTITY, [0; 2], 1);
     let levels = [1., 2.].map(|edge| LevelRow {
         edge,
+        cells: 1,
         ..LevelRow::zeroed()
     });
     for count in [1u32, 63, 64, 65] {

@@ -455,6 +455,24 @@ fn plain_voxels_can_be_drawn_alone() {
     assert_eq!(stats.loaded, voxels.levels().len() as u64 - 1);
     let totals = bed.frame();
     assert_eq!((totals.voxels[0], totals.meshlets.drawn), (1, [0, 0]));
+
+    // The voxels are counted at one of the saved sizes, and there are fewer from farther away.
+    let sizes: Vec<_> = voxels
+        .levels()
+        .iter()
+        .map(|own| own.entry.occupied)
+        .collect();
+    let near = totals.cells;
+    assert!(sizes.contains(&(near as u32)), "{near} of {sizes:?}");
+    bed.distance *= 8.;
+    bed.settle();
+    let far = bed.frame().cells;
+    assert!(
+        sizes.contains(&(far as u32)) && far < near,
+        "{far} of {sizes:?}"
+    );
+    bed.distance /= 8.;
+    bed.settle();
     report_costs(&bed, startup, &totals);
     assert!(leaves(&bed.image()) > 10_000);
 }

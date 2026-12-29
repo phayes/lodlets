@@ -50,7 +50,8 @@ struct LevelRow {
     lower: Vec3,
     edge: f32,
     dims: UVec3,
-    empty: u32,
+    /// Number of occupied voxels.
+    cells: u32,
     low: Vec3,
     field: u32,
     high: Vec3,
@@ -97,9 +98,9 @@ struct EyeRow {
     paint: u32,
     voxel_switch: f32,
     wants: u32,
-    pad: u32,
+    boxes: u32,
     cuts: Cuts,
-    pad2: [u32; 20],
+    pad: [u32; 20],
 }
 const _: () = assert!(size_of::<EyeRow>() as u64 == STRIDE);
 /// The most bytes of draw lists for views in slices. Views aren't split if they need more.
@@ -239,14 +240,14 @@ pub struct ModelVoxels {
     pub radius: f32,
 }
 
-/// Describes one size of voxels. `bounds` is `None` if it has none.
-fn level_row(grid: Grid, bounds: Option<(Vec3, Vec3)>) -> LevelRow {
+/// Describes one size of voxels. `cells` is how many it has, and `bounds` is `None` without any.
+fn level_row(grid: Grid, bounds: Option<(Vec3, Vec3)>, cells: u32) -> LevelRow {
     let (low, high) = bounds.unwrap_or((grid.lower, grid.upper()));
     LevelRow {
         lower: grid.lower,
         edge: grid.edge,
         dims: grid.dims,
-        empty: bounds.is_none().into(),
+        cells,
         low,
         high,
         ..Zeroable::zeroed()
@@ -344,7 +345,8 @@ impl ModelVoxels {
         voxels: &GpuVoxels,
     ) -> Result<(u32, Vec<LevelRow>, Fields, Option<Coarsest>)> {
         let levels = voxels.levels.iter().enumerate();
-        let rows = levels.map(|(k, l)| level_row(l.grid, voxels.profile.occupied_bounds(k)));
+        let rows =
+            levels.map(|(k, l)| level_row(l.grid, voxels.profile.occupied_bounds(k), l.cells));
         let rows: Vec<_> = rows.collect();
 
         // Leave out every level that is finer than one the device can't bind.
@@ -352,14 +354,14 @@ impl ModelVoxels {
         let mut fields: Fields = vec![None; rows.len()];
         let mut fits = true;
         for (k, level) in voxels.levels.iter().enumerate().rev() {
-            fits &= level.buffer.size() <= most || rows[k].empty != 0;
-            if fits && rows[k].empty == 0 {
+            fits &= level.buffer.size() <= most || rows[k].cells == 0;
+            if fits && rows[k].cells != 0 {
                 let memory = memory.reserve(level.buffer.size());
                 fields[k] = Some(Field::new(pipelines, (&level.buffer, false), memory));
             }
         }
         ensure!(
-            fields.iter().any(Option::is_some) || rows.iter().all(|row| row.empty != 0),
+            fields.iter().any(Option::is_some) || rows.iter().all(|row| row.cells == 0),
             "the coarsest voxels are too large for this device"
         );
         let coarsest = voxels.levels.last().and_then(|level| {
@@ -384,7 +386,7 @@ impl ModelVoxels {
     ) -> Result<(u32, Vec<LevelRow>, Fields, Option<Coarsest>)> {
         let rows = voxels.levels().iter();
         let rows: Vec<_> = rows
-            .map(|l| level_row(l.entry.grid, l.entry.bounds))
+            .map(|l| level_row(l.entry.grid, l.entry.bounds, l.entry.occupied))
             .collect();
         let k = voxels.coarsest();
         let level = &voxels.levels()[k];
@@ -445,7 +447,7 @@ impl ModelVoxels {
     pub fn loaded_level(&self, part: usize) -> usize {
         let levels = self.parts[part].levels.iter().zip(&self.fields[part]);
         let levels = levels.enumerate().rev();
-        let mut ready = levels.take_while(|(_, (row, field))| row.empty != 0 || field.is_some());
+        let mut ready = levels.take_while(|(_, (row, field))| row.cells == 0 || field.is_some());
         ready.by_ref().last().map_or(0, |(k, _)| k)
     }
 
@@ -1186,10 +1188,11 @@ impl Frame {
         }
         let mut lists = lists?;
 
-        // The levels that the views want follow the draw commands.
+        // The levels that the views want follow the draw commands, and then the boxes of each.
         let wants = 4 * lists.counts;
+        let boxes = wants + parts.len();
         let mut commands = vec![[18u32, 0, 0, 0]; lists.counts].into_flattened();
-        commands.resize(wants + parts.len(), 0);
+        commands.resize(boxes + levels.len(), 0);
         check(device, 4 * commands.len() as u64)?;
         // Shares are calculated once for all views, so these objects follow those of the views.
         let first_undecided = lists.sights.len() as u32;
@@ -1243,6 +1246,7 @@ impl Frame {
                         first: own.start as u32,
                         count: own.len() as u32,
                         wants: wants as u32,
+                        boxes: boxes as u32,
                         cuts: cuts[v as usize],
                         ..(*eye).into()
                     }
@@ -1498,8 +1502,10 @@ impl Frame {
 
     /// The buffer that [`Tally`] reads after the GPU has filled it, and how many bytes of it.
     pub fn counts(&self) -> (&w::Buffer, u64) {
-        let parts: usize = self.models.iter().map(|model| model.parts()).sum();
-        (&self.counts, COUNTS * self.rows as u64 + 4 * parts as u64)
+        // A word for each part, and one for each of its levels.
+        let parts = self.models.iter().flat_map(|model| model.parts.iter());
+        let words: usize = parts.map(|part| 1 + part.levels.len()).sum();
+        (&self.counts, COUNTS * self.rows as u64 + 4 * words as u64)
     }
 
     /// Call this after [`Self::draw_only`].
@@ -1534,6 +1540,16 @@ impl Tally {
             totals[usize::from(slice.is_none())] += u64::from(counts[4 * row + 1]);
         }
         totals
+    }
+
+    /// How many voxels were in the boxes drawn for the camera.
+    pub fn cells(&self, counts: &[u32]) -> u64 {
+        let parts = self.models.iter().flat_map(|(_, parts)| parts.iter());
+        let boxes = &counts[self.first + parts.clone().count()..];
+        let levels = parts.flat_map(|part| &part.levels).zip(boxes);
+        levels
+            .map(|(level, &n)| u64::from(level.cells) * u64::from(n))
+            .sum()
     }
 
     /// How many of the camera's slices had any voxels.
@@ -1573,7 +1589,13 @@ mod tests {
             merges: 0,
             gradual: false,
             shared: None,
-            levels: vec![LevelRow::zeroed(); levels],
+            // Each level has ten times as many voxels as the next.
+            levels: (0..levels)
+                .map(|k| LevelRow {
+                    cells: 10u32.pow((levels - 1 - k) as u32),
+                    ..LevelRow::zeroed()
+                })
+                .collect(),
             coarsest: None,
         };
         let tally = Tally {
@@ -1588,6 +1610,12 @@ mod tests {
         assert_eq!(counts.len(), tally.first);
         // The finest of three levels, nothing, the coarsest of five and nothing.
         counts.extend([3, 0, 1, 0]);
+        // Two boxes of the finest of three levels, three of the coarsest of five, and one of the
+        // second of four.
+        counts.extend([2, 0, 0]);
+        counts.extend([0, 0, 0, 0, 3]);
+        counts.extend([0, 1, 0, 0]);
+        assert_eq!(tally.cells(&counts), 2 * 100 + 3 + 100);
         assert_eq!((tally.drawn(&counts), tally.slices(&counts)), ([10, 30], 1));
         let want = |model, part, level| Want { model, part, level };
         let wants: Vec<_> = tally.wants(&counts).collect();
