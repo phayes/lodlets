@@ -19,6 +19,8 @@ anyhow.workspace = true
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 glam = { workspace = true, features = ["serde"] }
 half.workspace = true
+glob = "0.3"
+indexmap = { version = "2", features = ["serde"] }
 thiserror = "2"
 twox-hash.workspace = true
 serde = { version = "1", features = ["derive"] }

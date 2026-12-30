@@ -14,6 +14,8 @@ public const PAINTED: u32 = 32u;
 public const MATERIAL: u32 = 64u;
 // Never draw these meshlets with an index buffer.
 public const UNINDEXED: u32 = 128u;
+// Camera shaders can use the corner index modulo three for barycentric coordinates.
+public const WIREFRAME: u32 = 256u;
 
 // Added to a meshlet's first triangle if one of its vertices has no normal. Such a vertex takes
 // the normal of its triangle, so triangles can't share it.

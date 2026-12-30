@@ -11,10 +11,40 @@ path = "src/main.rs"
 # The library with the same name already has documentation there.
 doc = false
 
+[features]
+default = ["studio"]
+studio = [
+    "dep:bevy", "dep:bevy_egui", "dep:bevy_lodlets", "dep:gltf", "dep:image", "dep:rfd", "dep:yaml_serde",
+    "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:winit",
+]
+
 [dependencies]
+bevy = { git = "https://github.com/phayes/bevy", rev = "0d6522963eb9752b6ba672fc47981068610a3aa1", optional = true, default-features = false, features = [
+    "default_app", "multi_threaded", "bevy_winit", "x11", "bevy_anti_alias", "bevy_post_process",
+    "png", "tonemapping_luts", "zstd_rust", "bevy_log", "custom_cursor"
+] }
+bevy_egui = { path = "../../vendor/bevy_egui", optional = true, default-features = false, features = ["default_fonts", "render", "manage_clipboard"] }
+bevy_lodlets = { path = "../../crates/bevy_lodlets", optional = true }
+gltf = { version = "1.4", optional = true, default-features = false, features = [
+    "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_ior"
+] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+rfd = { version = "0.18", optional = true }
+yaml_serde = { version = "0.10.7", optional = true }
 lodlets = { workspace = true, features = ["import","parallel"] }
 lodlets_wgpu.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 pollster.workspace = true
 wgpu.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["NSData"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+winit = { version = "0.30", optional = true, default-features = false }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,7 +1,11 @@
 //! Bake settings shared by model files and geometry already on the GPU.
+mod preset;
+pub use preset::MaterialPreset;
+
 use crate::voxels::{Fit, MAX_LEVELS, bake::KeepFilled};
 use anyhow::Context;
 use anyhow::{Result, ensure};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "import")]
@@ -236,11 +240,15 @@ impl Default for MeshletSettings {
     }
 }
 
-/// Settings for one tag. Missing values come from [`ModelConfig::defaults`], and
-/// then from the values described on [`Policy`].
+/// Settings for one tag. Explicit settings override its [`MaterialPreset`].
+/// Remaining fields use [`ModelConfig::defaults`] and then the values on [`Policy`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TagPolicy {
+    /// A starting point for this rule. Choosing a preset replaces any preset on
+    /// the defaults, while still inheriting their other settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<MaterialPreset>,
     pub lod: Option<Lod>,
     pub switch: Option<f32>,
     pub keep_area: Option<f32>,
@@ -335,7 +343,7 @@ pub struct Policy {
 
 /// Every setting for baking a model. Load one from YAML with [`ModelConfig::for_model`],
 /// or fill it in directly for geometry already on the GPU.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelConfig {
     pub voxlets: VoxletSettings,
@@ -345,8 +353,9 @@ pub struct ModelConfig {
     pub shared: BTreeMap<String, SharedVoxels>,
     /// Used where a tag has no value of its own, and for parts with no tag.
     pub defaults: TagPolicy,
-    /// Settings for each tag name. Names match exactly, including capitals.
-    pub tags: BTreeMap<String, TagPolicy>,
+    /// Case-sensitive names and globs in recipe order. Exact matches always win.
+    /// Among globs the first match wins. Use `shift_remove` to preserve precedence.
+    pub tags: IndexMap<String, TagPolicy>,
     /// Names of materials that the app will replace with ones that need texture coordinates
     /// or tangents, such as a bark shader with its own textures. A mesh normally keeps them
     /// only if its material in the model needs them, because they take up memory. Names that
@@ -354,7 +363,30 @@ pub struct ModelConfig {
     pub keep_uvs: BTreeSet<String>,
 }
 
+// IndexMap normally ignores order for equality. Moving a glob can change a bake.
+impl PartialEq for ModelConfig {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            voxlets,
+            meshlets,
+            shared,
+            defaults,
+            tags,
+            keep_uvs,
+        } = self;
+        *voxlets == other.voxlets
+            && *meshlets == other.meshlets
+            && *shared == other.shared
+            && *defaults == other.defaults
+            && tags.as_slice() == other.tags.as_slice()
+            && *keep_uvs == other.keep_uvs
+    }
+}
+
 impl ModelConfig {
+    /// Name of a folder's default recipe and suffix for a model's own recipe.
+    pub const FILE_NAME: &str = "lodrecipe.yml";
+
     /// Parses YAML and rejects unknown settings, invalid values and blank tag names.
     #[cfg(feature = "import")]
     pub fn from_yaml(text: &str) -> Result<Self> {
@@ -363,13 +395,13 @@ impl ModelConfig {
         Ok(config)
     }
 
-    /// For `pine.glb`, looks beside the model for `pine.bake.yaml`, then `bake.yaml`.
+    /// For `pine.glb`, looks beside the model for `pine.lodrecipe.yml`, then `lodrecipe.yml`.
     /// Returns `None` if neither file is found.
     #[cfg(feature = "import")]
     pub fn find(model: &Path) -> Option<PathBuf> {
         [
-            model.with_extension("bake.yaml"),
-            model.with_file_name("bake.yaml"),
+            model.with_extension(Self::FILE_NAME),
+            model.with_file_name(Self::FILE_NAME),
         ]
         .into_iter()
         .find(|path| path.is_file())
@@ -389,15 +421,28 @@ impl ModelConfig {
         Ok((config, Some(path)))
     }
 
-    /// Fills in missing settings for a tag. Both `None` and unknown names use the defaults.
+    /// Fills in missing settings for a tag. An exact key overrides any matching globs.
+    /// Both `None` and names without a matching rule use the defaults.
     pub fn policy(&self, tag: Option<&str>) -> Policy {
-        let own = tag
-            .and_then(|name| self.tags.get(name))
+        let mut own = tag
+            .and_then(|name| {
+                self.tags.get(name).or_else(|| {
+                    let key = self.rules().matching(name)?;
+                    self.tags.get(key)
+                })
+            })
             .cloned()
             .unwrap_or_default();
-        let base = &self.defaults;
+        // Use just one preset. For example, a rock in a model with foliage
+        // defaults should not pick up the foliage split or switch.
+        let mut base = self.defaults.clone();
+        if let Some(preset) = own.preset {
+            preset.fill(&mut own, base.lod.as_ref());
+        } else if let Some(preset) = base.preset {
+            preset.fill(&mut base, None);
+        }
         Policy {
-            lod: own.lod.or(base.lod.clone()).unwrap_or_default(),
+            lod: own.lod.or(base.lod).unwrap_or_default(),
             switch: own.switch.or(base.switch).unwrap_or(1.),
             keep_area: own.keep_area.or(base.keep_area).unwrap_or(0.),
             grow: own.grow.or(base.grow).unwrap_or(0.),
@@ -507,6 +552,7 @@ impl Policy {
     /// Returns an error if any value is out of range.
     pub fn validate(&self, place: &str) -> Result<()> {
         TagPolicy {
+            preset: None,
             lod: Some(self.lod.clone()),
             switch: Some(self.switch),
             keep_area: Some(self.keep_area),
@@ -746,10 +792,10 @@ tags:
         let size = |path: &Path| ModelConfig::for_model(path).unwrap().0.meshlets.group_size;
 
         assert_eq!(ModelConfig::for_model(&model).unwrap().1, None);
-        fs::write(dir.join("bake.yaml"), "meshlets: { group_size: 4 }").unwrap();
+        fs::write(dir.join("lodrecipe.yml"), "meshlets: { group_size: 4 }").unwrap();
         assert_eq!(size(&model), 4);
         fs::write(
-            dir.join("old.pine.bake.yaml"),
+            dir.join("old.pine.lodrecipe.yml"),
             "meshlets: { group_size: 6 }",
         )
         .unwrap();

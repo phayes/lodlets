@@ -42,6 +42,11 @@ Use `model.save(path)` and `ModelFile::read(path)` on disk, or `model.write(out)
 for any `std::io::Write` destination. Pass `true` to `StoredVoxels::new` to
 compact the finer levels. The same reader handles triangle-only and mixed models.
 
+Use `model.recipe()` to recover the `ModelConfig` used for the bake, including
+presets, ordered tag rules and explicit overrides. Both full and streamed reads
+load the recipe with the model description. For raw voxel data,
+`ModelFile::from_voxels` derives a recipe from the stored levels.
+
 Inspect `layout()`, `vertices()`, `colors()`, `lods()`, `voxels()` and `images()`
 or assemble a model from baked data with `ModelFile::new`. Rust validates
 the meshlet hierarchy, table and stream sizes. It preserves the compressed

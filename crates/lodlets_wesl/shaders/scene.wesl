@@ -42,6 +42,8 @@ public const REST:u32=4u;
 public const CASTS:u32=8u;
 // Optimise for rays that usually stop at the first voxel. This hint leaves the image unchanged.
 public const SOLID:u32=16u;
+// Camera shaders can show voxel boundaries.
+public const WIREFRAME:u32=32u;
 // Give each part a distinct pattern during the switch to voxels.
 public fn part_seed(seed:u32,part:u32)->u32 { return seed^(part*0x9e3779b9u); }
 // Use a different multiplier so equal part and placement indices don't cancel out.

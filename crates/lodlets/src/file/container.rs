@@ -76,8 +76,7 @@ fn pack(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(packed).filter(|packed| packed.len() <= bytes.len() - bytes.len() / 16))
 }
 
-/// Writes a file. `magic` identifies its type and version. The first `head` sections make up the
-/// head.
+/// Writes a file with the given signature. The first `head` sections make up the head.
 ///
 /// Sections use Zstandard when it reduces their size enough.
 ///
@@ -133,10 +132,10 @@ pub fn write<'a>(
 }
 
 /// Returns the length of the front and the table, including its checksum. Returns an error if
-/// the file has another type or version, or an unreasonable number of sections.
+/// the signature is wrong or the file has an unreasonable number of sections.
 fn table_len(magic: &[u8; 8], front: &[u8; FRONT]) -> Result<usize> {
     if front[..8] != *magic {
-        return Err(Error::Invalid("unknown file type or version"));
+        return Err(Error::Invalid("invalid file signature"));
     }
     let count = word(front, 24) as usize;
     if count > MOST_SECTIONS {
@@ -183,7 +182,7 @@ pub async fn open(magic: &[u8; 8], source: &dyn RangeSource) -> Result<(Table, V
 impl Table {
     /// Reads the table from the start of a file. More of the file may follow.
     ///
-    /// Returns an error if the table is damaged, or if the file has another type or version.
+    /// Returns an error if the table is damaged or the file signature is wrong.
     pub fn decode(magic: &[u8; 8], bytes: &[u8]) -> Result<Self> {
         let short = Error::Invalid("the file is too short");
         let Some(front) = bytes.first_chunk::<FRONT>() else {
@@ -308,7 +307,7 @@ fn unpack_parts(stored: &[u8], length: usize, sink: impl FnMut(&[u8]) -> Result<
 mod tests {
     use super::*;
 
-    const MAGIC: &[u8; 8] = b"TESTING1";
+    use crate::file::MAGIC;
 
     /// Three sections, of which the first two are in the head. The last one compresses well.
     fn file() -> (Vec<u8>, [Vec<u8>; 3]) {
@@ -404,7 +403,7 @@ mod tests {
         use std::sync::Arc;
 
         let bytes = include_bytes!("../../tests/fixtures/card.lodlets");
-        let table = Table::decode(crate::file::MAGIC, bytes).unwrap();
+        let table = Table::decode(MAGIC, bytes).unwrap();
         let last = table.sections.len() - 1;
         let level = table.sections[last];
         assert_eq!(level.offset, table.head);

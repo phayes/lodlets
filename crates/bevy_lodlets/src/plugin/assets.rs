@@ -26,6 +26,14 @@ impl LodModelAsset {
         self.0.layout()
     }
 
+    /// The underlying model for inspection or export, if this came from a file.
+    pub fn file(&self) -> Option<&ModelFile> {
+        match self.0.as_ref() {
+            Source::File(file) => Some(file),
+            Source::Gpu(_) => None,
+        }
+    }
+
     /// Whether both are the same version of a model.
     pub(super) fn is(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

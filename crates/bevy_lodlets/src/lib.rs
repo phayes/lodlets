@@ -41,7 +41,8 @@ pub use lodlets_wgpu::draw::{FarGroup, StreamStats as LodStreamStats, Streaming 
 pub use plugin::{
     CameraQuality, FadingMaterialPlugin, LodColorPlugin, LodColorValues, LodFarGroup, LodFarMember,
     LodModel, LodModelAsset, LodModelMaterials, LodModelSettings, LodModelStats, LodMovement,
-    LodQuality, ShowRepresentations, SkipHiddenMeshlets, lodlets_camera,
+    LodQuality, LodWireframe, ShowRepresentations, SkipHiddenMeshlets, lodlets_camera,
+    surface_material,
 };
 #[doc(hidden)]
 pub use plugin::{MatteMeshlets, StepTimes};

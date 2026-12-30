@@ -32,6 +32,7 @@ pub(super) type CameraData = (
         Has<SkipHiddenMeshlets>,
         Has<ShowRepresentations>,
         Has<MatteMeshlets>,
+        Has<LodWireframe>,
         Option<&'static CameraQuality>,
     ),
 );

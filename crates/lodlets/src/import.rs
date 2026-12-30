@@ -164,8 +164,19 @@ impl SourceModel {
     /// Following the glTF standard, a material without a metalness value counts as fully
     /// metal.
     pub fn load(path: &Path, config: &ModelConfig) -> Result<Self> {
+        Self::load_with_materials(path, config, |_, _| {})
+    }
+
+    /// Like [`Self::load`], with access to the original glTF materials for features
+    /// outside the bake. For each used, explicit material, `visit` receives its index
+    /// in [`ModelScene::materials`](crate::ModelScene::materials) and its glTF description.
+    pub fn load_with_materials(
+        path: &Path,
+        config: &ModelConfig,
+        visit: impl FnMut(usize, &gltf::Material<'_>),
+    ) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        Self::from_gltf(&bytes, path.parent(), config)
+        Self::import(&bytes, path.parent(), config, visit)
             .with_context(|| format!("importing {}", path.display()))
     }
 
@@ -173,6 +184,15 @@ impl SourceModel {
     /// resources. Use `None` for a self-contained file. The same limits and errors as
     /// [`Self::load`] apply.
     pub fn from_gltf(bytes: &[u8], folder: Option<&Path>, config: &ModelConfig) -> Result<Self> {
+        Self::import(bytes, folder, config, |_, _| {})
+    }
+
+    fn import(
+        bytes: &[u8],
+        folder: Option<&Path>,
+        config: &ModelConfig,
+        visit: impl FnMut(usize, &gltf::Material<'_>),
+    ) -> Result<Self> {
         let Gltf { document, blob } = Gltf::from_slice(bytes)?;
         let raw = Raw::read(bytes)?;
         let buffers = gltf::import_buffers(&document, folder, blob)?;
@@ -181,7 +201,7 @@ impl SourceModel {
         let objects = objects(&document, &raw)?;
         let meshes = used_meshes(&document, &objects);
         let materials = used_materials(&document, &raw, &meshes)?;
-        let materials = model.read_materials(materials, folder, &buffers, config)?;
+        let materials = model.read_materials(materials, folder, &buffers, config, visit)?;
         model.read_surfaces(&buffers, &objects, &meshes, &materials)?;
         model.note_ignored(&raw);
         ensure!(
@@ -198,6 +218,7 @@ impl SourceModel {
         folder: Option<&Path>,
         buffers: &[gltf::buffer::Data],
         config: &ModelConfig,
+        mut visit: impl FnMut(usize, &gltf::Material<'_>),
     ) -> Result<BTreeMap<usize, Placed>> {
         let mut places = BTreeMap::new();
         // Reuse images only when their pixels need the same changes.
@@ -306,6 +327,7 @@ impl SourceModel {
                 material: self.scene.materials.len(),
                 texture: maps.placed.or(keep_uvs.then(Default::default)),
             };
+            visit(placed.material, &material);
             places.insert(id, placed);
             self.scene.materials.push(read);
         }

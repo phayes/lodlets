@@ -423,7 +423,7 @@ fn standard(
 ) -> StandardMaterial {
     // Materials that sample a texture in the same way share its handle.
     let sampling = (surface.wrap, surface.smooth);
-    let mut picture = |texture: usize| {
+    surface_material(surface, |texture: usize| {
         let same = |p: &&Picture| p.texture == texture && p.sampler == sampling;
         if let Some(picture) = pictures.iter().find(same) {
             return picture.handle.clone();
@@ -435,7 +435,15 @@ fn standard(
             sampler: sampling,
         });
         handle
-    };
+    })
+}
+
+/// Converts a LODlets surface for use on a regular Bevy mesh. Resolve texture
+/// indices to handles with the sampling settings specified by the surface.
+pub fn surface_material(
+    surface: &Surface,
+    mut picture: impl FnMut(usize) -> Handle<Image>,
+) -> StandardMaterial {
     let [r, g, b, a] = surface.color.to_array();
     let [red, green, blue] = surface.emissive.to_array();
     StandardMaterial {

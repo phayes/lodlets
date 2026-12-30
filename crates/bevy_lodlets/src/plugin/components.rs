@@ -99,6 +99,13 @@ pub struct SkipHiddenMeshlets;
 #[extract_app(RenderApp)]
 pub struct ShowRepresentations;
 
+/// Shows the edges of the camera's selected meshlet triangles and voxel cells.
+/// Like [`ShowRepresentations`], this bypasses application meshlet materials.
+/// Far group meshes retain their normal appearance.
+#[derive(Component, ExtractComponent, Clone, Copy, Debug, Default)]
+#[extract_app(RenderApp)]
+pub struct LodWireframe;
+
 /// Draws a camera's meshlets with the plain shader that [`ShowRepresentations`] uses. For
 /// tests only.
 #[doc(hidden)]

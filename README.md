@@ -65,6 +65,15 @@ panel and the other on-screen information.
 
 ## Use your own models
 
+Open [LODlets Studio](docs/models.md#lodlets-studio) to inspect parts, edit a bake recipe
+and compare the original to the bake. Save the recipe beside `pine.glb` as
+`pine.lodrecipe.yml` or share `lodrecipe.yml` across a folder. Each `.lodlets`
+file also contains its recipe. Omit the path to choose a model in Studio.
+
+```sh
+cargo run --locked -p lodlets_cli -- studio pine.glb
+```
+
 [Tag and bake a glTF model](docs/models.md#bake-a-tagged-model) or
 [bake triangles already on the GPU](docs/models.md#bake-a-model-already-on-the-gpu).
 Then use the same model in [Bevy](docs/implementation.md#add-to-a-bevy-app)
@@ -76,3 +85,5 @@ You may use the code in this repository under either the [MIT License](LICENSE-M
 or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
 
 Third-party assets retain their own terms. See the [test asset credits and reuse terms](docs/test-assets.md#source-and-reuse).
+Studio includes a [Bevy-compatible copy of bevy_egui](vendor/bevy_egui/README.md)
+under its [MIT license](vendor/bevy_egui/LICENSE).

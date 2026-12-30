@@ -192,6 +192,9 @@ struct Uploads {
 /// Everything that stays from frame to frame, for all cameras.
 #[derive(Default)]
 pub struct Renderer {
+    /// Request per-triangle corners and set the WIREFRAME flags for camera shaders.
+    /// The shaders decide how to draw the edges. Has no effect on shadow maps.
+    pub wireframe: bool,
     tables: Tables,
     /// Far meshes. Update them once per frame before drawing.
     pub groups: Groups,
@@ -379,6 +382,10 @@ impl Renderer {
         }
         if settings.paint {
             eyes[0].paint();
+        }
+        if self.wireframe {
+            // WIREFRAME in scene.wesl, below the high 16 bits reserved for coverage.
+            eyes[0].paint |= 32;
         }
 
         let shapes = rows.iter().map(|&row| {
@@ -1095,7 +1102,13 @@ impl Renderer {
             &plan,
             (&meshes, &materials),
             (&table.buffer, Some(&table.members)),
-            (voxels.state(), settings.sharpness, phase, settings.paint),
+            (
+                voxels.state(),
+                settings.sharpness,
+                phase,
+                settings.paint,
+                self.wireframe,
+            ),
         )?;
         clock.lap("prepare: upload meshlets");
         voxels.draw_only(drawn);

@@ -3,18 +3,24 @@ use glam::{UVec3, Vec3};
 use lodlets::voxels::{Fit, Grid, Level, Voxels, cluster_grid};
 use lodlets::{
     ModelFile, StoredLevel, StoredVoxels,
-    file::container::{Codec, Table},
+    file::{
+        MAGIC,
+        container::{Codec, Table},
+    },
     ranges::{MemoryRanges, RangeSource},
 };
 use std::sync::Arc;
 
-// Baked with the GPU CLI before file I/O moved to this crate. One double-sided
+// Baked with the GPU CLI. One double-sided
 // triangle (origin, X, Y), both representations, voxel edges 0.125 and 0.25.
 const CARD: &[u8] = include_bytes!("fixtures/card.lodlets");
 
 #[test]
 fn a_combined_bake_round_trips_without_the_gpu_crate() -> anyhow::Result<()> {
+    assert_eq!(&CARD[..8], b"LODLETS\0");
     let model = ModelFile::from_bytes(CARD)?;
+    assert_eq!(model.recipe().voxlets.edges, [0.125, 0.25]);
+    assert_eq!(model.recipe().defaults.lod, Some(lodlets::Use::Both.into()));
     assert_eq!(model.lods().len(), 1);
     let lod = &model.lods()[0];
     assert_eq!(lod.hierarchy.meshlets.len(), 1);
@@ -30,6 +36,7 @@ fn a_combined_bake_round_trips_without_the_gpu_crate() -> anyhow::Result<()> {
 
     let source = MemoryRanges(CARD.into());
     let lazy = pollster::block_on(ModelFile::open(Arc::new(source)))?;
+    assert_eq!(lazy.recipe(), model.recipe());
     assert_eq!(lazy.lods(), model.lods());
     assert!(lazy.voxels()[0].as_ref().unwrap().levels()[0].unread() > 0);
     Ok(())
@@ -53,6 +60,9 @@ fn assembling_a_model_checks_the_layout_and_compressed_table() {
     let mut lods = file.lods().to_vec();
     assert_eq!(assemble(layout.clone(), lods.clone()).unwrap(), file);
 
+    let mut wrong = layout.clone();
+    wrong.recipe.meshlets.group_size = 0;
+    assert!(assemble(wrong, lods.clone()).is_err());
     let mut wrong = layout.clone();
     wrong.lods[0].surface = usize::MAX;
     assert!(assemble(wrong, lods.clone()).is_err());
@@ -191,6 +201,8 @@ fn files_give_back_the_same_voxels() {
         for compact in [false, true] {
             let stored = StoredVoxels::new(&voxels, compact);
             let model = ModelFile::from_bytes(&saved(&stored)).unwrap();
+            assert_eq!(model.recipe().voxlets.edges, [0.125, 0.25, 0.5]);
+            assert_eq!(model.recipe().policy(None), model.layout().parts[0].policy);
             let back = model.voxels()[0].as_ref().unwrap();
             assert_eq!(back, &stored);
             let expected = (!compact).then(|| voxels.clone());
@@ -213,7 +225,7 @@ fn only_the_coarsest_voxels_keep_their_format() {
 fn a_description_must_match_its_voxels() {
     let stored = StoredVoxels::new(&sample(false), false);
     let bytes = saved(&stored);
-    let table = Table::decode(b"LODLETS1", &bytes).unwrap();
+    let table = Table::decode(MAGIC, &bytes).unwrap();
     let build = |description: &[u8]| {
         StoredVoxels::from_description([7; 16], description, None, |k| {
             let section = table.sections[table.sections.len() - 1 - k];
@@ -268,7 +280,7 @@ fn a_deferred_zstd_level_decodes_to_the_original_words() -> anyhow::Result<()> {
     let voxels = Voxels::new([7; 16], vec![fine, coarse])?;
     let stored = StoredVoxels::new(&voxels, false);
     let bytes = saved(&stored);
-    let table = Table::decode(b"LODLETS1", &bytes)?;
+    let table = Table::decode(MAGIC, &bytes)?;
     let section = table.sections.last().unwrap();
     assert_eq!(section.codec, Codec::Zstd);
 
@@ -290,7 +302,7 @@ fn streaming_requires_a_complete_coarse_level_but_defers_finer_damage() {
     let open =
         |bytes: Vec<u8>| pollster::block_on(ModelFile::open(Arc::new(MemoryRanges(bytes.into()))));
     let bytes = saved(&StoredVoxels::new(&sample(false), false));
-    let table = Table::decode(b"LODLETS1", &bytes).unwrap();
+    let table = Table::decode(MAGIC, &bytes).unwrap();
     let end = table.head as usize;
     assert!(open(bytes[..end - 1].to_vec()).is_err());
     let mut damaged = bytes.clone();
@@ -322,7 +334,7 @@ fn streaming_requires_a_complete_coarse_level_but_defers_finer_damage() {
         bytes: s.decode(s.within(&bytes).unwrap()).unwrap().to_vec().into(),
     });
     let mut short = vec![];
-    container::write((b"LODLETS1", table.fingerprint), contents, 2, &mut short).unwrap();
+    container::write((MAGIC, table.fingerprint), contents, 2, &mut short).unwrap();
     assert!(ModelFile::from_bytes(&short).is_err());
     assert!(open(short).is_err());
 }

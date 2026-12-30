@@ -778,7 +778,7 @@ impl Frame {
         plan: &Plan,
         (models, materials): (&[Arc<Meshes>], &[Vec<Material>]),
         (objects, members): (&w::Buffer, Option<&w::Buffer>),
-        (shares, sharpness, phase, paint): (&w::Buffer, f32, u32, bool),
+        (shares, sharpness, phase, paint, wire): (&w::Buffer, f32, u32, bool, bool),
     ) -> Result<Option<Self>> {
         if plan.batches.is_empty() {
             return Ok(None);
@@ -819,6 +819,10 @@ impl Frame {
                 let view = &plan.views[&(own.view, own.moves)];
                 let material = materials[own.model].get(own.mesh);
                 let mut flags = batch.flags | if skip { hides } else { 0 } | paint;
+                if wire && own.view == 0 {
+                    // The vertex shader needs a distinct index for each triangle corner.
+                    flags |= UNINDEXED | 256; // WIREFRAME in drawing.wesl
+                }
                 let material = match material {
                     Some(Material::Pipelines(own)) => Some(own),
                     _ => None,
@@ -1378,6 +1382,8 @@ pub struct Totals {
     /// Those that came from an index buffer, which draws large scenes faster. The first frames
     /// of a large scene use it for fewer triangles.
     pub indexed: u64,
+    /// Triangles in the camera's meshlets, excluding shadow passes.
+    pub camera_triangles: u64,
 }
 
 impl Totals {
@@ -1393,11 +1399,26 @@ impl Totals {
             totals.hidden += hidden;
             totals.late += late;
             totals.missed += missed;
-            totals.triangles += u64::from(row[7]) + u64::from(row[8]);
+            let triangles = u64::from(row[7]) + u64::from(row[8]);
+            totals.triangles += triangles;
+            if !shadow {
+                totals.camera_triangles += triangles;
+            }
             totals.indexed += u64::from(row[9]);
         }
         // The first batch of a run counts the hidden meshlets of the others too.
         totals.hidden -= totals.late;
         (totals, rest)
     }
+}
+
+#[test]
+fn camera_triangles_include_late_meshlets_and_exclude_shadows() {
+    let camera = [1, 0, 0, 0, 0, 1, 1, 32, 16, 0, 0, 0];
+    let shadow = [1, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 0];
+    let words = [camera, shadow, camera].concat();
+    let (totals, _) = Totals::read(&words, &[false, true, false]);
+    assert_eq!(totals.drawn, [4, 1]);
+    assert_eq!(totals.camera_triangles, 96);
+    assert_eq!(totals.triangles, 117);
 }

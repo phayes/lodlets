@@ -74,7 +74,7 @@ public struct Eye {
     // The rows of `sights` to work through.
     first: u32,
     count: u32,
-    // PAINTED_VOXELS or zero.
+    // PAINTED_VOXELS and WIREFRAME bits.
     paint: u32,
     // Multiplies `switch_size` for every part.
     voxel_switch: f32,

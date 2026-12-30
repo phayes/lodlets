@@ -10,7 +10,7 @@ use bevy::{
 use glb::Glb;
 use serde_json::json;
 
-/// Save these settings as `bush.bake.yaml` beside `bush.glb` from [`file`].
+/// Save these settings as `bush.lodrecipe.yml` beside `bush.glb` from [`file`].
 pub const CONFIG: &str = "\
 voxlets:
   edges: [0.02, 0.04, 0.08, 0.16]

@@ -28,9 +28,7 @@ See also the [limits of combined models](models.md#limits).
    notice it yet.
 4. **Installation.** Turn CI back on, and run `python3 tools/ci/consumer.py --rev TAG` with the
    release's tag.
-5. **Format.** `.lodlets` files are version 1. From the first release on, say so
-   whenever a change means that models must be baked again.
-6. **Licences.** The code is [under MIT or Apache 2.0](../README.md#license). Check the terms of any
+5. **Licences.** The code is [under MIT or Apache 2.0](../README.md#license). Check the terms of any
    example models before sharing them. The `model` example makes its own.
 
 Lights other than directional ones ([issue 6](https://github.com/phayes/lodlets/issues/6)) and

@@ -59,6 +59,8 @@ pub struct LodModelStats {
     /// covers its shadows, excluding reused layers. GPU reports arrive a few frames late.
     pub camera_meshlets: u64,
     pub shadow_meshlets: u64,
+    /// Triangles in the reporting camera's meshlets, excluding shadow passes.
+    pub camera_triangles: u64,
     /// Meshlets the reporting camera skipped because other surfaces hid them.
     /// Always zero without [`SkipHiddenMeshlets`].
     pub hidden_meshlets: u64,
@@ -71,6 +73,9 @@ pub struct LodModelStats {
     /// The paired `shadow_voxels` count covers its shadow views.
     pub camera_voxels: u64,
     pub shadow_voxels: u64,
+    /// Occupied cells at the levels drawn for the reporting camera. Includes
+    /// hidden cells and all cells of parts that are mid-transition.
+    pub camera_cells: u64,
     /// Groups with a far mesh ready to draw. See [`LodFarGroup`].
     pub far_ready: usize,
     /// Groups waiting for a new far mesh. They keep drawing the old mesh or individual models.

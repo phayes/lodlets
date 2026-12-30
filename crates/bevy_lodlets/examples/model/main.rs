@@ -61,7 +61,7 @@ struct Args {
     /// Generate, bake and draw a tree while keeping its triangles on the GPU.
     #[arg(long, conflicts_with = "model")]
     grow: bool,
-    /// Write bush.glb and bush.bake.yaml to this directory and exit without drawing.
+    /// Write bush.glb and bush.lodrecipe.yml to this directory and exit without drawing.
     #[arg(long, value_name = "DIRECTORY", conflicts_with_all = ["model", "grow"])]
     save: Option<PathBuf>,
     /// Show meshlets in orange, voxels in blue and far meshes in pink.
@@ -135,7 +135,7 @@ fn main() -> Result<()> {
     if let Some(dir) = &args.save {
         std::fs::create_dir_all(dir)?;
         std::fs::write(dir.join("bush.glb"), sample::file())?;
-        std::fs::write(dir.join("bush.bake.yaml"), sample::CONFIG)?;
+        std::fs::write(dir.join("bush.lodrecipe.yml"), sample::CONFIG)?;
         println!("Saved {}", dir.join("bush.glb").display());
         return Ok(());
     }

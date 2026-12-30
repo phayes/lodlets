@@ -11,17 +11,14 @@ use gltf::{Gltf, buffer, image};
 use std::{fs, path::Path};
 use twox_hash::XxHash3_128;
 
-/// Bump this whenever a baker change can alter the output for unchanged inputs.
-const REVISION: u32 = 9;
-
 impl ModelConfig {
     /// Identifies a bake by its source and settings. Pass `file_identity` for a glTF
     /// file. For a generated model, pass bytes that change with every input, including vertex
     /// and placement colours. Returns an error if the settings cannot be serialised.
     pub fn fingerprint(&self, identity: &[u8]) -> Result<[u8; 16]> {
         let mut hash = XxHash3_128::new();
-        add(&mut hash, &REVISION.to_le_bytes());
         add(&mut hash, identity);
+        // Rule order is part of the stored recipe, even when every key is exact.
         add(&mut hash, &serde_json::to_vec(self)?);
         Ok(hash.finish_128().to_le_bytes())
     }
@@ -68,6 +65,14 @@ fn add(hash: &mut XxHash3_128, bytes: &[u8]) {
 #[cfg(all(test, feature = "import"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_order_of_exact_rules_affects_the_fingerprint() {
+        let mut recipe = ModelConfig::from_yaml("tags: { Wood: {}, Leaf: {} }").unwrap();
+        let first = recipe.fingerprint(b"tree").unwrap();
+        recipe.tags.move_index(0, 1);
+        assert_ne!(recipe.fingerprint(b"tree").unwrap(), first);
+    }
 
     #[test]
     fn every_input_changes_the_fingerprint() {

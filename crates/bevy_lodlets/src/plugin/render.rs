@@ -142,7 +142,7 @@ pub(super) fn draw_models(
         msaa,
         resolution,
         bias,
-        (skip, paint, matte, quality),
+        (skip, paint, matte, wire, quality),
     ) = camera.into_inner();
     if *msaa != Msaa::Off || scene.is_empty() {
         return;
@@ -182,7 +182,7 @@ pub(super) fn draw_models(
         // All cameras need the same models in a frame, so wait for the materials in any case.
         let materials = own.materials(&groups)?;
         // Debug colours need the built-in shader.
-        let (materials, version) = if paint || matte {
+        let (materials, version) = if paint || matte || wire {
             (vec![], 0)
         } else {
             (materials, own.version)
@@ -232,6 +232,7 @@ pub(super) fn draw_models(
         previous: before,
         depth: textures_depth,
     };
+    models.renderer.wireframe = wire;
     let frame = models.renderer.prepare(
         (device, &queue),
         pipelines,

@@ -1,7 +1,8 @@
 // Draw a combined model's voxels into Bevy's G-buffer and shadow maps.
 import package::bevy::{DepthOutput, gbuffer};
 import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit, view_words};
-@if(recolor) import lodlets::voxlets::items;
+import lodlets::voxlets::items;
+import lodlets::scene::WIREFRAME;
 @if(recolor) import lodlets::scene::PAINTED_VOXELS;
 
 // With the feature `recolor`, append an app's `recolor` to the compiled shader:
@@ -28,13 +29,23 @@ fn clipped(in: Box) -> DepthOutput { return output(in, camera_hit(in, drawn_dept
 
 fn output(in: Box, hit: VoxelHit) -> DepthOutput {
     let n = hit.surface.normal;
-    @if(!recolor)
-    let color = hit.surface.color;
-    @if(recolor)
     var color = hit.surface.color;
     @if(recolor)
     if (items[in.item].flags & PAINTED_VOXELS) == 0u {
         color = max(recolor(color, hit.world, n, items[in.item].custom, values), vec3f());
+    }
+    let item = items[in.item];
+    if (item.flags & WIREFRAME) != 0u {
+        // A sample may lie inside a translucent cell. Backtrack to the entry
+        // face, where the second closest grid plane is the closest edge.
+        let local = (item.inv * vec4f(hit.world, 1.)).xyz;
+        let cell = fract((local - item.lower) / item.edge);
+        let dir = normalize(in.far.xyz * in.near.w - in.near.xyz * in.far.w);
+        let travel = select(1. - cell, cell, dir >= vec3f(0.)) / max(abs(dir), vec3f(1e-8));
+        let face = cell - dir * min(travel.x, min(travel.y, travel.z));
+        let d = min(face, 1. - face);
+        let edge = max(min(d.x, d.y), min(d.z, max(d.x, d.y)));
+        color = mix(vec3f(0.01, 0.03, 0.05), vec3f(0.22, 0.67, 0.84), smoothstep(0.015, 0.045, edge));
     }
     let words = gbuffer(color, n, view_words(in));
     return DepthOutput(hit.depth, words, 1u, vec4f(n * 0.5 + 0.5, 1.), hit.motion);

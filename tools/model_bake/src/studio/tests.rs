@@ -1,0 +1,555 @@
+use super::*;
+use crate::tests::Folder;
+use bevy::{
+    app::PluginsState,
+    camera::RenderTarget,
+    material::OpaqueRendererMethod,
+    render::{
+        RenderPlugin,
+        pipelined_rendering::PipelinedRenderingPlugin,
+        view::screenshot::{Screenshot, save_to_disk},
+    },
+    window::ExitCondition,
+    winit::WinitPlugin,
+};
+use lodlets::{ModelConfig, ModelFile};
+use preview::Mode;
+use std::{fs, time::Duration};
+
+#[path = "../../../../crates/bevy_lodlets/examples/model/sample.rs"]
+mod sample;
+
+pub(super) fn bush(name: &str) -> Folder {
+    let folder = Folder::new(name, &[]);
+    fs::write(folder.at("bush.glb"), sample::file()).unwrap();
+    fs::write(folder.at("bush.lodrecipe.yml"), sample::CONFIG).unwrap();
+    folder
+}
+
+fn pawn() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test/pawn.glb")
+}
+
+#[test]
+fn glass_follows_the_imported_material_when_unused_materials_drop_out() {
+    use serde_json::json;
+    let folder = Folder::new("glass", &[]);
+    let bytes = sample::file();
+    let glb = gltf::Glb::from_slice(&bytes).unwrap();
+    let mut scene: serde_json::Value = serde_json::from_slice(&glb.json).unwrap();
+    // Remove the wood and keep two unnamed materials, a cutout and thin glass.
+    scene["meshes"][0]["primitives"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    scene["extensionsUsed"] = json!(["KHR_materials_transmission", "KHR_materials_ior"]);
+    scene["materials"][1]["extensions"] = json!({"KHR_materials_transmission": {}});
+    scene["materials"][2]["extensions"] = json!({
+        "KHR_materials_transmission": {"transmissionFactor": 0.65},
+        "KHR_materials_ior": {"ior": 1.4}
+    });
+    scene["buffers"][0]["uri"] = json!("mesh.bin");
+    fs::write(folder.at("mesh.bin"), glb.bin.unwrap()).unwrap();
+    fs::write(folder.at("thin.gltf"), scene.to_string()).unwrap();
+    let doc = Document::open(folder.at("thin.gltf"), None).unwrap();
+    let original = doc.source.unwrap();
+    assert_eq!(original.model.scene.materials.len(), 2);
+    assert_eq!(original.glass.len(), 1);
+    let glass = &original.glass[&1];
+    assert_eq!(glass.transmission, 0.65);
+    assert_eq!(glass.ior, 1.4);
+    assert_eq!(glass.thickness, 0.);
+}
+
+#[test]
+fn only_the_original_pawn_top_uses_transmission() {
+    let doc = Document::open(pawn(), None).unwrap();
+    assert_eq!(doc.parts.by, parts::Grouping::Material);
+    assert_eq!(doc.parts.groups[1].label, "Pawn_Top_Black");
+    let source = doc.source.as_ref().unwrap();
+    let scene = &source.model.scene;
+    assert_eq!(scene.placements.len(), 2);
+    assert_eq!(source.glass.len(), 1);
+    let top = scene.surfaces[scene.placements[1].surface].material;
+    assert_eq!(scene.materials[top].name.as_deref(), Some("Pawn_Top_Black"));
+    assert!(source.glass.contains_key(&top));
+    let baked = bevy_lodlets::surface_material(&scene.materials[top], |_| default());
+    assert_eq!(baked.specular_transmission, 0.);
+    assert_eq!(baked.opaque_render_method, OpaqueRendererMethod::Deferred);
+
+    // Run the real preview upload without a graphics device.
+    let mut app = App::new();
+    let mut studio = Studio::default();
+    studio.doc = Some(Box::new(doc));
+    studio.opened = 1;
+    app.insert_resource(studio)
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<bevy_lodlets::LodModelAsset>>()
+        .add_systems(Update, preview::upload);
+    app.update();
+    let materials = app.world().resource::<Assets<StandardMaterial>>();
+    assert_eq!(materials.len(), 2);
+    let find = |factor| {
+        materials
+            .iter()
+            .find(|(_, m)| m.specular_transmission == factor)
+            .unwrap()
+            .1
+    };
+    let body = find(0.);
+    assert_eq!(body.opaque_render_method, OpaqueRendererMethod::Deferred);
+    assert!(body.base_color_texture.is_some());
+    let glass = find(1.);
+    assert_eq!(glass.opaque_render_method, OpaqueRendererMethod::Forward);
+    assert_eq!(glass.alpha_mode, AlphaMode::Opaque);
+    assert_eq!(glass.base_color, baked.base_color);
+    assert!(glass.normal_map_texture.is_some() && glass.metallic_roughness_texture.is_some());
+    assert_eq!(glass.ior, 1.5);
+    assert_eq!(glass.thickness, 0.22);
+    assert_eq!(glass.attenuation_color, Color::linear_rgb(0.8, 0.8, 0.8));
+    assert_eq!(glass.attenuation_distance, f32::INFINITY);
+}
+
+#[test]
+fn edits_and_picking_use_the_imported_geometry() {
+    let folder = bush("edit");
+    let mut doc = Document::open(folder.at("bush.glb"), None).unwrap();
+    assert_eq!(doc.parts.by, parts::Grouping::Material);
+    assert_eq!(doc.parts.matches, [1, 1, 1]);
+    let model = &doc.source.as_ref().unwrap().model;
+    let center = model.scene.placements[2].transform.w_axis.truncate() + 0.1 * Vec3::Y;
+    assert_eq!(
+        parts::pick(model, center + Vec3::Z * 4., -Vec3::Z, false, |i| i == 2),
+        Some(2)
+    );
+    let mut next = doc.recipe.clone();
+    next.tags.shift_remove("Leaf");
+    doc.change(next, false);
+    assert!(doc.dirty() && doc.plan.is_err());
+    assert_eq!(doc.parts.missing, 1);
+    doc.history(false);
+    assert!(!doc.dirty() && doc.plan.is_ok());
+    doc.history(true);
+    assert_eq!(doc.parts.missing, 1);
+    assert_eq!(parts::suggestions("Leaf.001"), ["Leaf.001", "Leaf.*"]);
+    assert_eq!(parts::suggestions("oak_bark"), ["oak_bark", "*_bark"]);
+}
+
+#[test]
+fn edit_yaml_shows_the_complete_default_recipe() {
+    let original = ModelConfig::default();
+    let mut edit = document::YamlEdit::new(&original).unwrap();
+    let shown: yaml_serde::Value = yaml_serde::from_str(&edit.text).unwrap();
+    for key in [
+        "voxlets", "meshlets", "shared", "defaults", "tags", "keep_uvs",
+    ] {
+        assert!(shown.get(key).is_some(), "missing {key}");
+    }
+    assert_eq!(shown["voxlets"]["samples_per_axis"], 8);
+    assert_eq!(shown["meshlets"]["max_vertices"], 128);
+    assert_eq!(shown["defaults"]["lod"][0], "meshlets");
+    assert_eq!(shown["defaults"]["merge"], true);
+    assert_eq!(shown["defaults"]["keep_filled"]["one_sided"], 0.5);
+    assert_eq!(shown["defaults"].as_mapping().unwrap().len(), 15);
+    let displayed = ModelConfig::from_yaml(&edit.text).unwrap();
+    assert_eq!(displayed.policy(None), original.policy(None));
+    edit.reparse(&original);
+    assert_eq!(edit.parsed.unwrap(), original);
+}
+
+#[test]
+fn edit_yaml_preserves_tag_inheritance_and_explicit_overrides() {
+    let original = ModelConfig::from_yaml(
+        "defaults: { keep_area: 0.8 }\ntags: { Leaf.*: {}, '*': { keep_area: 0.8 } }",
+    )
+    .unwrap();
+    let mut edit = document::YamlEdit::new(&original).unwrap();
+    assert_eq!(edit.text.matches("keep_area: 0.8").count(), 3);
+    edit.reparse(&original);
+    assert_eq!(edit.parsed.as_ref().unwrap(), &original);
+    edit.text = edit.text.replacen("keep_area: 0.8", "keep_area: 0.6", 1);
+    edit.reparse(&original);
+    let updated = edit.parsed.unwrap();
+    assert_eq!(updated.policy(Some("Leaf.001")).keep_area, 0.6);
+    assert_eq!(updated.tags["Leaf.*"].keep_area, None);
+    assert_eq!(updated.tags["*"].keep_area, Some(0.8));
+    assert_eq!(updated.defaults.grow, None);
+
+    let mut edit = document::YamlEdit::new(&updated).unwrap();
+    edit.text = edit
+        .text
+        .replace("keep_area: 0.8", "keep_area: null")
+        .replacen("keep_area: 0.6", "keep_area: 1.2", 1);
+    edit.reparse(&updated);
+    assert!(edit.parsed.is_err());
+    edit.text = edit.text.replace("keep_area: 1.2", "keep_area: 0.6");
+    edit.reparse(&updated);
+    assert_eq!(edit.parsed.unwrap().tags["*"].keep_area, None);
+}
+
+#[test]
+fn editing_yaml_keeps_presets_and_only_the_overrides_we_wrote() {
+    let original = ModelConfig::from_yaml(
+        "defaults: { preset: solid }\ntags: { Leaf: { preset: foliage, split: 80 }, Rock: {} }",
+    )
+    .unwrap();
+    let mut edit = document::YamlEdit::new(&original).unwrap();
+    assert!(edit.text.contains("preset: foliage"));
+    assert!(edit.text.contains("grow: 0.9"));
+    edit.reparse(&original);
+    assert_eq!(edit.parsed.as_ref().unwrap(), &original);
+    edit.text = edit
+        .text
+        .replace("preset: foliage", "preset: twigs")
+        .replace("preset: solid", "preset: ground");
+    edit.reparse(&original);
+    let updated = edit.parsed.unwrap();
+    assert_eq!(updated.policy(Some("Leaf")).grow, 0.);
+    assert_eq!(updated.policy(Some("Leaf")).split, Some(80));
+    assert_eq!(updated.policy(Some("Rock")).fade_out, 0.);
+    let saved = document::saved_yaml(&updated).unwrap();
+    assert!(saved.contains("preset: twigs"));
+    assert!(!saved.contains("grow:") && !saved.contains("keep_area:"));
+    assert_eq!(ModelConfig::from_yaml(&saved).unwrap(), updated);
+}
+
+#[test]
+fn saved_yaml_preserves_empty_rules_and_glob_order() {
+    let config =
+        ModelConfig::from_yaml("tags: { Leaf.*: {}, '*_bark': {keep_area: 0.8}, '*': {} }")
+            .unwrap();
+    let yaml = document::saved_yaml(&config).unwrap();
+    assert!(!yaml.contains("null"));
+    assert_eq!(ModelConfig::from_yaml(&yaml).unwrap(), config);
+}
+
+#[test]
+fn incomplete_recipes_still_expose_tags_and_undo_one_drag_at_a_time() {
+    let folder = Folder::new("missing-tags", &[]);
+    let path = folder.at("bush.glb");
+    fs::write(&path, sample::file()).unwrap();
+    let mut doc = Document::open(path, None).unwrap();
+    assert!(doc.plan.is_err());
+    assert_eq!(doc.parts.by, parts::Grouping::Material);
+    assert_eq!(doc.parts.missing, 2);
+    doc.regroup(parts::Grouping::Rule);
+    assert_eq!(doc.parts.groups[1].label, "Missing · Leaf");
+    doc.regroup(parts::Grouping::Tag);
+    assert_eq!(doc.parts.groups[1].label, "Leaf");
+    let recipe = ModelConfig::from_yaml("tags: { '*': {}, 'L*': {} }").unwrap();
+    doc.change(recipe.clone(), false);
+    assert!(doc.plan.is_ok());
+    assert_eq!(doc.parts.by, parts::Grouping::Tag);
+    assert_eq!(doc.parts.matches, [3, 0]);
+    let mut edited = recipe.clone();
+    edited.tags.move_index(1, 0);
+    doc.change(edited.clone(), false);
+    assert_eq!(doc.parts.matches, [1, 2]);
+    for i in 1..=8 {
+        edited.tags["L*"].keep_area = Some(i as f32 / 10.);
+        doc.change(edited.clone(), i > 1);
+    }
+    doc.history(false);
+    assert_eq!(doc.recipe.tags["L*"].keep_area, None);
+    doc.history(false);
+    assert_eq!(doc.recipe, recipe);
+    assert_eq!(doc.parts.matches, [3, 0]);
+}
+
+fn wait(app: &mut App) {
+    let start = Instant::now();
+    loop {
+        app.update();
+        let studio = app.world().resource::<Studio>();
+        assert!(studio.error.is_none(), "{:?}", studio.error);
+        if studio.job.is_none() && studio.action.is_none() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(90));
+    }
+}
+
+fn compare(app: &mut App) {
+    use bevy_egui::{PrimaryEguiContext, egui, input::EguiInputEvent};
+    let context = app
+        .world_mut()
+        .query_filtered::<Entity, With<PrimaryEguiContext>>()
+        .single(app.world())
+        .unwrap();
+    let mut expected = app.world().resource::<Studio>().view.clone();
+    expected.baked = !expected.baked;
+    for pressed in [true, false] {
+        app.world_mut().write_message(EguiInputEvent {
+            context,
+            event: egui::Event::Key {
+                key: egui::Key::C,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: default(),
+            },
+        });
+        app.update();
+    }
+    assert!(app.world().resource::<Studio>().view == expected);
+}
+
+fn picture(app: &mut App, handle: &Handle<Image>, name: &str) {
+    if app.world().resource::<Studio>().view.baked {
+        let start = Instant::now();
+        loop {
+            app.update();
+            let stats = app.world().resource::<bevy_lodlets::LodModelStats>();
+            assert!(
+                stats.failed == 0 && start.elapsed() < Duration::from_secs(90),
+                "{stats:?}"
+            );
+            if stats.ready > 0 && stats.waiting == 0 && stats.draws > 0 {
+                break;
+            }
+        }
+    }
+    for _ in 0..24 {
+        app.update();
+    }
+    assert!(app.should_exit().is_none());
+    let Some(folder) = std::env::var_os("LODLETS_STUDIO_CAPTURE") else {
+        return;
+    };
+    fs::create_dir_all(&folder).unwrap();
+    let path = PathBuf::from(folder).join(format!("{name}.png"));
+    let before = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    app.world_mut()
+        .spawn(Screenshot::image(handle.clone()))
+        .observe(save_to_disk(path.clone()));
+    for _ in 0..150 {
+        app.update();
+        if fs::metadata(&path).and_then(|m| m.modified()).ok() != before {
+            return;
+        }
+        assert!(app.should_exit().is_none());
+    }
+    panic!("no capture for {name}");
+}
+
+fn compare_glass(app: &mut App, image: &Handle<Image>) {
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(pawn()));
+    wait(app);
+    picture(app, image, "pawn-original");
+    let mut transmission = app
+        .world_mut()
+        .query_filtered::<&bevy::pbr::ScreenSpaceTransmission, With<Camera3d>>();
+    assert!(transmission.single(app.world()).unwrap().steps > 0);
+    app.world_mut().resource_mut::<Studio>().view.mode = Mode::Reference;
+    picture(app, image, "pawn-reference");
+    let mut studio = app.world_mut().resource_mut::<Studio>();
+    studio.view.mode = Mode::Default;
+    studio.action = Some(Action::Bake);
+    wait(app);
+    picture(app, image, "pawn-baked");
+    let doc = app.world().resource::<Studio>().doc.as_ref().unwrap();
+    assert!(!doc.baked.as_ref().unwrap().can_switch);
+    assert_eq!(
+        doc.baked.as_ref().unwrap().file().recipe(),
+        &ModelConfig::default()
+    );
+    compare(app);
+    picture(app, image, "pawn-restored");
+}
+
+fn compare_representations(app: &mut App, image: &Handle<Image>) {
+    use lodlets::HandoffMode::{Auto, Mesh, Voxels};
+    let studio = app.world().resource::<Studio>();
+    let doc = studio.doc.as_ref().unwrap();
+    let baked = doc.baked.as_ref().unwrap();
+    assert!(baked.can_switch);
+    let stored_cells = baked.voxels;
+    let original = studio.view.clone();
+    // Only the leaves have both representations. Keep the camera fixed and
+    // move the automatic switch to either side of their projected cell size.
+    for (mode, switch, voxels, name) in [
+        (Auto, 1., false, "auto-near"),
+        (Auto, 20., true, "auto-far"),
+        (Mesh, 20., false, "meshlets"),
+        (Voxels, 1., true, "voxlets"),
+    ] {
+        let mut studio = app.world_mut().resource_mut::<Studio>();
+        studio.view.paint = true;
+        studio.view.handoff = mode;
+        studio.view.quality.voxel_switch = switch;
+        picture(app, image, name);
+        let stats = app.world().resource::<bevy_lodlets::LodModelStats>();
+        assert!(stats.camera_meshlets > 0, "{name}: {stats:?}");
+        assert!(
+            stats.camera_triangles >= stats.camera_meshlets,
+            "{name}: {stats:?}"
+        );
+        assert_eq!(stats.camera_voxels > 0, voxels, "{name}: {stats:?}");
+        assert_eq!(stats.camera_cells > 0, voxels, "{name}: {stats:?}");
+        assert!(stats.camera_cells < stored_cells, "{name}: {stats:?}");
+    }
+    app.world_mut().resource_mut::<Studio>().view = original;
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn compare_bake_and_reopen() {
+    let folder = bush("gpu-studio");
+    // These rules never match. They cannot be recovered from the resolved parts.
+    let recipe = format!(
+        "{}  Twig.*: {{ preset: twigs }}\n  '*_bark': {{ preset: wood }}\n",
+        sample::CONFIG
+    );
+    fs::write(folder.at("bush.lodrecipe.yml"), &recipe).unwrap();
+    let recipe = ModelConfig::from_yaml(&recipe).unwrap();
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            .disable::<PipelinedRenderingPlugin>(),
+    );
+    install(&mut app, None);
+    while app.plugins_state() == PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let target = Image::new_target_texture(1440, 900, wgpu::TextureFormat::Rgba8UnormSrgb, None);
+    let image = app.world_mut().resource_mut::<Assets<Image>>().add(target);
+    let output = RenderTarget::Image(image.clone().into());
+    app.add_systems(
+        PostStartup,
+        move |mut commands: Commands, camera: Single<Entity, With<Camera2d>>| {
+            commands.entity(*camera).insert(output.clone());
+        },
+    );
+    picture(&mut app, &image, "welcome");
+    compare_glass(&mut app, &image);
+    let mut studio = app.world_mut().resource_mut::<Studio>();
+    let doc = studio.doc.as_mut().unwrap();
+    let pawn_export = folder.at("pawn.lodlets");
+    doc.baked
+        .as_ref()
+        .unwrap()
+        .file()
+        .save(&pawn_export)
+        .unwrap();
+    doc.exported(pawn_export.clone());
+    assert_eq!(doc.recipe_path, Some(pawn_export));
+    assert!(!doc.dirty() && !doc.unexported);
+    studio.action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    picture(&mut app, &image, "original");
+    for (mode, name) in [
+        (Mode::Reference, "reference"),
+        (Mode::Wire, "wire"),
+        (Mode::Parts, "parts"),
+    ] {
+        let mut studio = app.world_mut().resource_mut::<Studio>();
+        studio.view.mode = mode;
+        if mode == Mode::Parts {
+            let studio = &mut *studio;
+            studio.view.selected = Some(1);
+            studio
+                .editor
+                .follow(studio.doc.as_ref().unwrap(), &studio.view);
+            assert_eq!(studio.editor.rule.as_deref(), Some("Leaf"));
+        }
+        picture(&mut app, &image, name);
+    }
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    picture(&mut app, &image, "baked");
+    compare_representations(&mut app, &image);
+    compare(&mut app);
+    compare(&mut app);
+    let mut studio = app.world_mut().resource_mut::<Studio>();
+    let doc = studio.doc.as_ref().unwrap();
+    assert!(doc.can_export() && studio.view.baked);
+    let dest = folder.at("standalone.lodlets");
+    let file = doc.baked.as_ref().unwrap().file();
+    assert_eq!(file.recipe(), &recipe);
+    file.save(&dest).unwrap();
+    assert_eq!(&ModelFile::read(&dest).unwrap(), file);
+    assert!(crate::is_current(
+        &dest,
+        doc.recipe
+            .fingerprint(&lodlets::file_identity(&doc.path).unwrap())
+            .unwrap()
+    ));
+    // A source first uses any external recipe. A bake always opens its own.
+    fs::copy(folder.at("bush.glb"), folder.at("copy.glb")).unwrap();
+    file.save(&folder.at("copy.lodlets")).unwrap();
+    let cached = Document::open(folder.at("copy.glb"), None).unwrap();
+    assert_eq!(cached.recipe, recipe);
+    assert!(cached.can_export());
+    fs::write(folder.at("copy.lodrecipe.yml"), sample::CONFIG).unwrap();
+    let mut external = Document::open(folder.at("copy.glb"), None).unwrap();
+    assert!(external.stale);
+    assert_eq!(
+        external.recipe,
+        ModelConfig::from_yaml(sample::CONFIG).unwrap()
+    );
+    external.change(recipe.clone(), false);
+    assert!(external.can_export());
+    external.exported(dest.clone());
+    assert_eq!(external.recipe_path, Some(folder.at("copy.lodrecipe.yml")));
+    assert!(external.dirty());
+    let mut linked = Document::open(dest.clone(), Some(folder.at("copy.glb"))).unwrap();
+    assert_eq!(linked.recipe, recipe);
+    assert!(linked.can_export() && linked.source.is_some());
+    let mut changed = linked.recipe.clone();
+    changed.tags["Leaf"].keep_area = Some(0.3);
+    linked.change(changed, false);
+    assert!(linked.stale && !linked.can_export());
+    linked.history(false);
+    assert!(linked.can_export());
+    studio.view.mode = Mode::Wire;
+    studio.view.handoff = lodlets::HandoffMode::Voxels;
+    picture(&mut app, &image, "baked-wire");
+    let mut studio = app.world_mut().resource_mut::<Studio>();
+    studio.doc.as_mut().unwrap().exported(dest.clone());
+    studio.action = Some(Action::Open(dest));
+    wait(&mut app);
+    let studio = app.world().resource::<Studio>();
+    assert!(studio.view.baked && studio.doc.as_ref().unwrap().source.is_none());
+    assert_eq!(studio.doc.as_ref().unwrap().recipe, recipe);
+    let yaml = document::saved_yaml(&studio.doc.as_ref().unwrap().recipe).unwrap();
+    assert_eq!(ModelConfig::from_yaml(&yaml).unwrap(), recipe);
+    picture(&mut app, &image, "standalone");
+    if std::env::var_os("LODLETS_STUDIO_CAPTURE").is_some() {
+        let path = folder.at("unconfigured.glb");
+        fs::copy(folder.at("bush.glb"), &path).unwrap();
+        app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(path));
+        wait(&mut app);
+        let mut studio = app.world_mut().resource_mut::<Studio>();
+        let doc = studio.doc.as_ref().unwrap();
+        assert_eq!(doc.recipe, ModelConfig::default());
+        studio.editor.yaml = Some(document::YamlEdit::new(&doc.recipe).unwrap());
+        picture(&mut app, &image, "default-recipe");
+        app.world_mut().resource_mut::<Studio>().editor.yaml = None;
+        app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+        wait(&mut app);
+        let mut assets = app.world_mut().resource_mut::<Assets<Image>>();
+        assets.get_mut(&image).unwrap().resize(wgpu::Extent3d {
+            width: 930,
+            height: 610,
+            depth_or_array_layers: 1,
+        });
+        picture(&mut app, &image, "narrow");
+        app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+        wait(&mut app);
+        picture(&mut app, &image, "narrow-baked");
+    }
+}

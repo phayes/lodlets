@@ -60,7 +60,7 @@ pub use assets::LodModelAsset;
 use hooks::Recolor;
 pub use hooks::{LodColorPlugin, LodColorValues, LodMovement};
 use materials::{Choices, Looks, Made, MaterialSet, Status};
-pub use materials::{FadingMaterialPlugin, LodModelMaterials};
+pub use materials::{FadingMaterialPlugin, LodModelMaterials, surface_material};
 pub use quality::{CameraQuality, LodQuality};
 use scene::{Kept, Placed, Scene, object_id};
 
@@ -72,8 +72,8 @@ mod render;
 mod views;
 
 pub use components::{
-    LodFarGroup, LodFarMember, LodModel, LodModelSettings, MatteMeshlets, ShowRepresentations,
-    SkipHiddenMeshlets,
+    LodFarGroup, LodFarMember, LodModel, LodModelSettings, LodWireframe, MatteMeshlets,
+    ShowRepresentations, SkipHiddenMeshlets,
 };
 pub use diagnostics::{LodModelStats, StepTimes};
 use extract::extract;
@@ -150,6 +150,7 @@ pub(crate) fn install(app: &mut App) {
             ExtractComponentPlugin::<SkipHiddenMeshlets>::default(),
             ExtractComponentPlugin::<ShowRepresentations>::default(),
             ExtractComponentPlugin::<MatteMeshlets>::default(),
+            ExtractComponentPlugin::<LodWireframe>::default(),
         ));
     materials::install(app);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {

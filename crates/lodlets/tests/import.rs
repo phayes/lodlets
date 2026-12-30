@@ -816,3 +816,72 @@ tags:
     }
     assert_eq!(shoots.len(), 1);
 }
+
+#[test]
+fn recipe_globs_compete_in_file_order_after_exact_names() {
+    let model = import(&square(|s| {
+        s["nodes"][0]["name"] = json!("Leaf.001");
+        s["meshes"][0]["name"] = json!("oak_bark");
+        s["materials"][1]["name"] = json!("Leaf.002");
+    }))
+    .unwrap();
+    let mut recipe = config(
+        "voxlets: { edges: [0.01] }
+tags:
+  Leaf.*: { lod: [meshlets, voxlets], keep_area: 0.8 }
+  '*_bark': { lod: [meshlets] }
+  Bark: { keep_area: 0.5 }
+",
+    );
+    let scene = &model.scene;
+    let plan = ModelPlan::new(scene, &recipe).unwrap();
+    assert_eq!(
+        plan.origins,
+        [TagOrigin::MaterialName, TagOrigin::ObjectName]
+    );
+    assert_eq!(recipe.rules().resolve(scene, 0).key(), Some("Bark"));
+    assert_eq!(recipe.rules().resolve(scene, 1).key(), Some("Leaf.*"));
+    assert_eq!(recipe.policy(Some("Leaf.002")).keep_area, 0.8);
+    assert_eq!(recipe.policy(Some("leaf.002")).keep_area, 0.);
+    let before = recipe.clone();
+    recipe.tags.swap_indices(0, 1);
+    assert_ne!(before, recipe);
+    assert_ne!(
+        before.fingerprint(b"a").unwrap(),
+        recipe.fingerprint(b"a").unwrap()
+    );
+    let saved = yaml_serde::to_string(&recipe).unwrap();
+    let after = config(&saved);
+    assert_eq!(after, recipe);
+    let plan = ModelPlan::new(scene, &after).unwrap();
+    assert_eq!(plan.origins, [TagOrigin::MaterialName, TagOrigin::MeshName]);
+    assert_eq!(after.rules().resolve(scene, 1).key(), Some("*_bark"));
+    assert!(
+        plan.parts
+            .iter()
+            .all(|part| part.policy.lod.own == Use::Meshlets)
+    );
+}
+
+#[test]
+fn glob_rules_cover_explicit_tags_and_group_copies() {
+    let mut model = import(&square(|s| {
+        for i in 0..2 {
+            s["materials"][i]["extras"] = json!({"bake_tag":format!("Leaf.00{}", i+1)});
+        }
+    }))
+    .unwrap();
+    let recipe = config("tags: { Stump: {}, Leaf.*: { keep_area: 0.8 } }");
+    let plan = ModelPlan::new(&model.scene, &recipe).unwrap();
+    assert_eq!(plan.parts.len(), 1);
+    assert_eq!(plan.parts[0].tag.as_deref(), Some("Leaf.*"));
+    assert_eq!(plan.parts[0].policy.keep_area, 0.8);
+    assert_eq!(plan.parts[0].placements, [0, 1]);
+    model.scene.placements[1].node_tag = Some("NoRule".into());
+    assert!(
+        ModelPlan::new(&model.scene, &recipe)
+            .unwrap_err()
+            .to_string()
+            .contains("NoRule")
+    );
+}

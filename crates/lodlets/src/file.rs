@@ -30,8 +30,8 @@ use std::{
     },
 };
 
-/// File signature ending in the format version.
-const MAGIC: &[u8; 8] = b"LODLETS1";
+/// Signature of a `.lodlets` file, padded to eight bytes.
+pub const MAGIC: &[u8; 8] = b"LODLETS\0";
 /// Maximum width or height in pixels, checked before decoding.
 const LARGEST_IMAGE: u32 = 16384;
 /// Maximum total bytes of decoded RGBA pixels per model.
@@ -153,6 +153,7 @@ impl FileLod {
 struct Description {
     scene: ModelScene,
     parts: Vec<Part>,
+    recipe: ModelConfig,
 }
 
 /// A combined model in CPU memory, ready to save as a `.lodlets` file.
@@ -188,7 +189,7 @@ impl ModelFile {
         voxels: Vec<Option<StoredVoxels>>,
         images: Vec<Option<Image>>,
     ) -> Result<Self> {
-        let checked = ModelLayout::new(layout.scene, layout.parts)?;
+        let checked = ModelLayout::new(layout.scene, layout.parts, layout.recipe)?;
         ensure!(
             checked.lods == layout.lods
                 && checked.meshes == layout.meshes
@@ -300,26 +301,28 @@ impl ModelFile {
     }
 
     /// Creates a model with one part made entirely of voxels, with no triangles or placements.
+    /// Derives the recipe's widths, fit, compact storage and opacity from the stored levels.
     ///
     /// The renderer uses the coarsest nonempty level to decide whether to optimise for voxels
     /// that block all light. If that level is unloaded or stored in compact form, the model
     /// defaults to `solid = true`. This hint affects drawing speed without changing the voxels.
     pub fn from_voxels(voxels: StoredVoxels) -> Result<Self> {
         let levels = voxels.levels();
-        let mut policy = ModelConfig::default().policy(None);
-        policy.lod = Use::Voxlets.into();
-        policy.fit = levels[0].entry.fit;
-        policy.compact = levels.iter().any(StoredLevel::packed);
+        let mut recipe = ModelConfig::default();
+        recipe.voxlets.edges = levels.iter().map(|l| l.entry.grid.edge).collect();
+        recipe.defaults.lod = Some(Use::Voxlets.into());
+        recipe.defaults.fit = Some(levels[0].entry.fit);
+        recipe.defaults.compact = Some(levels.iter().any(StoredLevel::packed));
         // The solid hint can slow down drawing when rays pass through many translucent voxels.
-        policy.solid = voxels.is_opaque().unwrap_or(policy.solid);
+        recipe.defaults.solid = voxels.is_opaque();
         let part = Part {
             tag: None,
-            policy,
+            policy: recipe.policy(None),
             placements: vec![],
             merges: 0,
             set: None,
         };
-        let layout = ModelLayout::new(ModelScene::default(), vec![part])?;
+        let layout = ModelLayout::new(ModelScene::default(), vec![part], recipe)?;
         Self::from_layout(
             voxels.source_hash(),
             layout,
@@ -334,6 +337,11 @@ impl ModelFile {
     /// Compare this with a fresh fingerprint of the source and settings to detect changes.
     pub fn fingerprint(&self) -> [u8; 16] {
         self.fingerprint
+    }
+
+    /// The bake recipe, with rule order, presets and explicit overrides intact.
+    pub fn recipe(&self) -> &ModelConfig {
+        &self.layout.recipe
     }
 
     /// The scene, its parts and their placements.
@@ -457,6 +465,7 @@ impl ModelFile {
             Kind::Description => serde_json::to_vec(&Description {
                 scene: self.layout.scene.clone(),
                 parts: self.layout.parts.clone(),
+                recipe: self.layout.recipe.clone(),
             })?
             .into(),
             Kind::VoxelDescription => {
@@ -496,7 +505,7 @@ impl ModelFile {
 
     /// Pass the complete contents of one `.lodlets` file.
     ///
-    /// Rejects unsupported versions, checksum failures, missing or unexpected sections
+    /// Rejects invalid signatures, checksum failures, missing or unexpected sections
     /// and trailing bytes. Unpacking the meshlets can reveal additional errors.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let table = Table::decode(MAGIC, bytes)?;
@@ -536,8 +545,12 @@ impl ModelFile {
 
         // Read the description first to determine the exact order of the remaining sections.
         let description = next(Kind::Description, 0)?;
-        let Description { scene, parts } = serde_json::from_slice(&description)?;
-        let layout = ModelLayout::new(scene, parts)?;
+        let Description {
+            scene,
+            parts,
+            recipe,
+        } = serde_json::from_slice(&description)?;
+        let layout = ModelLayout::new(scene, parts, recipe)?;
         let mut file = Self {
             fingerprint: table.fingerprint,
             vertices: BTreeMap::new(),

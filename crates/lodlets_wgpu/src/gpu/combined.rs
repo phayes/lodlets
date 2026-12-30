@@ -90,7 +90,6 @@ impl ModelBaker {
         plan: &ModelPlan,
         config: &ModelConfig,
     ) -> Result<GpuModel> {
-        config.validate()?;
         for material in &source.scene.materials {
             let name = material.name.as_deref().unwrap_or_default();
             ensure!(
@@ -104,7 +103,7 @@ impl ModelBaker {
             plan.parts.iter().all(|part| !part.placements.is_empty()),
             "a part has no placements"
         );
-        let layout = ModelLayout::new(source.scene.clone(), plan.parts.clone())?;
+        let layout = ModelLayout::new(source.scene.clone(), plan.parts.clone(), config.clone())?;
         let shared = &self.importer.0;
         let lods = shared.lods(source, &layout, &config.meshlets)?;
 

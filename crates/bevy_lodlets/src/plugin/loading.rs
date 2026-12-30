@@ -82,10 +82,12 @@ pub(super) fn load(
     let mut next = LodModelStats {
         camera_meshlets: stats.camera_meshlets,
         shadow_meshlets: stats.shadow_meshlets,
+        camera_triangles: stats.camera_triangles,
         hidden_meshlets: stats.hidden_meshlets,
         late_meshlets: stats.late_meshlets,
         camera_voxels: stats.camera_voxels,
         shadow_voxels: stats.shadow_voxels,
+        camera_cells: stats.camera_cells,
         missed: stats.missed,
         ..default()
     };
@@ -94,8 +96,10 @@ pub(super) fn load(
     models.too_large.retain(|view| views.contains(view));
     for totals in models.renderer.collect(|view| views.contains(&view)) {
         [next.camera_voxels, next.shadow_voxels] = totals.voxels;
+        next.camera_cells = totals.cells;
         let meshlets = totals.meshlets;
         [next.camera_meshlets, next.shadow_meshlets] = meshlets.drawn;
+        next.camera_triangles = meshlets.camera_triangles;
         next.hidden_meshlets = meshlets.hidden;
         next.late_meshlets = meshlets.late;
         next.missed += meshlets.missed;

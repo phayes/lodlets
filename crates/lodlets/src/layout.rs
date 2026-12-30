@@ -1,6 +1,6 @@
 //! Map model parts to placements and share meshlets between parts with compatible settings.
 use crate::voxels::bake::valid_color;
-use crate::{ModelScene, Part, Use};
+use crate::{ModelConfig, ModelScene, Part, Use};
 use anyhow::{Result, bail, ensure};
 use glam::{Mat4, Vec3};
 use std::collections::BTreeSet;
@@ -36,6 +36,9 @@ pub struct ModelMesh {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelLayout {
     pub scene: ModelScene,
+    /// The original bake settings, including ordered rules and inherited values.
+    /// Drawing uses the resolved policies in `parts`.
+    pub recipe: ModelConfig,
     /// Parts in [`ModelPlan::parts`](crate::ModelPlan::parts) order. Saving and loading
     /// preserve their indices.
     pub parts: Vec<Part>,
@@ -52,7 +55,8 @@ impl ModelLayout {
     ///
     /// Returns an error for missing or duplicate assignments, mismatched merged parts, invalid
     /// materials, surfaces or settings, or transforms that aren't finite, affine and invertible.
-    pub fn new(scene: ModelScene, parts: Vec<Part>) -> Result<Self> {
+    pub fn new(scene: ModelScene, parts: Vec<Part>, recipe: ModelConfig) -> Result<Self> {
+        recipe.validate()?;
         check(&scene, &parts)?;
         let mut lods = vec![];
         let mut meshes = vec![];
@@ -86,6 +90,7 @@ impl ModelLayout {
             .collect();
         Ok(Self {
             scene,
+            recipe,
             parts,
             lods,
             meshes,
@@ -341,7 +346,7 @@ mod tests {
         let config = ModelConfig::from_yaml(yaml).unwrap();
         let scene = scene();
         let plan = ModelPlan::new(&scene, &config).unwrap();
-        ModelLayout::new(scene, plan.parts).unwrap()
+        ModelLayout::new(scene, plan.parts, config).unwrap()
     }
 
     #[test]
@@ -404,8 +409,9 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Ro
             "voxlets: { edges: [0.1] }
 tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
         );
-        let plan = ModelPlan::new(&scene, &config.unwrap()).unwrap();
-        let layout = ModelLayout::new(scene, plan.parts).unwrap();
+        let config = config.unwrap();
+        let plan = ModelPlan::new(&scene, &config).unwrap();
+        let layout = ModelLayout::new(scene, plan.parts, config).unwrap();
         let find = |test: &dyn Fn(usize) -> bool| (0..8).filter(|&i| test(i)).collect::<Vec<_>>();
         let used = layout.used_textures();
         assert_eq!(find(&|i| used[i]), [0, 4, 5, 7]);
@@ -419,8 +425,9 @@ tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
         let config = ModelConfig::from_yaml(
             "tags: { Wood: {}, Bare: { keep_area: 0.5 }, Leaf: {}, Rock: {} }",
         );
-        let plan = ModelPlan::new(&scene, &config.unwrap()).unwrap();
-        let layout = ModelLayout::new(scene, plan.parts).unwrap();
+        let config = config.unwrap();
+        let plan = ModelPlan::new(&scene, &config).unwrap();
+        let layout = ModelLayout::new(scene, plan.parts, config).unwrap();
         assert_eq!((layout.lods.len(), layout.meshes.len()), (3, 4));
     }
 
@@ -434,7 +441,7 @@ tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
         let layout = |scene: &ModelScene, leaf| {
             let config = ModelConfig::from_yaml(&yaml(leaf)).unwrap();
             let plan = ModelPlan::new(scene, &config).unwrap();
-            ModelLayout::new(scene.clone(), plan.parts).unwrap()
+            ModelLayout::new(scene.clone(), plan.parts, config).unwrap()
         };
         let own = layout(&scene, "color_weight: 3");
         assert_eq!((own.lods.len(), own.meshes.len()), (3, 3));
@@ -452,7 +459,7 @@ tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
             "voxlets: { edges: [0.1] }
 tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 }, Rock: { lod: [voxlets] } }",
         );
-        ModelLayout::new(good.scene.clone(), good.parts.clone()).unwrap();
+        ModelLayout::new(good.scene.clone(), good.parts.clone(), good.recipe.clone()).unwrap();
         assert_eq!((good.parts[0].merges, good.parts.len()), (2, 5));
         let breaks: [fn(&mut Vec<Part>); 8] = [
             |parts| parts[0].merges = 1,
@@ -467,7 +474,8 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 }, Rock: { lod: [vo
         for (i, change) in breaks.into_iter().enumerate() {
             let mut parts = good.parts.clone();
             change(&mut parts);
-            let error = ModelLayout::new(good.scene.clone(), parts).unwrap_err();
+            let error =
+                ModelLayout::new(good.scene.clone(), parts, good.recipe.clone()).unwrap_err();
             assert!(error.to_string().contains("merges"), "{i}: {error}");
         }
     }
@@ -512,14 +520,17 @@ tags:
         for (i, change) in breaks.into_iter().enumerate() {
             let mut parts = good.parts.clone();
             change(&mut parts);
-            assert!(ModelLayout::new(good.scene.clone(), parts).is_err(), "{i}");
+            assert!(
+                ModelLayout::new(good.scene.clone(), parts, good.recipe.clone()).is_err(),
+                "{i}"
+            );
         }
     }
 
     #[test]
     fn broken_layouts_are_errors() {
         let good = layout("tags: { Wood: {}, Leaf: {}, Rock: {} }");
-        ModelLayout::new(good.scene.clone(), good.parts.clone()).unwrap();
+        ModelLayout::new(good.scene.clone(), good.parts.clone(), good.recipe.clone()).unwrap();
         let breaks: [fn(&mut ModelLayout); 23] = [
             |l| l.scene.placements[0].color = Some(Vec3::new(1., -0.1, 1.)),
             |l| l.scene.placements[0].color = Some(Vec3::splat(f32::NAN)),
@@ -549,7 +560,10 @@ tags:
         for (i, change) in breaks.into_iter().enumerate() {
             let mut bad = good.clone();
             change(&mut bad);
-            assert!(ModelLayout::new(bad.scene, bad.parts).is_err(), "{i}");
+            assert!(
+                ModelLayout::new(bad.scene, bad.parts, bad.recipe).is_err(),
+                "{i}"
+            );
         }
     }
 }

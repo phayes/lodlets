@@ -1,4 +1,7 @@
 //! Use `lodlets bake` to turn tagged glTF models into `.lodlets` files.
+#[cfg(feature = "studio")]
+mod studio;
+
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use lodlets::{ModelConfig, ModelFile, ModelPlan, SourceModel, file_identity};
@@ -15,9 +18,15 @@ use std::{
 #[derive(Parser)]
 #[command(name = "lodlets", about = "Prepare models for LODlets")]
 enum Command {
+    /// Inspect a model, edit its recipe and export a .lodlets file.
+    #[cfg(feature = "studio")]
+    Studio {
+        /// Open one .glb, .gltf or .lodlets file, or choose one in Studio.
+        file: Option<PathBuf>,
+    },
     /// Bake glTF models into .lodlets files with meshlets, voxels or both for each part.
     ///
-    /// For pine.glb, look for pine.bake.yaml first, then bake.yaml in the same folder.
+    /// For pine.glb, look for pine.lodrecipe.yml first, then lodrecipe.yml in the same folder.
     /// Use defaults if neither exists. Skip models whose output is up to date.
     Bake(Bake),
 }
@@ -54,8 +63,12 @@ struct Job {
 }
 
 fn main() -> ExitCode {
-    let Command::Bake(args) = Command::parse();
-    match run(&args) {
+    let result = match Command::parse() {
+        Command::Bake(args) => run(&args),
+        #[cfg(feature = "studio")]
+        Command::Studio { file } => studio::run(file),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -189,25 +202,36 @@ fn bake(
     }
     let baker = baker.as_ref().unwrap();
     let start = Instant::now();
-    let source = baker.importer().upload(&model)?.finish()?;
-    let baked = baker.bake(&source, &plan, &config)?;
-    let file = baker.read(&baked, fingerprint)?;
+    let file = bake_model(baker, &model, &plan, &config, fingerprint)?;
     let time = start.elapsed().as_secs_f32();
 
     if let Some(folder) = job.output.parent() {
         fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
     }
     file.save(&job.output)?;
-    let meshlets = baked.lods.iter();
-    let meshlets: usize = meshlets.map(|l| l.meshlets.hierarchy.meshlets.len()).sum();
+    let meshlets = file.lods().iter();
+    let meshlets: usize = meshlets.map(|l| l.table.len()).sum();
     println!(
         "  {}: {} parts, {meshlets} meshlets, {} voxel fields, {:.1} MB, baked in {time:.2} s",
         job.output.display(),
-        baked.layout.parts.len(),
-        baked.voxels.iter().flatten().count(),
+        file.layout().parts.len(),
+        file.voxels().iter().flatten().count(),
         fs::metadata(&job.output)?.len() as f32 / 1e6,
     );
     Ok(())
+}
+
+/// Both the interactive preview and the batch command use the saved representation.
+fn bake_model(
+    baker: &ModelBaker,
+    model: &SourceModel,
+    plan: &ModelPlan,
+    config: &ModelConfig,
+    fingerprint: [u8; 16],
+) -> Result<ModelFile> {
+    let uploaded = baker.importer().upload(model)?.finish()?;
+    let gpu = baker.bake(&uploaded, plan, config)?;
+    baker.read(&gpu, fingerprint)
 }
 
 /// Only a readable, valid model file with a matching fingerprint counts as current.
@@ -245,10 +269,10 @@ mod tests {
     use super::*;
 
     /// Temporary folder containing the requested empty files. Dropping it removes the folder.
-    struct Folder(PathBuf);
+    pub(super) struct Folder(PathBuf);
 
     impl Folder {
-        fn new(name: &str, files: &[&str]) -> Self {
+        pub(super) fn new(name: &str, files: &[&str]) -> Self {
             let id = std::process::id();
             let path = std::env::temp_dir().join(format!("lodlets-cli-{name}-{id}"));
             fs::create_dir_all(&path).unwrap();
@@ -258,7 +282,7 @@ mod tests {
             Self(path)
         }
 
-        fn at(&self, name: &str) -> PathBuf {
+        pub(super) fn at(&self, name: &str) -> PathBuf {
             self.0.join(name)
         }
     }
@@ -271,7 +295,7 @@ mod tests {
 
     #[test]
     fn folders_and_outputs_become_jobs() {
-        let files = ["b.glb", "a.GLTF", "a.bin", "bake.yaml", "old.lodlets"];
+        let files = ["b.glb", "a.GLTF", "a.bin", "lodrecipe.yml", "old.lodlets"];
         let dir = Folder::new("jobs", &files);
         let job = |model: &str, output: PathBuf| Job {
             model: dir.at(model),

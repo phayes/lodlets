@@ -29,7 +29,8 @@ pub mod walk;
 
 pub use bake::{Fit, KeepFilled, Mesh, Wrap};
 pub use config::{
-    Lod, MeshletSettings, ModelConfig, Policy, SharedVoxels, TagPolicy, Use, VoxletSettings,
+    Lod, MaterialPreset, MeshletSettings, ModelConfig, Policy, SharedVoxels, TagPolicy, Use,
+    VoxletSettings,
 };
 pub use file::{LevelEntry, ModelFile, StoredLevel, StoredVoxels, ranges};
 #[cfg(feature = "import")]
@@ -40,7 +41,7 @@ pub use model::{
     Image, Material, ModelScene, Placement, SourceModel, Surface, VOXEL_REFLECTANCE,
     VOXEL_ROUGHNESS,
 };
-pub use plan::{ModelPlan, Part, TagOrigin, divide};
+pub use plan::{Assignment, ModelPlan, Part, TagOrigin, TagRules, divide};
 pub use quality::{FarQuality, Quality, ViewQuality};
 pub use rules::HandoffMode;
 pub use scene::{Entry, Object, Scene};

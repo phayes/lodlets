@@ -76,7 +76,8 @@ pub struct ModelPlan {
 
 impl ModelPlan {
     /// Looks for `bake_tag` on the node, primitive, mesh and material, in that order.
-    /// If none has a tag, tries the node, mesh and material names in order.
+    /// If none has a tag, checks names for an exact match in node, mesh, material order.
+    /// If no name matches exactly, the first matching glob in the recipe wins.
     ///
     /// Returns an error for invalid settings, an unknown explicit tag or missing voxel
     /// sizes when a part needs voxels. Invalid surface or material indices panic.
@@ -86,10 +87,20 @@ impl ModelPlan {
         // Group placements by tag. Untagged placements form a group of their own.
         let mut groups = BTreeMap::<Option<String>, Vec<usize>>::new();
         let mut origins = Vec::with_capacity(scene.placements.len());
-        for id in 0..scene.placements.len() {
-            let (tag, origin) = find_tag(scene, config, id)?;
-            groups.entry(tag.map(str::to_owned)).or_default().push(id);
-            origins.push(origin);
+        let rules = config.rules();
+        for (id, placement) in scene.placements.iter().enumerate() {
+            let matched = rules.resolve(scene, id);
+            if let Assignment::Missing { value, origin } = matched {
+                anyhow::bail!(
+                    "{} has the tag \"{value}\" ({origin}), which isn't in the settings",
+                    label("object", placement.node, placement.node_name.as_deref())
+                );
+            }
+            groups
+                .entry(matched.key().map(str::to_owned))
+                .or_default()
+                .push(id);
+            origins.push(matched.origin());
         }
 
         // Group parts by shared set, starting with those that belong to none.
@@ -346,46 +357,122 @@ pub struct Contents {
     pub placements: Vec<crate::voxels::bake::Placement>,
 }
 
-/// Returns the tag for one placement and where it was found.
-fn find_tag<'a>(
-    scene: &'a ModelScene,
-    config: &ModelConfig,
-    id: usize,
-) -> Result<(Option<&'a str>, TagOrigin)> {
-    let placement = &scene.placements[id];
-    let surface = &scene.surfaces[placement.surface];
-    let material = &scene.materials[surface.material];
+/// The recipe rule for one placement. Explicit properties are authoritative, so a
+/// missing rule for one is reported even if a mesh or material name would match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assignment<'a> {
+    Defaults,
+    Missing {
+        value: &'a str,
+        origin: TagOrigin,
+    },
+    Rule {
+        key: &'a str,
+        value: &'a str,
+        origin: TagOrigin,
+    },
+}
 
-    // An unknown explicit tag is an error even if a name would match.
-    let properties = [
-        (&placement.node_tag, TagOrigin::Object),
-        (&surface.tag, TagOrigin::Primitive),
-        (&surface.mesh_tag, TagOrigin::Mesh),
-        (&material.tag, TagOrigin::Material),
-    ];
-    for (tag, origin) in properties {
-        if let Some(tag) = tag {
-            ensure!(
-                config.tags.contains_key(tag),
-                "{} has the tag \"{tag}\" ({origin}), which isn't in the settings",
-                label("object", placement.node, placement.node_name.as_deref())
-            );
-            return Ok((Some(tag), origin));
+impl<'a> Assignment<'a> {
+    /// The recipe key, which can differ from the name in the model.
+    pub fn key(self) -> Option<&'a str> {
+        match self {
+            Self::Rule { key, .. } => Some(key),
+            _ => None,
         }
     }
 
-    let names = [
-        (&placement.node_name, TagOrigin::ObjectName),
-        (&surface.name, TagOrigin::MeshName),
-        (&material.name, TagOrigin::MaterialName),
-    ];
-    Ok(names
-        .into_iter()
-        .filter_map(|(name, origin)| Some((name.as_deref()?, origin)))
-        .find(|(name, _)| config.tags.contains_key(*name))
-        .map_or((None, TagOrigin::Default), |(name, origin)| {
-            (Some(name), origin)
-        }))
+    /// Which property or name was used, or [`TagOrigin::Default`] for untagged geometry.
+    pub fn origin(self) -> TagOrigin {
+        match self {
+            Self::Rule { origin, .. } | Self::Missing { origin, .. } => origin,
+            Self::Defaults => TagOrigin::Default,
+        }
+    }
+}
+
+/// Compile the patterns once for a whole model, including when a recipe is
+/// incomplete and an editor needs to explain why planning failed.
+pub struct TagRules<'a> {
+    config: &'a ModelConfig,
+    globs: Vec<(&'a str, glob::Pattern)>,
+}
+
+impl ModelConfig {
+    /// Prepares the same tag lookup used by [`ModelPlan::new`].
+    pub fn rules(&self) -> TagRules<'_> {
+        let globs = self
+            .tags
+            .keys()
+            .filter(|k| k.contains(['*', '?', '[']))
+            // An unmatched bracket in an existing asset name is still a valid literal.
+            .filter_map(|k| Some((k.as_str(), glob::Pattern::new(k).ok()?)))
+            .collect();
+        TagRules {
+            config: self,
+            globs,
+        }
+    }
+}
+
+impl<'a> TagRules<'a> {
+    /// Returns the winning key for a single name or property.
+    pub fn matching(&self, value: &str) -> Option<&'a str> {
+        self.config
+            .tags
+            .get_key_value(value)
+            .map(|(k, _)| k.as_str())
+            .or_else(|| {
+                self.globs
+                    .iter()
+                    .find(|(_, glob)| glob.matches(value))
+                    .map(|&(k, _)| k)
+            })
+    }
+
+    /// Resolves a placement by index. Names compete first by exact match in
+    /// object, mesh, material order, then by pattern in recipe order.
+    pub fn resolve<'s>(&'s self, scene: &'s ModelScene, id: usize) -> Assignment<'s> {
+        let p = &scene.placements[id];
+        let mesh = &scene.surfaces[p.surface];
+        let mat = &scene.materials[mesh.material];
+        for (property, origin) in [
+            (&p.node_tag, TagOrigin::Object),
+            (&mesh.tag, TagOrigin::Primitive),
+            (&mesh.mesh_tag, TagOrigin::Mesh),
+            (&mat.tag, TagOrigin::Material),
+        ] {
+            if let Some(value) = property {
+                return match self.matching(value) {
+                    Some(key) => Assignment::Rule { key, value, origin },
+                    None => Assignment::Missing { value, origin },
+                };
+            }
+        }
+        let fields = [
+            (&p.node_name, TagOrigin::ObjectName),
+            (&mesh.name, TagOrigin::MeshName),
+            (&mat.name, TagOrigin::MaterialName),
+        ];
+        let names = fields
+            .into_iter()
+            .filter_map(|(s, origin)| Some((s.as_deref()?, origin)));
+        for (value, origin) in names.clone() {
+            if self.config.tags.contains_key(value) {
+                return Assignment::Rule {
+                    key: value,
+                    value,
+                    origin,
+                };
+            }
+        }
+        for (key, pattern) in &self.globs {
+            if let Some((value, origin)) = names.clone().find(|(v, _)| pattern.matches(v)) {
+                return Assignment::Rule { key, value, origin };
+            }
+        }
+        Assignment::Defaults
+    }
 }
 
 /// Groups nearby points into sets of at most `limit` points. Each set contains sorted

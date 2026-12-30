@@ -50,6 +50,113 @@ To see a far mesh, draw many copies:
 cargo run --release --example model -- --grow --copies 16 --far 0.3
 ```
 
+## LODlets Studio
+
+Open a single `.glb`, `.gltf` or `.lodlets` with **Open**, drag it into the window or
+pass its path to `lodlets studio`. To try it with the sample bush and rock, run
+
+```sh
+cargo run --release --example model -- --save target/sample
+cargo run --locked -p lodlets_cli -- studio target/sample/bush.glb
+```
+
+To install the command, use `cargo install --locked --path tools/model_bake`.
+For the batch baker alone, add `--no-default-features`.
+
+1. **Inspect the original.** The left panel opens with **Parts** grouped **By Material**.
+   You can also group by object, mesh, explicit tag or rule.
+   Pick a row or click the model to see its names, tags and
+   winning rule. **Isolate** hides the other groups and **Frame** zooms to the selection.
+2. **Edit on the right.** Use a suggested name from the inspector or enter a pattern
+   and choose **Add**. The numbers count placements assigned to each rule. Choose
+   **Show** to highlight all matches on the original. Select a rule or **Defaults**,
+   choose a [**Material preset**](#material-presets) and adjust individual settings.
+   **Edit YAML** shows every setting, including
+   default and inherited values. Unedited fields keep inheriting. Set a field to
+   `null` to clear an override. **Save recipe** writes compact YAML without comments.
+3. **Bake preview** builds the model in memory. Press **C** to compare the two
+   versions from the same camera. **Default** uses daylight and shadows,
+   **Reference** uses a plain background, **Wire** outlines triangles and voxel
+   cells, and **Parts** colours groups on the original. Open **Lighting** at the
+   top right of the viewer to change the sun, intensity and background or shadows.
+4. **Export .lodlets** saves the preview and embeds the recipe used to bake it.
+   Changing the recipe marks the old bake out of date until you bake again or
+   undo the change.
+
+Drag to orbit, right-drag to pan and scroll to zoom. **F** fits the whole model,
+**Space** spins it, **I** toggles isolation, and **Esc** clears the selection.
+Use Ctrl (Cmd on macOS) with **O**, **S**, **B** or **Z** to open, save the recipe,
+bake or undo. Press Ctrl/Cmd+Shift+Z to redo.
+
+Opening `pine.glb` in Studio looks for `pine.lodrecipe.yml`, then `lodrecipe.yml`
+in the same folder. If neither exists, Studio uses the recipe in `pine.lodlets`
+when available, then the defaults.
+
+Opening `pine.lodlets` always restores the embedded recipe, even if a nearby
+YAML file has changed. It preserves rule order, unused rules, presets and explicit
+overrides. YAML comments and formatting are omitted. Studio looks for a same-name
+original. Without it, use **View YAML** to inspect the settings and **Save recipe**
+to recover an editable YAML file. Use **Locate original** to compare and rebake.
+
+### Inspect the runtime shader
+
+**Runtime Shader** on the left changes how Studio draws the last bake. These
+settings leave the recipe and exported file unchanged. The default recipe bakes
+only meshlets. To compare representations, choose **Both** for a rule on the
+right, set voxel sizes if prompted, then choose **Bake preview**.
+
+Try the sample bush with **Color by representation** enabled. **Meshlets** shows
+the leaves as orange triangles. **Voxlets** shows them as blue voxel cells. The
+wood and rock stay orange because their rules bake only meshlets. **Auto** moves
+between the two as the leaves shrink on screen. Zoom out or raise **LOD bias**
+to see the transition. Shared voxel sets can also replace several parts at once.
+
+In **Baked**, the bottom right shows **In view** counts for the camera, excluding
+shadow passes. Triangles come from the meshlets drawn. Voxlets count occupied
+cells at the levels drawn for the voxel parts, including hidden cells and parts
+in transition. The GPU reports these counts a few frames late. The totals on
+the left cover the original triangles and all stored levels.
+
+**Pixel thresholds** shows **Camera** and **Shadows** together.
+The [quality presets](#choose-a-quality) set both groups. **LOD bias** multiplies
+only the four camera thresholds, measured in screen pixels.
+
+| Camera | What happens when you raise it |
+| --- | --- |
+| Triangle error | Allows a larger difference from the original surface, so fewer triangles may be drawn. |
+| Voxel size | Allows wider cells on screen, so the renderer can use coarser baked levels. |
+| Switch | Moves the Auto transition closer. Halfway through, the finest voxel spans this many pixels times the tag’s `switch` and LOD bias. |
+| Fade | Fades small meshlet-only placements sooner. The tag’s `fade_out` also scales this width. |
+
+Use **Default** view and enable **Shadows** in **Lighting** to adjust the
+shadow thresholds. These use shadow map pixels.
+
+| Shadows | What happens when you raise it |
+| --- | --- |
+| Triangle error | Simplifies the geometry casting shadows. Thin branches and leaves may lose their shadows. |
+| Voxel size | Allows coarser voxels in shadow maps, which can make edges look blocky. |
+| Switch | Lets shadows switch to voxlets while the camera still draws triangles in **Auto**. Set it to zero to follow the camera. |
+
+Setting the camera’s **Triangle error** or **Voxel size** to zero also forces
+the finest available detail for that representation in shadows.
+
+### Compare glass with the bake
+
+Open the [test pawn](../assets/test/pawn.glb) with
+
+```sh
+cargo run --locked -p lodlets_cli -- studio assets/test/pawn.glb
+```
+
+In **Original**, orbit the pawn to see the glass top bend the light from the
+ground and sky. Choose **Bake preview** and press **C** to compare. The baked
+top is opaque. The body keeps the same material in both views.
+
+**Default** and **Reference** preview glass using screen-space refraction.
+Studio reads the transmission factor, thickness, attenuation colour and distance,
+and index of refraction from glTF. It ignores transmission and thickness maps.
+The baker ignores both `KHR_materials_transmission` and `KHR_materials_volume`.
+
 ## Bake a tagged model
 
 ### 1. Tag the parts
@@ -60,8 +167,26 @@ Give each part of the model a tag in one of these ways. The first one found wins
    mesh that share a material), then the mesh, then the material. In Blender,
    add it under **Custom Properties** and turn on **Include › Custom Properties** when exporting
    glTF.
-2. A name. A node, mesh or material with the same name as a tag in your settings gets that
-   tag, so a model with materials named `Wood` and `Foliage` often needs no changes.
+2. A name. If no property is present, the baker checks node, mesh and material names.
+
+Tag keys are case-sensitive. An exact match always wins. With several exact name
+matches the node wins, then the mesh, then the material. Otherwise the first glob
+in recipe order that matches any candidate wins. An explicit `bake_tag` is the only
+candidate when present and must match a key.
+
+```yaml
+voxlets:
+  edges: [0.02, 0.04, 0.08, 0.16]
+tags:
+  Leaf.*:    { lod: [meshlets, voxlets], keep_area: 0.8 }
+  "*_bark":  { lod: [meshlets] }
+  Leaf.003:  { lod: [meshlets] }
+```
+
+`Leaf.001` and `Leaf.002` share the `Leaf.*` rule. The exact `Leaf.003` overrides
+it even though it comes last. `Leaf.old_bark` matches both patterns, so it uses
+`Leaf.*`. Quote keys that start with `*` in YAML. A `*` matches any number of
+characters, `?` matches one and `[abc]` matches one of the listed characters.
 
 Anything without a tag uses the settings under `defaults`.
 
@@ -87,16 +212,56 @@ colours, make them separate nodes with a mesh each. `bake_color` doesn't affect 
 
 ### 2. Write the settings
 
-Put them beside the model. `pine.glb` uses `pine.bake.yaml`. If that doesn't exist, it uses
-`bake.yaml` in the same folder, which every model there can share.
+Write the recipe in YAML beside the model. The batch command looks for
+`pine.lodrecipe.yml` for `pine.glb`, then `lodrecipe.yml` for the folder.
+Use `--config` to choose a different file. With no recipe, the batch command uses
+the defaults.
+
+#### Material presets
+
+Choose a preset by how the geometry should simplify. For example, give the trunk
+and fine twigs separate rules even if they use the same bark texture. A preset
+leaves the source material and its textures alone.
 
 ```yaml
 voxlets:
   edges: [0.05, 0.10, 0.20]    # voxel sizes, in the model's units
+defaults: { preset: solid }
 tags:
-  Wood:    { lod: [meshlets] }
-  Foliage: { lod: [meshlets, voxlets], keep_area: 0.8 }
+  Trunk:   { preset: wood }
+  Twig.*:  { preset: twigs }
+  Leaf.*:  { preset: foliage, split: 256 }
+  Rock:    { preset: stone }
 ```
+
+| `preset` | Use it for | What happens with distance |
+| --- | --- | --- |
+| `foliage` | Separate leaves and needles | Keeps at least 80% of the area, grows surviving leaves toward 90% and switches to opaque voxels at `switch: 2`. |
+| `twigs` | Thin branches, sprigs and stems | Switches with the leaves and keeps the same 80% area limit. No growth. |
+| `wood` | Trunks, roots and thick branches | Keeps triangles with the 80% area limit. Can join a shared set later. |
+| `grass` | Grass and shrubs placed as whole patches | Each placement switches independently to compact, opaque voxels. Keeps 80% of the area without growth. |
+| `cards` | Flat cutouts such as fences | Switches to voxels with directional coverage and `solid: false` so the sheet can look thin edge-on. |
+| `stone` | Rocks and boulders | Same settings as `solid`. |
+| `solid` | Logs, mushrooms and other solid objects | Simplifies triangles without growing them. The separate `solid` checkbox controls voxel opacity. |
+| `ground` | Terrain | Keeps triangles and disables fading with `fade_out: 0`. |
+
+Foliage, twigs and wood split at 1,024 placements. Above, `split: 256` overrides
+that for leaves. Keep wood out of a foliage rule so that branches don't swell.
+Use `grass` for a patch per placement. For individual blades, increase `split`.
+
+- **In Studio**, choosing a preset replaces the fields it sets and keeps other
+  overrides. If it needs voxels and there are no sizes yet, Studio adds four
+  from the model bounds. **Undo** restores both. Use **Clear** on a field to
+  return to its inherited value.
+- **In YAML**, explicit fields on a rule win over its preset. A rule with its
+  own preset replaces the preset in `defaults` and inherits any remaining
+  explicit defaults. A shared set in the default `lod` still applies unless the
+  rule supplies its own `lod` list. Supply `voxlets.edges` when using voxels.
+- **In Rust**, set `TagPolicy::preset` to `Some(MaterialPreset::Foliage)`, for
+  example. Use `MaterialPreset::Foliage.apply(&mut tag)` to replace the
+  settings that preset supplies.
+
+#### Choose the levels yourself
 
 `lod` is the setting that matters most. It lists what a part is drawn as, from near to far:
 

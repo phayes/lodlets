@@ -404,7 +404,7 @@ tags: { Plain: {}, Full: { grow: 0.9 } }";
     }
 
     // Reject a vertex copied from one that doesn't exist, or moved to nowhere.
-    let table = Table::decode(b"LODLETS1", &bytes).unwrap();
+    let table = Table::decode(lodlets::file::MAGIC, &bytes).unwrap();
     let good = table.sections.iter().map(|s| {
         let content = s.decode(s.within(&bytes).unwrap()).unwrap();
         let name = u64::from(s.kind) | u64::from(s.index) << 32;

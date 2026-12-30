@@ -6,10 +6,15 @@ import lodlets::draw::meshlets::{
     plain_normal, shadow_corner, surface,
 };
 import lodlets::layout::fetch::batch;
+import lodlets::layout::drawing::WIREFRAME;
 
 @vertex
 fn camera_corner(@builtin(instance_index) instance: u32, @builtin(vertex_index) index: u32) -> Corner {
-    return corner(instance, index);
+    var v = corner(instance, index);
+    if (batch.flags & WIREFRAME) != 0u {
+        v.color = select(vec3f(0.), vec3f(1.), vec3u(index % 3u) == vec3u(0u, 1u, 2u));
+    }
+    return v;
 }
 
 @vertex
@@ -26,14 +31,26 @@ fn shadow_clamped(@builtin(instance_index) instance: u32, @builtin(vertex_index)
 // Solid surfaces allow an early depth check to skip hidden pixels.
 @fragment
 fn camera(in: Corner, @builtin(front_facing) front: bool) -> Output {
-    return output(in, front, surface(in, front));
+    return output(in, front, shade(in, front));
 }
 
 @fragment
 fn camera_holes(in: Corner, @builtin(front_facing) front: bool) -> Output {
-    let own = surface(in, front);
+    let own = shade(in, front);
     if is_hole(own.alpha) || given_away(in) { discard; }
     return output(in, front, own);
+}
+
+// Compute derivatives before any pixel can discard. In wire mode the vertex
+// colour carries the distances from all three edges in barycentric coordinates.
+fn shade(in: Corner, front: bool) -> Surface {
+    var own = surface(in, front);
+    if (batch.flags & WIREFRAME) != 0u {
+        let width = max(fwidth(in.color), vec3f(0.000001));
+        let fill = smoothstep(vec3f(0.2), vec3f(1.1), in.color / width);
+        own.color = mix(vec3f(0.015, 0.032, 0.045), vec3f(0.64, 0.76, 0.80), min(fill.x, min(fill.y, fill.z)));
+    }
+    return own;
 }
 
 fn output(in: Corner, front: bool, own: Surface) -> Output {
