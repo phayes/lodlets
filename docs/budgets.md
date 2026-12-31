@@ -82,6 +82,29 @@ target and quality step. The same flags work in Grove.
 cargo run --release --locked -p bevy_lodlets --example ridge -- --wooded --view overlook --target-ms 16 --budget-mib 512 --sharpen --sharpen-extra-percent 25 --sharpen-delay-ms 500 --sharpen-ramp-ms 5000
 ```
 
+### Compare controller changes
+
+The [comparison harness](../tools/quality/compare_sharpen.py) runs on
+the CPU with Python 3, Git and Rust. Use trusted local revisions that
+include Sharpen. To replay the controller simplification, run
+
+```sh
+python3 tools/quality/compare_sharpen.py 09f79e8 e466eb7
+```
+
+To check local edits against the latest commit, use
+`python3 tools/quality/compare_sharpen.py HEAD`. The tool compiles each
+controller in a temporary directory and leaves the checkout alone.
+
+The 1,056 grid cases vary readback delay, motion, extra time and ramp speed.
+Another 512 seeded traces vary workload, targets and missing measurements.
+Across 8,364,032 decisions the tool compares the target, measured time,
+integer and fractional steps, and pressure bit for bit. It exits with a
+nonzero status at the first mismatch and prints the case, frame and both
+results. The simulation supplies GPU timings and motion-dependent allowances
+directly. Use the
+[renderer checks](implementation.md#validation-commands) for image comparisons.
+
 ## Which scenes benefit?
 
 Preliminary captures from before the recovery changes, 31 December 2026, Apple M1 Max,
