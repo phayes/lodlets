@@ -38,6 +38,7 @@ mod shaders;
 pub use lodlets::budget::{Budget as LodBudget, Memory as LodMemory, Timing as LodTiming};
 pub use lodlets::rules::HandoffMode;
 pub use lodlets::{FarQuality, Quality, ViewQuality};
+pub use lodlets_wgpu::draw::{ChunkSettings as LodChunks, ChunkStats as LodChunkStats};
 pub use lodlets_wgpu::draw::{
     FarGroup, Residency as LodResidency, StreamStats as LodStreamStats, Streaming as LodStreaming,
 };

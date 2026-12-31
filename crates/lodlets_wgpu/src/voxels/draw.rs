@@ -168,6 +168,8 @@ impl Field {
 pub enum Voxels<'a> {
     /// Everything is on the GPU already.
     Loaded(&'a GpuVoxels),
+    /// Compact runtime field, including its four-word descriptor.
+    Chunk(&'a GpuVoxels),
     /// Only the coarsest voxels are copied to the GPU, for a start. Those must be in memory. Use a
     /// [`Streamer`](crate::voxels::streamer::Streamer) to load the others.
     Stored(&'a StoredVoxels),
@@ -285,7 +287,12 @@ impl ModelVoxels {
         for part in parts {
             let made = match part.voxels {
                 None => (0, vec![], vec![], None),
-                Some(Voxels::Loaded(voxels)) => Self::loaded(memory, device, pipelines, voxels)?,
+                Some(Voxels::Loaded(voxels)) => {
+                    Self::loaded(memory, device, pipelines, voxels, false)?
+                }
+                Some(Voxels::Chunk(voxels)) => {
+                    Self::loaded(memory, device, pipelines, voxels, true)?
+                }
                 Some(Voxels::Stored(voxels)) => Self::started(memory, device, pipelines, voxels)?,
             };
             let (fit, levels, loaded, coarsest) = made;
@@ -357,7 +364,11 @@ impl ModelVoxels {
         device: &w::Device,
         pipelines: &Pipelines,
         voxels: &GpuVoxels,
+        packed: bool,
     ) -> Result<(u32, Vec<LevelRow>, Fields, Option<Coarsest>)> {
+        if packed {
+            pipelines.draws(device, true);
+        }
         let levels = voxels.levels.iter().enumerate();
         let rows =
             levels.map(|(k, l)| level_row(l.grid, voxels.profile.occupied_bounds(k), l.cells));
@@ -371,14 +382,14 @@ impl ModelVoxels {
             fits &= level.buffer.size() <= most || rows[k].cells == 0;
             if fits && rows[k].cells != 0 {
                 let memory = memory.reserve(level.buffer.size());
-                fields[k] = Some(Field::new(pipelines, (&level.buffer, false), memory));
+                fields[k] = Some(Field::new(pipelines, (&level.buffer, packed), memory));
             }
         }
         ensure!(
             fields.iter().any(Option::is_some) || rows.iter().all(|row| row.cells == 0),
             "the coarsest voxels are too large for this device"
         );
-        let coarsest = voxels.levels.last().and_then(|level| {
+        let coarsest = voxels.levels.last().filter(|_| !packed).and_then(|level| {
             Some(Coarsest {
                 palette: Arc::default(),
                 grid: level.grid,

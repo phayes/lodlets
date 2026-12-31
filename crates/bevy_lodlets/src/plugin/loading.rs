@@ -121,7 +121,8 @@ pub(super) fn load(
         list_payload: stats.list_payload,
         ..default()
     };
-    let views = views
+    let cameras = views;
+    let views = cameras
         .iter()
         .map(|(view, ..)| view_id(&view.retained_view_entity));
     let views: HashSet<_> = views.collect();
@@ -215,5 +216,53 @@ pub(super) fn load(
     next.resident_bytes = loader.resident_bytes();
     next.update_memory(&models.renderer);
     models.kept.update(&mut scene);
+    if let Some(mut settings) = scene.settings.chunks {
+        let views: Vec<_> = cameras
+            .iter()
+            .filter(|(_, msaa, deferred)| **msaa == Msaa::Off && *deferred)
+            .map(|(v, ..)| draw::ChunkView {
+                clip_from_world: v.clip_from_view * v.world_from_view.to_matrix().inverse(),
+                focal: if v.clip_from_view.w_axis.w == 0. {
+                    0.5 * v.viewport.w as f32 * v.clip_from_view.y_axis.y.abs()
+                } else {
+                    0.
+                },
+            })
+            .collect();
+        let mut looks = vec![None; scene.sets.end()];
+        for (i, set, _) in scene.sets.drawn() {
+            looks[i] = models.ready(i, set).map(|(m, _)| m.clone());
+        }
+        // Far groups can have their own replacement. Do not replace their
+        // members twice or leave a stored shadow from the first group.
+        let far_ids: HashSet<_> = scene.members().map(|(_, o)| o.id).collect();
+        for (i, set, _) in scene.sets.drawn() {
+            if far_ids.contains(&set.id()) {
+                looks[i] = None;
+            }
+        }
+        let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
+            limit.saturating_sub(next.memory.total().saturating_sub(stats.chunks.bytes))
+        });
+        if let Some(ms) = budget.target() {
+            let avg = stats.chunks.build_ms / stats.chunks.builds.max(1) as f32;
+            let room = ms - timing.measured_ms.unwrap_or(0.);
+            settings.builds = settings.builds.min((room / avg.max(0.1)).max(0.) as usize);
+        }
+        settings.bytes = settings.bytes.min(spare);
+        let chunks = models.chunks.get_or_insert_with(Default::default);
+        next.chunks = chunks.update(
+            (device.wgpu_device(), &queue),
+            loader,
+            &models.kept.scene,
+            &looks,
+            &views,
+            settings,
+        );
+        next.resident_bytes = loader.resident_bytes();
+        next.update_memory(&models.renderer);
+    } else {
+        models.chunks = None;
+    }
     *stats = next;
 }

@@ -264,12 +264,16 @@ pub(super) fn draw_models(
     let pressure = f32::from(stats.timing.step) / f32::from(draw::Timing::STEPS);
     models.renderer.crowd_scale =
         (1. + pressure).min(worst.voxel_size / quality.voxel_size.max(1e-6));
+    let objects = match &models.chunks {
+        Some(chunks) => chunks.prepare(&models.kept.scene, &mut all_looks),
+        _ => &models.kept.scene,
+    };
     let frame = models.renderer.prepare(
         (device, &queue),
         pipelines,
         &all,
         &settings,
-        (all_looks, &models.kept.scene),
+        (all_looks, objects),
         targets,
     );
     let mut frame = match frame {

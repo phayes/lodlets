@@ -159,6 +159,7 @@ struct Models {
     renderer: Renderer,
     budget: draw::FrameBudget,
     kept: Kept,
+    chunks: Option<draw::Chunks>,
     /// Cameras with a preparation error. Log once until preparation succeeds again.
     too_large: HashSet<ViewId>,
 }

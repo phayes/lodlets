@@ -874,3 +874,114 @@ fn camera_pages_do_not_redraw_shadows_using_only_roots() {
     }
     assert!(bed.app.streamed.loaded > 0);
 }
+
+/// A patch is all-or-nothing across builds, moves and an abrupt budget cut.
+#[test]
+#[ignore = "requires a GPU"]
+fn world_chunks_keep_the_originals_until_ready() {
+    use lodlets::{
+        Object, ObjectId, StoredVoxels,
+        voxels::{Density, Grid, Level, Voxels},
+    };
+    use lodlets_wgpu::draw::{ChunkSettings, ChunkView, Chunks, Formats, Loader};
+    let (d, q) = open();
+    let loader = Loader::new(
+        Formats {
+            colors: screen::COLORS.to_vec(),
+            depth: screen::DEPTH,
+            words: [0; 2],
+        },
+        programs(&d).unwrap().programs,
+        None,
+    );
+    let g = Grid {
+        lower: Vec3::ZERO,
+        edge: 0.1,
+        dims: [4; 3].into(),
+    };
+    let cells = [0, 63].map(|i| {
+        (
+            i,
+            [0x123456, 0x3c00, 0x3c000000, 0x3c000000, 40f32.to_bits(), 0],
+        )
+    });
+    let v = Voxels::new(
+        [0; 16],
+        vec![Level::pack(g, Density::Uniform, cells).unwrap()],
+    )
+    .unwrap();
+    let file = ModelFile::from_voxels(StoredVoxels::new(&v, false)).unwrap();
+    let model = loader
+        .start(&Source::File(file), (&d, &q))
+        .unwrap()
+        .advance()
+        .unwrap()
+        .unwrap();
+    let looks = [Some(model)];
+    let views = [ChunkView {
+        clip_from_world: perspective_infinite_reverse(1.57, 2., 0.01),
+        focal: 48.,
+    }];
+    let mut scene = lodlets::Scene::default();
+    for n in 0..4 {
+        let x = if n < 2 { 1. } else { 5. } + (n % 2) as f32 * 0.1;
+        scene.insert(Object {
+            id: ObjectId(n),
+            world: Mat4::from_translation(Vec3::new(x, 1., -15.)),
+            look: Some(0),
+            shadows: true,
+            seed: n as u32,
+            error_scale: 1.,
+            voxel_scale: 1.,
+            reach: 0.,
+            strength: 0.,
+            mode: HandoffMode::Voxels,
+            custom: [0; 2],
+        });
+    }
+    let mut chunks = Chunks::default();
+    let mut stable = None;
+    let mut tick = |scene: &mut lodlets::Scene, bytes| {
+        d.poll(w::PollType::wait_indefinitely()).unwrap();
+        scene.advance();
+        let settings = ChunkSettings {
+            levels: 1,
+            edge: 0.25,
+            span: 16,
+            minimum: 2,
+            bytes,
+            ..Default::default()
+        };
+        let stats = chunks.update((&d, &q), &loader, scene, &looks, &views, settings);
+        let mut list = vec![None];
+        let rendered = chunks.prepare(scene, &mut list);
+        assert_eq!(stats.failed, 0);
+        assert_eq!(rendered.len() + stats.members - stats.ready, scene.len());
+        assert_eq!(list.iter().flatten().count(), stats.ready);
+        if stats.ready > 0 {
+            let kept = rendered.get(rendered.slot(ObjectId(2)).unwrap()).unwrap();
+            let id = (kept.born, kept.object.look);
+            assert_eq!(
+                *stable.get_or_insert(id),
+                id,
+                "unchanged chunk lost its identity"
+            );
+        }
+        assert!(stats.bytes <= bytes);
+        stats
+    };
+    let room = 1 << 20;
+    assert_eq!(tick(&mut scene, room).pending, 2);
+    let built = tick(&mut scene, room);
+    assert_eq!((built.ready, built.members, built.builds), (2, 4, 2));
+    assert!(built.cells >= 4);
+    assert_eq!(tick(&mut scene, room).builds, 2);
+    scene.edit(ObjectId(0), |o| o.world.w_axis.x += 0.25);
+    assert_eq!(tick(&mut scene, room).members, 2);
+    assert_eq!(tick(&mut scene, room).pending, 1);
+    assert_eq!(tick(&mut scene, room).builds, 3);
+    scene.remove(ObjectId(0));
+    assert_eq!(tick(&mut scene, room).members, 2);
+    let dropped = tick(&mut scene, 1);
+    assert_eq!((dropped.ready, dropped.pending, dropped.bytes), (0, 0, 0));
+}

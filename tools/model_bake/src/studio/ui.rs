@@ -716,6 +716,30 @@ pub fn draw(
                     ui.collapsing("Rendering budgets", |ui| {
                         budgets(ui, &mut settings.budget, &stats)
                     });
+                    ui.collapsing("World chunks", |ui| {
+                        let mut enabled = settings.chunks.is_some();
+                        ui.checkbox(&mut enabled, "Merge distant voxel models");
+                        if enabled {
+                            let c = settings.chunks.get_or_insert_default();
+                            ui.add(
+                                Slider::new(&mut c.edge, 0.01..=4.)
+                                    .logarithmic(true)
+                                    .text("Cell width"),
+                            );
+                            ui.add(Slider::new(&mut c.pixels, 0.25..=6.).text("Cell pixels"));
+                            ui.checkbox(&mut c.debug, "Show merged cells in orange");
+                            let t = stats.chunks;
+                            ui.label(format!(
+                                "{} models in {} chunks · {:.1} MiB",
+                                t.members,
+                                t.ready,
+                                t.bytes as f64 / 1048576.
+                            ));
+                            ui.label("Needs several static copies with whole-model voxels.");
+                        } else {
+                            settings.chunks = None;
+                        }
+                    });
                 });
             });
         let width = (root.available_width() - 302.).clamp(290., 460.);

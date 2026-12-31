@@ -69,6 +69,34 @@ fn grating() -> Result<Voxels> {
 
 #[derive(Parser)]
 struct Args {
+    /// Match temporal sampling by starting the final warmup at this frame.
+    #[arg(long, requires = "pairs")]
+    sample_at: Option<u32>,
+    /// Put trees behind one another, up to ten layers deep, at equal projected size.
+    #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=10))]
+    layers: u32,
+    /// Do not move the camera while measuring a settled cache.
+    #[arg(long)]
+    fixed: bool,
+    /// Append a flight across the landscape in the given folder.
+    #[arg(long,requires_all=["forest","capture"])]
+    flight: Option<PathBuf>,
+    /// Width of the smallest world chunk voxel, in world units.
+    #[arg(long)]
+    chunks: Option<f32>,
+    #[arg(long, default_value_t = 32)]
+    span: u32,
+    #[arg(long, default_value_t = 2.)]
+    chunk_pixels: f32,
+    #[arg(long, default_value_t = 24)]
+    minimum: usize,
+    /// Force sparse patches for comparison with the usual density filter.
+    #[arg(long)]
+    include_sparse: bool,
+    #[arg(long, default_value_t = 64)]
+    chunk_mib: u64,
+    #[arg(long)]
+    show_chunks: bool,
     /// A landscape of fixed trees extending away from the camera.
     #[arg(long,conflicts_with_all=["gratings","study"])]
     forest: bool,
@@ -110,6 +138,9 @@ struct Args {
     /// Put the sun behind the trees to compare light transmitted by leaves.
     #[arg(long)]
     backlit: bool,
+    /// Rebuild shadow maps while measuring a still scene.
+    #[arg(long)]
+    redraw_shadows: bool,
     /// Exclude the trees from the light passes, retaining the same Bevy setup.
     #[arg(long)]
     no_shadows: bool,
@@ -221,6 +252,17 @@ fn main() -> Result<()> {
     let w = app.world_mut();
     {
         let mut settings = w.resource_mut::<LodModelSettings>();
+        settings.chunks = a.chunks.map(|edge| LodChunks {
+            edge,
+            span: a.span,
+            minimum: a.minimum,
+            include_sparse: a.include_sparse,
+            pixels: a.chunk_pixels,
+            debug: a.show_chunks,
+            bytes: a.chunk_mib.saturating_mul(1 << 20),
+            builds: 8,
+            ..default()
+        });
         settings.budget.target_ms = a.target_ms;
         settings.budget.memory_bytes = a.budget_mib.map(|m| m.saturating_mul(1 << 20));
     }
@@ -228,6 +270,9 @@ fn main() -> Result<()> {
     w.insert_resource(ClearColor(Color::srgb(0.77, 0.86, 0.94)));
     w.insert_resource(DirectionalLightShadowMap { size: 1024 });
     w.resource_mut::<LodDrawSettings>().voxel_passes = a.passes;
+    if a.redraw_shadows {
+        w.resource_mut::<LodDrawSettings>().shadow_cache = ShadowCache::Off;
+    }
     let fov = 38f32.to_radians();
     let focal = HEIGHT as f32 * 0.5 / (0.5 * fov).tan();
     let camera = w
@@ -340,6 +385,13 @@ fn main() -> Result<()> {
             anyhow::bail!("expected one voxel part in {}", file.display());
         };
         let g = voxels.levels()[0].entry.grid;
+        if a.chunks.is_some() {
+            println!(
+                "Source {:?}, coarsest {:?}",
+                g,
+                voxels.levels().last().unwrap().entry.grid
+            );
+        }
         let lo = Vec3::from_array(g.lower.to_array());
         let hi = Vec3::from_array(g.upper().to_array());
         let extent = (hi - lo).max_element();
@@ -347,16 +399,19 @@ fn main() -> Result<()> {
         assets.push((handle, (lo + hi) * 0.5, extent));
     }
     let mut trees = vec![];
-    let cols = ((a.count as f32 * 2.).sqrt().ceil() as usize).min(a.count);
-    let rows = a.count.div_ceil(cols);
+    let plane = a.count.div_ceil(a.layers as usize);
+    let cols = ((plane as f32 * 2.).sqrt().ceil() as usize).min(plane);
+    let rows = plane.div_ceil(cols);
     for i in 0..a.count {
         let (asset, center, extent) = &assets[i % assets.len()];
         let slot = if matches!(a.gratings, Some(Gratings::Stack)) {
             i % (a.count / 4)
         } else {
-            i
+            i % plane
         };
-        let z = if a.gratings.is_some() {
+        let z = if a.layers > 1 {
+            36. + (i / plane) as f32 * (a.pixels * 0.33 * 36. / focal)
+        } else if a.gratings.is_some() {
             36. + 5. * (i / (a.count / 4)) as f32
         } else {
             36. + (i * 13 % 17) as f32
@@ -428,6 +483,44 @@ fn main() -> Result<()> {
             .insert(TemporalAntiAliasing::default());
         if enabled {
             wait_for_models(&mut app)?;
+            if a.chunks.is_some() {
+                let mut idle = 0;
+                for i in 1..=1024 {
+                    timer.forget_steps();
+                    app.update();
+                    if a.pairs > 0 {
+                        timer.time(device.wgpu_device(), queue.get_timestamp_period())?;
+                    }
+                    let s = stats(&app);
+                    if i % 120 == 0 {
+                        println!("Warm {i}: {:?}", s.chunks);
+                    }
+                    ensure!(
+                        s.chunks.failed == 0 && s.missed == 0,
+                        "failed chunk update {s:?}"
+                    );
+                    if s.chunks.pending == 0 && s.chunks.recent_ms == 0. {
+                        idle += 1;
+                    } else {
+                        idle = 0;
+                    }
+                    if idle >= 3 {
+                        println!("Cache settled in {i} frames");
+                        break;
+                    }
+                }
+                ensure!(idle >= 3, "chunks did not settle: {:?}", stats(&app).chunks);
+            }
+            timer.align(
+                &mut app,
+                device.wgpu_device(),
+                queue.get_timestamp_period(),
+                a.sample_at,
+                0,
+            )?;
+            app.world_mut()
+                .entity_mut(camera)
+                .insert(TemporalAntiAliasing::default());
         }
         for i in 0..(48 + a.pairs) {
             let t = i as f32 / 60.;
@@ -442,7 +535,7 @@ fn main() -> Result<()> {
                 .get_mut::<Transform>(camera)
                 .unwrap()
                 .translation
-                .x = if a.gratings.is_some() {
+                .x = if a.gratings.is_some() || a.fixed {
                 0.
             } else {
                 1.4 * (t * 0.23).sin()
@@ -483,6 +576,29 @@ fn main() -> Result<()> {
     if let Some(path) = a.capture {
         let size = UVec2::new(WIDTH, HEIGHT);
         timer.capture(&mut app, device.wgpu_device(), size, &path)?;
+        if let Some(folder) = a.flight {
+            std::fs::create_dir_all(&folder)?;
+            for i in 0..72 {
+                let t = i as f32 / 71.;
+                let c = Vec3::new(0., 22. - t * 7., 15. - 160. * t);
+                *app.world_mut().get_mut::<Transform>(camera).unwrap() =
+                    Transform::from_translation(c)
+                        .looking_at(c + Vec3::new(0., -10., -67.), Vec3::Y);
+                timer.forget_steps();
+                timer.capture(
+                    &mut app,
+                    device.wgpu_device(),
+                    size,
+                    &folder.join(format!("frame-{i:04}.png")),
+                )?;
+                let s = stats(&app);
+                ensure!(s.missed == 0 && s.chunks.failed == 0, "flight failed {s:?}");
+                println!(
+                    "Frame {i}: {} members, {} bytes",
+                    s.chunks.members, s.chunks.bytes
+                );
+            }
+        }
     }
     Ok(())
 }

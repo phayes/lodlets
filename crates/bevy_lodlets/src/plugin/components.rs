@@ -118,6 +118,8 @@ pub struct MatteMeshlets;
 pub struct LodModelSettings {
     /// Optional frame time and memory targets shared by all cameras.
     pub budget: draw::Budget,
+    /// Optional GPU cache of distant, static, whole-model voxels. Disabled by default.
+    pub chunks: Option<draw::ChunkSettings>,
     /// Target bytes per meshlet selection list. Each of the three lists defaults to
     /// 64 MiB. Larger scenes draw in multiple rounds, which costs time but preserves
     /// the image.
@@ -146,6 +148,7 @@ impl Default for LodModelSettings {
         Self {
             list_bytes: 64 << 20,
             budget: default(),
+            chunks: None,
             streaming: default(),
             far_bytes: 512 << 20,
         }

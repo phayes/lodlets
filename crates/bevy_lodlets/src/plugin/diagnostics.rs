@@ -32,6 +32,8 @@ pub struct LodModelStats {
     pub timing: draw::Timing,
     /// Estimated working set, excluding temporary copies and unused space in shared arenas.
     pub memory: draw::Memory,
+    /// Runtime world fields. Their resident bytes are already included in model storage.
+    pub chunks: draw::ChunkStats,
     /// Target bytes shared by all cameras, if enabled.
     pub memory_limit: Option<u64>,
     /// Bytes that must remain resident even without any fine detail.

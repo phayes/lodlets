@@ -34,6 +34,8 @@ fn descriptor_in(data:ptr<storage,array<u32>,read>,base:u32)->vec4u {
     return vec4u((*data)[base],(*data)[base+1u],(*data)[base+2u],(*data)[base+3u]);
 }
 fn compact_rate_in(data:ptr<storage,array<u32>,read>,i:u32,rank:u32,base:u32,desc:vec4u,item:Instance,d:vec3f)->f32 {
+    // World chunks store optical thickness in the last byte.
+    if (desc.x&8u)!=0u { return f32((*data)[i+1u]>>24u)*bitcast<f32>(desc.y); }
     if (desc.x&2u)!=0u {
         if (item.flags&1u)!=0u {
             let k=vec3f(unpack2x16float((*data)[i+3u]),unpack2x16float((*data)[i+2u]).y);
@@ -264,6 +266,10 @@ public fn packet_ray(item:Instance,ray:Ray,region_bounds:RayBounds,seed:u32,fiel
     return events;
 }
 public fn factor(i:u32,flags:u32)->mat3x3f {
+    if PACKED && (flags&8u)!=0u {
+        let d=max(unpack4x8unorm(word(i+1u)).xyz,vec3f(1./255.));
+        return mat3x3f(vec3f(d.x,0.,0.),vec3f(0.,d.y,0.),vec3f(0.,0.,d.z));
+    }
     if PACKED && (flags&2u)!=0u {
         let first=word(i+1u);
         let diag=unpack4x8unorm(first).xyz*(255./254.);

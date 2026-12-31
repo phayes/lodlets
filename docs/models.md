@@ -854,6 +854,13 @@ At 1080p, 512 MiB was enough for the test forest and Ridge. The largest
 working set in the still views was 425 MiB. Use `--target-ms 16 --budget-mib 512` with the Ridge or grove example.
 See [the budget experiments](budgets.md) for results and commands.
 
+### Merge distant models into world chunks
+
+`LodModelSettings.chunks` enables an experimental alternative for dense,
+static voxel models. Some views cost considerably more with it enabled.
+Read [the measurements and restrictions](world-chunks.md) before using
+it in a game. Leave it off for existing far groups.
+
 ## Bake triangle textures
 
 `lodlets bake` writes the complete mip chain. Desktop GPUs can sample the blocks directly.

@@ -32,7 +32,7 @@ pub struct Loader {
     programs: Programs,
     pipelines: OnceLock<Arc<Pipelines>>,
     importer: OnceLock<Result<Importer, String>>,
-    streamer: Streamer,
+    pub(super) streamer: Streamer,
 }
 
 /// A model on its way to the GPU.
