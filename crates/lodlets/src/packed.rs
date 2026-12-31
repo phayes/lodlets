@@ -46,6 +46,14 @@ impl VertexFormat {
     pub fn bytes(self, count: u32) -> u64 {
         4 + 4 * self.stride() as u64 * u64::from(count)
     }
+    pub(crate) fn check_row(self, row: &[u32]) -> Result<()> {
+        ensure!(
+            row[..3].iter().all(|&w| f32::from_bits(w).is_finite())
+                && (!self.wide() || row[4..6].iter().all(|&w| f32::from_bits(w).is_finite())),
+            "a vertex has a value that isn't a finite number"
+        );
+        Ok(())
+    }
     fn wide(self) -> bool {
         self.0 & WIDE != 0
     }
@@ -148,11 +156,7 @@ impl PackedVertices {
             "invalid vertex length"
         );
         for row in data.chunks_exact(f.stride()) {
-            ensure!(
-                row[..3].iter().all(|&w| f32::from_bits(w).is_finite())
-                    && (!f.wide() || row[4..6].iter().all(|&w| f32::from_bits(w).is_finite())),
-                "a vertex has a value that isn't a finite number"
-            );
+            f.check_row(row)?;
         }
         Ok(Self(words))
     }

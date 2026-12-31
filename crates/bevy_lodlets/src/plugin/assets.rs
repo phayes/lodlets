@@ -5,22 +5,40 @@ use bevy::{
     prelude::*,
 };
 use lodlets::{ModelFile, ModelLayout};
-use lodlets_wgpu::{GpuModel, draw::Source};
+use lodlets_wgpu::{
+    GpuModel,
+    draw::{Residency, Source},
+};
 use std::sync::Arc;
 
 /// A combined model shared by any number of [`LodModel`](crate::LodModel) entities. Load a
 /// baked `.lodlets` file, including voxel-only models. You can also
 /// convert a [`ModelFile`] or [`GpuModel`] with `.into()`.
 ///
-/// Finer voxels stay in the file until a camera needs them, so keep the file available and
-/// unchanged. If its asset source can't seek, the whole file is kept in memory instead. To read
+/// Seekable files stream finer triangles, voxels and textures. Keep the file available
+/// and unchanged. If its asset source can't seek, the whole file is kept in memory instead. To read
 /// models from somewhere else, open them with [`ModelFile::open`].
+///
+/// Choose `LodResidency` when first loading a path. Handles for the same path
+/// share those settings. Regenerate older `.lodlets.meta` files with unit loader settings.
 ///
 /// A [`GpuModel`] must come from the same GPU device that Bevy uses.
 #[derive(Asset, TypePath, Clone)]
-pub struct LodModelAsset(pub(super) Arc<Source>);
+pub struct LodModelAsset(pub(super) Arc<Source>, pub(super) Residency);
 
 impl LodModelAsset {
+    /// Sets the policy before registering this asset. All copies share the first
+    /// loader settings for their path. Use `LodResidency::Keep`
+    /// before a loading screen and wait for zero `LodModelStats::streaming.pending`.
+    pub fn with_residency(mut self, policy: Residency) -> Self {
+        self.1 = policy;
+        self
+    }
+    /// How the streamer handles detail that is still in the file.
+    pub fn residency(&self) -> Residency {
+        self.1
+    }
+
     /// The model's parts, materials and placements.
     pub fn layout(&self) -> &ModelLayout {
         self.0.layout()
@@ -36,19 +54,19 @@ impl LodModelAsset {
 
     /// Whether both are the same version of a model.
     pub(super) fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
     }
 }
 
 impl From<ModelFile> for LodModelAsset {
     fn from(file: ModelFile) -> Self {
-        Self(Arc::new(Source::File(file)))
+        Self(Arc::new(Source::File(file)), Residency::Auto)
     }
 }
 
 impl From<GpuModel> for LodModelAsset {
     fn from(model: GpuModel) -> Self {
-        Self(Arc::new(Source::Gpu(model)))
+        Self(Arc::new(Source::Gpu(model)), Residency::Keep)
     }
 }
 
@@ -78,16 +96,17 @@ impl FileLoader {
 
 impl AssetLoader for FileLoader {
     type Asset = LodModelAsset;
-    type Settings = ();
+    type Settings = Residency;
     type Error = BevyError;
 
     async fn load(
         &self,
         reader: &mut dyn Reader,
-        _: &(),
+        policy: &Residency,
         context: &mut LoadContext<'_>,
     ) -> Result<Self::Asset, Self::Error> {
-        Ok(self.open(reader, context.path()).await?.into())
+        let file = self.open(reader, context.path()).await?;
+        Ok(LodModelAsset::from(file).with_residency(*policy))
     }
 
     fn extensions(&self) -> &[&str] {
@@ -188,7 +207,12 @@ mod tests {
     /// Runs the app until the asset has loaded. Returns `None` if it can't be loaded.
     fn load(app: &mut App, path: &'static str) -> Option<LodModelAsset> {
         let server = app.world().resource::<AssetServer>().clone();
-        let handle: Handle<LodModelAsset> = server.load(path);
+        let handle = server.load(path);
+        wait_for_asset(app, handle)
+    }
+
+    fn wait_for_asset(app: &mut App, handle: Handle<LodModelAsset>) -> Option<LodModelAsset> {
+        let server = app.world().resource::<AssetServer>().clone();
         let end = Instant::now() + Duration::from_secs(15);
         loop {
             app.update();
@@ -218,6 +242,18 @@ mod tests {
             Source::File(file) => file,
             Source::Gpu(_) => panic!("not from a file"),
         }
+    }
+
+    #[test]
+    fn a_path_can_request_full_residency() {
+        let mut app = app(1, None);
+        let server = app.world().resource::<AssetServer>();
+        let handle = server
+            .load_builder()
+            .with_settings(|p: &mut Residency| *p = Residency::Keep)
+            .load("a.lodlets");
+        let asset = wait_for_asset(&mut app, handle).unwrap();
+        assert_eq!(asset.residency(), Residency::Keep);
     }
 
     #[test]

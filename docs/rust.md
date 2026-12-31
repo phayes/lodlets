@@ -78,14 +78,18 @@ finish. To extract a voxel part with its materials intact, use
 
 Inspect `layout()`, `vertices()`, `colors()`, `lods()`, `voxels()` and `images()`
 or assemble a model from baked data with `ModelFile::new`. Rust validates
-the meshlet hierarchy, table and stream sizes. It preserves the compressed
-triangle lists so you can rewrite the file without unpacking them.
+the meshlet hierarchy, table and stream sizes. A full read preserves the
+encoded meshlet lists. Repacking into pages also decodes their indices to find
+which vertices belong to each page.
 [The wgpu toolkit](renderer.md) unpacks these lists for drawing.
 
 For a static web server, follow [the HTTP range requirements](renderer.md#serve-a-model-with-http-ranges).
 For large files, [open a range source](renderer.md#load-a-model) with
-`ModelFile::open`. It reads the meshlets and coarse voxels up front. Fetch a
-finer level with `level.read().await?` and call `decode` on the result to
+`ModelFile::open`. It reads the meshlet hierarchy, coarse [triangle pages](triangle-pages.md),
+small texture levels and coarse voxels up front. When `pages()` is nonempty,
+the packed vertices and encoded list data belong to the pages. The corresponding
+whole-surface arrays are empty. Read a page with `page.read().await?`.
+Fetch a finer voxel level with `level.read().await?` and call `decode` on the result to
 check the field and receive its bytes in order. Discard those bytes if decoding
 fails. To save a complete copy, start with `read` or `from_bytes`.
 

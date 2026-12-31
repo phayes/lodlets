@@ -63,6 +63,8 @@ pub struct DrawModel {
     pub(super) handoff: Handoff,
     /// Index of each mesh's material in the model.
     pub materials: Vec<usize>,
+    pub(super) _triangles: Option<voxels::Reserved>,
+    pub(super) geometry: Option<Arc<super::pages::Geometry>>,
     pub(super) appearance: Option<(Arc<super::textures::Appearance>, voxels::Reserved)>,
 }
 
@@ -88,9 +90,11 @@ impl DrawModel {
         (device, queue): (&w::Device, &w::Queue),
         pipelines: &Arc<Pipelines>,
         streamer: &Streamer,
-        images: &[Option<lodlets::StoredTexture>],
+        file: Option<&lodlets::ModelFile>,
         (model, voxels): (&GpuModel, &[Option<Voxels>]),
     ) -> Result<Self> {
+        let images = file.map_or(&[][..], |f| f.images());
+        let pages = file.map_or(&[][..], |f| f.pages());
         let layout = &model.layout;
         // Use the outermost copy so the far mesh includes each placement only once.
         let mut merged = 0;
@@ -137,10 +141,22 @@ impl DrawModel {
         let sources = (0..layout.meshes.len()).map(|mesh| source(device, model, mesh));
         let (sources, materials): (Vec<_>, Vec<_>) =
             sources.collect::<Result<Vec<_>>>()?.into_iter().unzip();
-        let meshes = Meshes::new((device, queue), &pipelines.meshlets, &sources, parts)?;
+        let feedback = super::pages::Feedback::new(
+            device,
+            pages.len(),
+            coarse.id(),
+            layout.parts.len() + images.len(),
+        )?;
+        let meshes = Meshes::new(
+            (device, queue),
+            &pipelines.meshlets,
+            &sources,
+            parts,
+            feedback.as_ref().map(|f| &f.buffer),
+        )?;
 
         let meshes: Arc<_> = meshes.into();
-        let appearance = (!model.textures.is_empty()).then(|| {
+        let appearance = (!model.textures.is_empty() || feedback.is_some()).then(|| {
             let textures = super::textures::Appearance::new(
                 (device, queue),
                 pipelines,
@@ -153,6 +169,45 @@ impl DrawModel {
             (textures, bytes)
         });
 
+        let geometry = feedback
+            .map(|feedback| {
+                super::pages::Geometry::new(
+                    feedback,
+                    model,
+                    pages,
+                    appearance.as_ref().unwrap().0.clone(),
+                )
+            })
+            .transpose()?;
+        let mut fixed = 0;
+        for mesh in &layout.meshes {
+            let shape = &model.lods[mesh.lod].meshlets;
+            let h = &shape.hierarchy;
+            fixed += 88 * h.meshlets.len() as u64 + 52 * h.groups.len() as u64;
+            if geometry.is_none() {
+                fixed += shape.triangles.size();
+            }
+        }
+        let inline = if let Some(g) = &geometry {
+            fixed += g.pinned + g.feedback.buffer.size();
+            0
+        } else {
+            for lod in &model.lods {
+                fixed += lod.vertices.size() + lod.meshlets.vertices.size();
+            }
+            model.lods.len()
+        };
+        let base = images
+            .iter()
+            .flatten()
+            .map(|image| image.gpu_bytes(image.first()))
+            .sum::<u64>()
+            + file
+                .into_iter()
+                .flat_map(|f| f.voxels().iter().flatten())
+                .map(|v| u64::from(v.levels()[v.coarsest()].entry.field_bytes))
+                .sum::<u64>();
+        let triangles = streamer.triangles(coarse.id(), geometry.as_ref(), fixed, inline, base);
         // Number each model even when several load at the same time.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
@@ -162,6 +217,8 @@ impl DrawModel {
             coarse,
             handoff,
             materials,
+            geometry,
+            _triangles: Some(triangles),
             appearance,
         })
     }

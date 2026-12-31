@@ -1,7 +1,7 @@
 # Streaming mips from disk
 
 **This is a record of the [original renderer](old-path.md),** which has been removed together with
-`.voxstream` files. To run its commands, check out commit `05f78fc`. Models now load their voxels
+`.voxstream` files. To run its commands, check out commit `05f78fc`. Models now load their triangles, textures and voxels
 piece by piece from `.lodlets` files without any setup. See
 [limit streaming memory](models.md#limit-streaming-memory).
 

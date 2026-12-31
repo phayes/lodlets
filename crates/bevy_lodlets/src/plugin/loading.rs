@@ -16,7 +16,9 @@ impl Models {
         let (device, queue) = (device.wgpu_device().clone(), (**queue).clone());
         let task = AsyncComputeTaskPool::get().spawn(async move {
             let gpu = (&device, &queue);
-            let loading = shared.loader.start(&source.0, gpu)?;
+            let loading = shared
+                .loader
+                .start_with(&source.0, gpu, source.residency())?;
             shared.composite.warm(&device);
             Ok(loading)
         });

@@ -93,6 +93,8 @@ pub struct Values {
     pub fade_out: f32,
     /// The version of the materials, or zero for the built-in shader.
     pub look: u64,
+    /// Streaming model and page generation, only while this layer might use finer pages.
+    pub geometry: Option<(u64, u64)>,
     /// Supply [`Loading::Version`]. Each view can ignore the version when it draws no voxels or
     /// already has enough detail.
     pub voxels: Loading,
@@ -110,7 +112,12 @@ impl Values {
             true => later.voxels,
             false => self.voxels,
         };
-        Self { voxels, ..*self } == *later
+        let geometry = self.geometry.or(later.geometry);
+        Self {
+            voxels,
+            geometry,
+            ..*self
+        } == *later
     }
 }
 
@@ -228,6 +235,8 @@ pub struct Layer {
     pub shift: Shift,
     /// True when an earlier frame filled the layer and it can be reused.
     pub ready: bool,
+    /// Identifies this drawing of the layer, including when its texture is reused.
+    pub(super) generation: u64,
     /// Layer width and height in texels, including margins.
     full: UVec2,
     /// Bounds of possible shadows in layer coordinates, in the same format as [`Self::scissor`].
@@ -257,6 +266,7 @@ impl Layer {
             size,
             shift: Shift::NONE,
             ready: false,
+            generation: 0,
             full: size,
             area: [0, 0, size.x, size.y],
         }
@@ -629,9 +639,12 @@ impl Shadows {
                         let old = last.and_then(|last| last.layer);
                         let old = old.filter(|old| old.full == size);
                         let new = old.unwrap_or_else(|| Layer::new(device, format, size));
+                        use std::sync::atomic::{AtomicU64, Ordering};
+                        static NEXT: AtomicU64 = AtomicU64::new(1);
                         Layer {
                             area,
                             ready: false,
+                            generation: NEXT.fetch_add(1, Ordering::Relaxed),
                             ..new
                         }
                     });
@@ -672,6 +685,25 @@ impl Shadows {
             return Next::Late(drift);
         }
         Next::Draw
+    }
+
+    /// Once selection has reported on this exact drawing of the layer, page updates
+    /// for models that drew only fixed geometry no longer require a refresh.
+    pub fn settle(&mut self, id: ViewId, generation: u64, requested: impl Fn(u64) -> bool) {
+        let Some(stored) = self.views.get_mut(&id) else {
+            return;
+        };
+        let Some(layer) = &stored.layer else {
+            return;
+        };
+        if layer.generation != generation {
+            return;
+        }
+        for values in &mut stored.scene.objects {
+            if values.geometry.is_some_and(|(model, _)| !requested(model)) {
+                values.geometry = None;
+            }
+        }
     }
 
     /// Mark all layers ready for reuse only after drawing every new layer from [`Self::update`].
@@ -1049,6 +1081,7 @@ mod tests {
                     voxel_size: 1.,
                     fade_out: 1.,
                     look: 0,
+                    geometry: None,
                     voxels: Loading::Version(version),
                     moves,
                 },

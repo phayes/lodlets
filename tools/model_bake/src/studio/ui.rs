@@ -181,6 +181,17 @@ fn bottom(ui: &mut Ui, studio: &mut Studio, stats: &bevy_lodlets::LodModelStats)
                  Voxlets count occupied cells in the drawn parts, including hidden cells. \
                  GPU counts can lag a few frames.",
             );
+            let stream = stats.streaming;
+            if stream.pages_loaded + stream.pages_missing > 0 {
+                ui.weak(format!(
+                    "{} pages · {} wanted · {} missing",
+                    stream.pages_loaded, stream.pages_wanted, stream.pages_missing
+                ))
+                .on_hover_text(format!(
+                    "{:.2} MiB of resident triangles and selection tables across all copies",
+                    stream.triangle_bytes as f64 / 1048576.
+                ));
+            }
             ui.strong("In view");
             ui.add_space(8.);
         }

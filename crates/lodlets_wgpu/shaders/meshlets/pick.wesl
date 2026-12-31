@@ -5,13 +5,13 @@
 // `plan_late` and `write_indices` again and draw those that turned out to be visible.
 import pecania::meshlets::bounds::MeshletBounds;
 import pecania::meshlets::cull::{
-    hides_meshlet_reversed, in_view, meshlet_view, picks_meshlet, visits_node,
+    hides_meshlet_reversed, in_view, meshlet_view, picks_meshlet, visits_node, view_error,
 };
 import pecania::meshlets::indices::{IndexedDraw, NO_ROOM, reserve_triangles, triangle_indices};
 import pecania::meshlets::layout::{Meshlet, MeshletGroup, MeshletNode, NO_GROUP};
 import lodlets::layout::drawing::{
     inverse_turn, Batch, FLAT, INDEXED, Item, LEFT_OUT, MATERIAL, NEW_DEPTH, Pair, Placed, Run, SKIP_HIDDEN,
-    TWO_SIDED, UNINDEXED,
+    TWO_SIDED, UNINDEXED, PAGED,
 };
 import lodlets::handoff::sample_tag;
 import lodlets::selection::meshlet_visible;
@@ -97,6 +97,8 @@ struct Draw {
 @group(1) @binding(5) var<storage, read> meshlets: array<Meshlet>;
 @group(1) @binding(6) var<storage, read> bounds: array<MeshletBounds>;
 @group(1) @binding(7) var<storage, read> triangles: array<u32>;
+// Largest projected error per page, shared by all copies and views in this report.
+@group(1) @binding(8) var<storage, read_write> requests: array<atomic<u32>>;
 
 const THREADS: u32 = 64u;
 // Each workgroup checks this many groups in `meshlets_in_view` or writes this many meshlets in
@@ -402,7 +404,39 @@ fn groups_in_view(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_in
     let own = i % tests;
     if own >= placed[at].groups { return; }
     let g = placed[at].mesh_groups + order[placed[at].first_group + own];
-    if !visits_node(placed[at].view, MeshletNode(groups[g].sphere, groups[g].error, 0u, 0u, g)) { return; }
+    let node = MeshletNode(groups[g].sphere, groups[g].error, 0u, 0u, g);
+    if !visits_node(placed[at].view, node) {
+        // Prefetch only while closing the distance. Keep this request below visible
+        // groups and shadow casters. Allow the same lookahead in selection.rs.
+        if (placed[at].flags & PAGED) != 0u && batches[row].shadow == 0u && groups[g].level != 0u {
+            let center = vec4f(groups[g].sphere.xyz, 1.);
+            let last = (placed[at].last_clip_from_mesh * center).w;
+            let now = (placed[at].clip_from_mesh * center).w;
+            if now > 0. && last > now * 1.0001 {
+                var ahead = placed[at].view;
+                ahead.threshold *= 0.8;
+                if visits_node(ahead, node) {
+                    atomicMax(&requests[3u * (groups[g].level - 1u)], 1u);
+                }
+            }
+        }
+        return;
+    }
+    if (placed[at].flags & PAGED) != 0u {
+        let page = groups[g].level;
+        if page != 0u {
+            let error = view_error(placed[at].view, groups[g].sphere, groups[g].error);
+            let shadow = batches[row].shadow;
+            let at_request = 3u * (page - 1u);
+            let camera = select(0u, 0x80000000u, shadow == 0u);
+            atomicMax(&requests[at_request], camera | max(1u, bitcast<u32>(error)));
+            if shadow > 0u {
+                let bit = min(shadow - 1u, 63u);
+                atomicOr(&requests[at_request + 1u + bit / 32u], 1u << (bit % 32u));
+            }
+        }
+        if groups[g].meshlet_count == 0u { return; }
+    }
     let n = atomicAdd(&counts[run.first_batch].found, 1u);
     if n >= run.most_found {
         atomicAdd(&counts[run.first_batch].missed, 1u);
@@ -415,7 +449,11 @@ fn groups_in_view(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_in
 fn meshlet_at(mesh_groups: u32, m: u32) -> Meshlet {
     var own = meshlets[m];
     if own.group != NO_GROUP { own.group += mesh_groups; }
-    if own.source != NO_GROUP { own.source += mesh_groups; }
+    if own.source != NO_GROUP {
+        own.source += mesh_groups;
+        // Draw every replacement until the whole finer group is available.
+        if groups[own.source].meshlet_count == 0u { own.source = NO_GROUP; }
+    }
     return own;
 }
 

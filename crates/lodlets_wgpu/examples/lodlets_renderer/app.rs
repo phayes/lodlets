@@ -78,7 +78,7 @@ pub struct App {
     /// Another camera to prepare in every frame, and whether it comes first. Its image is never
     /// drawn, so this only tests that cameras don't disturb each other.
     pub other: Option<(Camera, bool)>,
-    model: Arc<DrawModel>,
+    pub model: Arc<DrawModel>,
     /// The leaf shader, and for each of the model's meshes whether it's a leaf.
     leaf: Arc<Shader>,
     leaves: Vec<bool>,

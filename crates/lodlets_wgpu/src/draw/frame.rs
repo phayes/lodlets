@@ -10,7 +10,7 @@ use super::{
     ids::{Key, ViewId},
     model::{DrawModel, Pipelines},
     plan::{Fader, Fades, Many, Movement, Object as MeshObject, Plan, Subset},
-    report::{Report, Totals},
+    report::{Report, Requests, Totals},
     scene::{Entry, Scene},
     shadow::{self, Layer, Shadows},
     streamer::Wants,
@@ -240,6 +240,8 @@ pub struct Frame {
     has_meshlets: bool,
     /// Levels requested by the camera, until the frame is recorded.
     soon: Vec<Want>,
+    feedback: Vec<super::pages::Feedback>,
+    shadow_ids: Vec<ViewId>,
     counts: Counts,
     stages: Vec<(&'static str, Duration)>,
 }
@@ -254,14 +256,20 @@ impl Renderer {
     pub fn collect(&mut self, exists: impl Fn(ViewId) -> bool) -> Vec<Totals> {
         let mut totals = vec![];
         let wants = &mut self.wants;
-        self.reports.retain_mut(|report| match report.take(wants) {
-            Ok(None) => true,
-            Ok(Some(own)) => {
-                totals.push(own);
-                false
+        let uploads = &mut self.uploads;
+        self.reports.retain_mut(|report| {
+            match report.take(
+                wants,
+                uploads.get_mut(&report.camera).map(|v| &mut v.shadows),
+            ) {
+                Ok(None) => true,
+                Ok(Some(own)) => {
+                    totals.push(own);
+                    false
+                }
+                // Discard reports that can't be read.
+                Err(_) => false,
             }
-            // Discard reports that can't be read.
-            Err(_) => false,
         });
         totals
             .iter()
@@ -1083,6 +1091,10 @@ impl Renderer {
                     voxel_size: voxel_size(object),
                     fade_out: quality.fade_out,
                     look: versions[own.model],
+                    geometry: models[own.model]
+                        .geometry
+                        .as_ref()
+                        .map(|g| (g.feedback.id, g.version())),
                     voxels: shadow::Loading::Version(fields[own.model].version()),
                     moves: own.movement.moves(),
                 };
@@ -1182,6 +1194,17 @@ impl Renderer {
             views: own_views,
             depth,
             seen: camera_view,
+            shadow_ids: ids.into_iter().skip(1).collect(),
+            feedback: {
+                let mut ids = std::collections::HashSet::new();
+                models
+                    .iter()
+                    .filter_map(|m| {
+                        let f = &m.geometry.as_ref()?.feedback;
+                        ids.insert(f.id).then(|| f.clone())
+                    })
+                    .collect()
+            },
             soon,
             counts,
             stages: clock.stages,
@@ -1344,7 +1367,25 @@ impl Renderer {
 
         uploads.shadows.stored();
         uploads.drawn = true;
-        let own = (frame.camera, std::mem::take(&mut frame.soon));
+        let own = Requests {
+            camera: frame.camera,
+            soon: std::mem::take(&mut frame.soon),
+            feedback: std::mem::take(&mut frame.feedback),
+            shadows: std::mem::take(&mut frame.shadow_ids)
+                .into_iter()
+                .zip(frame.layers.iter().skip(1))
+                .map(|(id, layer)| {
+                    (
+                        id,
+                        match layer {
+                            Some(l) if l.ready => None,
+                            Some(l) => Some(l.generation),
+                            None => Some(0),
+                        },
+                    )
+                })
+                .collect(),
+        };
         let (voxels, meshlets) = (&frame.voxels, frame.meshlets.as_ref());
         let report = Report::record(device, encoder, own, meshlets, voxels);
         self.reports.extend(report);

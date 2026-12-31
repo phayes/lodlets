@@ -37,7 +37,9 @@ mod shaders;
 
 pub use lodlets::rules::HandoffMode;
 pub use lodlets::{FarQuality, Quality, ViewQuality};
-pub use lodlets_wgpu::draw::{FarGroup, StreamStats as LodStreamStats, Streaming as LodStreaming};
+pub use lodlets_wgpu::draw::{
+    FarGroup, Residency as LodResidency, StreamStats as LodStreamStats, Streaming as LodStreaming,
+};
 pub use plugin::{
     CameraQuality, FadingMaterialPlugin, LodColorPlugin, LodColorValues, LodFarGroup, LodFarMember,
     LodModel, LodModelAsset, LodModelMaterials, LodModelSettings, LodModelStats, LodMovement,

@@ -347,6 +347,10 @@ impl ModelBaker {
     /// [`Policy::compact`](lodlets::Policy::compact).
     pub fn upload(&self, file: &ModelFile) -> Result<ModelUpload> {
         ensure!(
+            file.pages().is_empty(),
+            "triangle pages are still in the file. Use Loader for streaming"
+        );
+        ensure!(
             file.images().iter().flatten().all(|t| t.first() == 0),
             "some texture levels haven't been loaded. Use Loader for streaming"
         );
@@ -390,18 +394,49 @@ impl Importer {
                 ),
             );
         }
-        let lods = file.lods().iter().zip(&layout.lods).map(|(lod, info)| {
-            let (vertices, colors, count, format) = &vertices[&info.surface];
-            let originals = Originals {
-                vertices,
-                colors: colors.as_ref(),
-                count: *count,
-                format: *format,
-                packed: true,
-            };
-            let meshlets = shared.unpack(batches.step()?, lod, *count, &damaged)?;
-            shared.with_grown(batches.step()?, originals, meshlets)
-        });
+        let mut paged = vec![None; layout.lods.len()];
+        for page in file.pages() {
+            paged[page.lod] = Some((page.format, page.colored));
+        }
+        let lods = file
+            .lods()
+            .iter()
+            .zip(&layout.lods)
+            .enumerate()
+            .map(|(i, (lod, info))| {
+                if let Some((format, colored)) = paged[i] {
+                    // Page storage is attached to the mesh tables by the loader.
+                    let dummy = shared.table(&[0u32])?;
+                    let hierarchy = &lod.hierarchy;
+                    return Ok(GpuLod {
+                        vertices: dummy.clone(),
+                        format,
+                        vertex_count: 0,
+                        first_color: colored.then_some(1),
+                        meshlets: Arc::new(MeshletLod {
+                            meshlets: shared.table(&hierarchy.meshlets)?,
+                            bounds: shared.table(&hierarchy.bounds)?,
+                            groups: dummy.clone(),
+                            nodes: dummy.clone(),
+                            vertices: dummy.clone(),
+                            triangles: dummy.clone(),
+                            grown: dummy,
+                            grown_count: 0,
+                            hierarchy: hierarchy.clone(),
+                        }),
+                    });
+                }
+                let (vertices, colors, count, format) = &vertices[&info.surface];
+                let originals = Originals {
+                    vertices,
+                    colors: colors.as_ref(),
+                    count: *count,
+                    format: *format,
+                    packed: true,
+                };
+                let meshlets = shared.unpack(batches.step()?, lod, *count, &damaged)?;
+                shared.with_grown(batches.step()?, originals, meshlets)
+            });
         let lods = lods.collect::<Result<Vec<_>>>()?;
         let report = Readback::record(device, batches.step()?, &damaged);
         let submission = batches.submit()?;

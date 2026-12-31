@@ -116,7 +116,21 @@ fn memory(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     };
     // Count the extra copy of each model's coarsest voxels kept for far meshes.
     let copies = field.levels[2].buffer.size() + 2 * coarsest;
-    let least = settled(check)?.resident_bytes + all + 2 * coarsest + copies;
+    // Both the runtime bake and the file with triangles have a single inline
+    // mesh. Count the drawing buffers, including one order word per group.
+    let [lod] = model.lods.as_slice() else {
+        unreachable!()
+    };
+    let lists = &lod.meshlets;
+    let h = &lists.hierarchy;
+    let tables = size_of_val(h.groups.as_slice())
+        + h.groups.len() * size_of::<u32>()
+        + size_of_val(h.meshlets.as_slice())
+        + size_of_val(h.bounds.as_slice());
+    let triangles =
+        tables as u64 + lod.vertices.size() + lists.vertices.size() + lists.triangles.size();
+    let base = settled(check)?;
+    let least = base.resident_bytes + all + 2 * coarsest + copies + 2 * triangles;
     let file = save(baker, &model)?;
     let full = check.add(model);
     let both = add(check, &file)?;
@@ -154,7 +168,12 @@ fn memory(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         }
         let alone = film(check, &only, &POSE, HandoffMode::Auto)?;
         ensure!(alone == coarse, "{distance}: a part with only voxels");
-        let used = check.stats().resident_bytes;
+        let stats = check.stats();
+        ensure!(
+            stats.streaming.triangle_bytes == base.streaming.triangle_bytes + 2 * triangles,
+            "{distance}: expected {triangles} bytes per mesh, {stats:?}"
+        );
+        let used = stats.resident_bytes;
         ensure!(used == least, "{distance}: {used} bytes instead of {least}");
 
         limit(check, LodStreaming::default().memory_bytes);
@@ -277,7 +296,11 @@ fn replaced(check: &mut Check, baker: &ModelBaker) -> Result<()> {
 /// Each of two cameras gets the voxels it needs.
 fn cameras(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let model = rock(12, false).bake_with(baker, &settings("voxlets"))?;
-    let file = add(check, &save(baker, &model)?)?;
+    // Auto would preload this small rock before the near camera appeared.
+    let source = save(baker, &model)?;
+    let opened = bevy::tasks::block_on(ModelFile::open(source))?;
+    let file =
+        check.add(LodModelAsset::from(opened).with_residency(bevy_lodlets::LodResidency::Stream));
     let full = check.add(model);
     let shot = away(shots().remove(1), 9.);
     check.look(&shot);

@@ -918,7 +918,13 @@ fn needs(
                         share: object.first_share + section.part as u32,
                         fade_out: if fading { section.fade_out } else { 0. },
                         first_group: object.first_group,
-                        groups: limits.groups(near),
+                        // A moving camera can request pages up to 25% earlier.
+                        // This only expands the tests, never the selected meshlets.
+                        groups: limits.groups(if limits.paged && lens.perspective {
+                            0.8 * near
+                        } else {
+                            near
+                        }),
                         first_vertex: object.first_vertex,
                         batch: 0,
                     },
@@ -1756,6 +1762,7 @@ impl Crowd {
 /// Upper bounds for sizing a view's draw lists before the GPU selects meshlets.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshletLimits {
+    paged: bool,
     /// The error of each group, largest first.
     groups: Vec<f32>,
     /// Errors after one more simplification per meshlet, sorted smallest first.
@@ -1785,11 +1792,28 @@ impl MeshletLimits {
         own.sort_by(f32::total_cmp);
         source.sort_by(f32::total_cmp);
         Self {
+            paged: false,
             groups,
             own,
             source,
             sphere,
             width: 0.,
+        }
+    }
+
+    /// Keep the group's test order and the model bounds, but count only drawable
+    /// meshlets. Use zero source error while a finer group is missing.
+    pub fn with_resident(&self, errors: impl Iterator<Item = [f32; 2]>) -> Self {
+        let (mut own, mut source): (Vec<_>, Vec<_>) = errors.map(|[a, b]| (a, b)).unzip();
+        own.sort_unstable_by(f32::total_cmp);
+        source.sort_unstable_by(f32::total_cmp);
+        Self {
+            paged: true,
+            groups: self.groups.clone(),
+            own,
+            source,
+            sphere: self.sphere,
+            width: self.width,
         }
     }
 
@@ -1808,6 +1832,18 @@ impl MeshletLimits {
         let simple = self.source.len() - self.source.partition_point(|&e| e <= far);
         self.own.len().saturating_sub(detailed + simple) as u32
     }
+}
+
+/// What to keep loaded for a model, across all its copies and cameras.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Residency {
+    /// Use spare budget for every level of a model up to 4 MiB.
+    #[default]
+    Auto,
+    /// Only request detail from the views that use it.
+    Stream,
+    /// Request every level, even above the shared memory budget.
+    Keep,
 }
 
 /// What a part wants to load.

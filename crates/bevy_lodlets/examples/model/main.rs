@@ -57,6 +57,9 @@ const QUALITY: [(&str, LodQuality); 4] = [
 
 #[derive(Parser, Resource, Clone)]
 struct Args {
+    /// Align temporal dithering for comparisons. Reset history on this frame, then every 128 frames.
+    #[arg(long, requires="capture", value_parser=clap::value_parser!(u32).range(1..=10000))]
+    sample_at: Option<u32>,
     /// Load a baked `.lodlets` file. The default example bakes a bush and a rock.
     model: Option<PathBuf>,
     /// Open the file by range and stream finer levels as the camera approaches.
@@ -483,7 +486,7 @@ fn capture(mut app: App, args: &Args, dir: &Path) -> Result<()> {
     println!("Ready after {:.0} ms", 1e3 * start.elapsed().as_secs_f64());
 
     let bounds = *app.world().resource::<Bounds>();
-    for &distance in &args.distances {
+    for (index, &distance) in args.distances.iter().enumerate() {
         let world = app.world_mut();
         *world.get_mut::<Transform>(camera).unwrap() = bounds.view(distance);
         world
@@ -529,6 +532,7 @@ fn capture(mut app: App, args: &Args, dir: &Path) -> Result<()> {
                 0
             };
         }
+        timer.align(&mut app, device, period, args.sample_at, index)?;
         // Reset the temporal history at the same phase of Bevy's eight-sample jitter.
         app.world_mut()
             .entity_mut(camera)

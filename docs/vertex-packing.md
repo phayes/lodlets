@@ -2,7 +2,7 @@
 
 The baker works on full precision [input vertices](models.md#bake-a-model-already-on-the-gpu).
 Once it has finished simplifying a surface, it writes a `PackedVertices` buffer.
-The file holds the original vertices and a separate list of the positions and
+An inline file holds the original vertices and a separate list of the positions and
 source indices of any larger leaves. Loading appends those positions with the
 attributes of their source vertices. A GPU bake packs directly into the drawing buffer.
 
@@ -12,7 +12,7 @@ attributes of their source vertices. A GPU bake packs directly into the drawing 
 | Plus UV | 20 | 24 |
 | Plus UV and tangent | 24 | 28 |
 
-One 32-bit header per buffer gives the row length in words (low four bits),
+One 32-bit header per surface gives the row length in words (low four bits),
 whether UVs use two floats (bit 4), and whether the last word is a tangent
 (bit 5). Every row starts with three unchanged `f32` position values. An
 octahedral normal follows, with two signed 16-bit coordinates. Where present,
@@ -28,8 +28,10 @@ With `keep_uvs` the baker includes full precision UVs and packed tangents, so
 a replacement material can add a mask.
 
 When present, linear RGB colours use a separate word per vertex with nine bits
-per channel and a shared five-bit exponent. In GPU memory the colours follow the
-last vertex, including any grown leaves. Read them with the
+per channel and a shared five-bit exponent. In an inline model the colours follow the
+last vertex, including any grown leaves. [Streamed pages](triangle-pages.md)
+interleave an optional colour word with each row, including grown vertices. They
+use the same packed attributes and carry the format in the batch flags. Read them with the
 [vertex shader helpers](renderer.md) or `VertexColor::unpack` in Rust.
 
 ## Measurements on the M1 Max

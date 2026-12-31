@@ -57,16 +57,18 @@ const SIDE: usize = 16;
 pub struct Library {
     folder: PathBuf,
     trees: PathBuf,
+    resident: bool,
 }
 
 impl Library {
     /// Reads trees from `assets/local/rami` in the folder `root`, and saves models in
     /// `bakes/ridge`.
-    pub fn new(root: &Path) -> Result<Self> {
+    pub fn new(root: &Path, resident: bool) -> Result<Self> {
         let folder = root.join("bakes/ridge");
         std::fs::create_dir_all(&folder)?;
         Ok(Self {
             folder,
+            resident,
             trees: root.join("assets/local/rami"),
         })
     }
@@ -134,7 +136,7 @@ impl Library {
         let path = self.folder.join(name).with_extension("lodlets");
         let fingerprint = config.fingerprint(identity)?;
         if path.exists() {
-            match open(&path) {
+            match open(&path, self.resident) {
                 Ok(file) if file.fingerprint() == fingerprint => return Ok(file.into()),
                 Ok(_) => println!("{} is out of date", path.display()),
                 Err(error) => println!("Can't use {}: {error:#}", path.display()),
@@ -149,12 +151,15 @@ impl Library {
             .bake(&model, &plan, config, fingerprint)?
             .save(&path)?;
         println!("Baked in {:.1} s", start.elapsed().as_secs_f32());
-        Ok(open(&path)?.into())
+        Ok(open(&path, self.resident)?.into())
     }
 }
 
-/// Reads everything except the finer voxels. Those load once a camera needs them.
-fn open(path: &Path) -> Result<ModelFile> {
+/// Open the startup tables and coarse detail, or decode the complete file for comparison.
+fn open(path: &Path, resident: bool) -> Result<ModelFile> {
+    if resident {
+        return ModelFile::read(path);
+    }
     let file = Arc::new(lodlets::ranges::FileRanges::open(path)?);
     bevy::tasks::block_on(ModelFile::open(file))
 }

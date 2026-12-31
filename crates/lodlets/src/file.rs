@@ -2,7 +2,9 @@
 pub mod container;
 mod entry;
 mod frames;
+mod pages;
 pub mod ranges;
+pub use pages::{PAGE_BYTES, TriangleData, TrianglePage, VERTEX_BLOCK};
 mod stored;
 mod texture;
 pub use texture::{StoredTexture, TextureFormat, TextureInfo};
@@ -77,6 +79,9 @@ enum Kind {
     Grown,
     /// Only for surfaces with [`Surface::vertex_colors`](crate::Surface::vertex_colors).
     Colors,
+    PageMap,
+    Page,
+    Unused,
 }
 
 /// A vertex that was added to make a leaf larger.
@@ -112,7 +117,7 @@ impl FileLod {
     }
 
     /// Checks the hierarchy and table against the original surface triangle count.
-    fn check(&self, triangles: u32) -> Result<()> {
+    fn check_table(&self, triangles: u32) -> Result<usize> {
         validate_hierarchy(&self.hierarchy)?;
         let meshlets = &self.hierarchy.meshlets;
 
@@ -135,7 +140,9 @@ impl FileLod {
             // to at least 16 bytes, even if every index can be predicted.
             let tail = m.vertex_count.div_ceil(4) + m.triangle_count.div_ceil(2);
             ensure!(
-                row.vertex_count == m.vertex_count
+                row.vertex_count > 0
+                    && row.triangle_count > 0
+                    && row.vertex_count == m.vertex_count
                     && row.triangle_count == m.triangle_count
                     && row.bytes >= tail.max(16)
                     && u64::from(row.first_word) == next,
@@ -143,11 +150,7 @@ impl FileLod {
             );
             next += u64::from(row.bytes).div_ceil(4);
         }
-        ensure!(
-            self.stream.len() as u64 == next,
-            "the compressed meshlets have the wrong length"
-        );
-        Ok(())
+        Ok(usize::try_from(next)?)
     }
 }
 
@@ -155,6 +158,7 @@ impl FileLod {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Description {
+    paged: bool,
     textures: Vec<Option<TextureInfo>>,
     scene: ModelScene,
     parts: Vec<Part>,
@@ -175,6 +179,7 @@ pub struct ModelFile {
     vertices: BTreeMap<usize, PackedVertices>,
     colors: BTreeMap<usize, Vec<VertexColor>>,
     lods: Vec<FileLod>,
+    pages: Vec<TrianglePage>,
     voxels: Vec<Option<StoredVoxels>>,
     images: Vec<Option<StoredTexture>>,
 }
@@ -214,6 +219,28 @@ impl ModelFile {
         voxels: Vec<Option<StoredVoxels>>,
         images: Vec<Option<StoredTexture>>,
     ) -> Result<Self> {
+        Self {
+            fingerprint,
+            layout,
+            vertices,
+            colors,
+            lods,
+            voxels,
+            images,
+            pages: vec![],
+        }
+        .checked()
+    }
+    fn checked(self) -> Result<Self> {
+        let Self {
+            layout,
+            vertices,
+            colors,
+            lods,
+            voxels,
+            images,
+            ..
+        } = &self;
         ensure!(
             lods.len() == layout.lods.len()
                 && voxels.len() == layout.parts.len()
@@ -230,7 +257,14 @@ impl ModelFile {
             "a surface without meshlets has vertex data"
         );
         for (lod, info) in lods.iter().zip(&layout.lods) {
-            lod.check(layout.scene.surfaces[info.surface].triangles)?;
+            if !self.pages.is_empty() {
+                continue;
+            }
+            let words = lod.check_table(layout.scene.surfaces[info.surface].triangles)?;
+            ensure!(
+                lod.stream.len() == words,
+                "the compressed meshlets have the wrong length"
+            );
             let vertices = vertices.get(&info.surface);
             ensure!(
                 vertices.is_some_and(|v| !v.is_empty()),
@@ -265,7 +299,7 @@ impl ModelFile {
                 "a leaf that was made larger has a bad vertex"
             );
         }
-        for (part, voxels) in layout.parts.iter().zip(&voxels) {
+        for (part, voxels) in layout.parts.iter().zip(voxels) {
             let policy = &part.policy;
             ensure!(
                 voxels.is_some() == policy.lod.own.voxlets(),
@@ -273,7 +307,7 @@ impl ModelFile {
             );
             let Some(voxels) = voxels else { continue };
             ensure!(
-                voxels.source_hash() == fingerprint,
+                voxels.source_hash() == self.fingerprint,
                 "a part's voxels belong to another bake"
             );
             let suits = |level: &StoredLevel| {
@@ -316,15 +350,7 @@ impl ModelFile {
                 );
             }
         }
-        Ok(Self {
-            fingerprint,
-            layout,
-            vertices,
-            colors,
-            lods,
-            voxels,
-            images,
-        })
+        Ok(self)
     }
 
     /// Creates a model with one part made entirely of voxels, with no triangles or placements.
@@ -418,7 +444,14 @@ impl ModelFile {
         &self.images
     }
 
+    /// A range-backed model keeps its encoded lists and vertex palettes in these pages.
+    /// Empty for complete models and models small enough for an inline page.
+    pub fn pages(&self) -> &[TrianglePage] {
+        &self.pages
+    }
+
     /// Vertices for each surface with meshlets, keyed by its position in the scene.
+    /// For range-backed geometry see [`Self::pages`].
     pub fn vertices(&self) -> &BTreeMap<usize, PackedVertices> {
         &self.vertices
     }
@@ -429,12 +462,13 @@ impl ModelFile {
     }
 
     /// One set of meshlet tables per [`ModelLayout::lods`] entry, in the same order.
+    /// When [`Self::pages`] is nonempty, `stream` and `grown` are in the pages instead.
     pub fn lods(&self) -> &[FileLod] {
         &self.lods
     }
 
     /// Section kinds and indices in file order, up to the voxels themselves.
-    fn sections(layout: &ModelLayout) -> Vec<(Kind, u32)> {
+    fn sections(layout: &ModelLayout, paged: bool) -> Vec<(Kind, u32)> {
         let mut surfaces: Vec<_> = layout.lods.iter().map(|l| l.surface as u32).collect();
         surfaces.sort_unstable();
         surfaces.dedup();
@@ -442,16 +476,19 @@ impl ModelFile {
         let parts = (0..).zip(&layout.parts);
         let parts = parts.filter(|(_, part)| part.policy.lod.own.voxlets());
         sections.extend(parts.map(|(p, _)| (Kind::VoxelDescription, p)));
-        for s in surfaces {
+        for s in surfaces.into_iter().filter(|_| !paged) {
             let colored = layout.scene.surfaces[s as usize].vertex_colors;
             sections.push((Kind::Vertices, s));
             sections.extend(colored.then_some((Kind::Colors, s)));
         }
         for (i, lod) in (0..).zip(&layout.lods) {
             use Kind::*;
-            let kinds = [Meshlets, Bounds, Groups, Nodes, EncodedTable, EncodedStream];
+            let kinds = [Meshlets, Bounds, Groups, Nodes, EncodedTable];
             sections.extend(kinds.map(|kind| (kind, i)));
-            sections.extend((lod.grow_to > 0.).then_some((Grown, i)));
+            if !paged {
+                sections.push((EncodedStream, i));
+                sections.extend((lod.grow_to > 0.).then_some((Grown, i)));
+            }
         }
         sections
     }
@@ -467,7 +504,31 @@ impl ModelFile {
     /// Writes a complete `.lodlets` file. Returns an error if an image can't be encoded, or if
     /// some voxels are still in another file, as after [`Self::open`].
     pub fn write(&self, out: impl Write) -> Result<()> {
-        let fixed = Self::sections(&self.layout);
+        self.write_with_page_bytes(out, PAGE_BYTES)
+    }
+
+    /// Write with a custom target size for whole groups of triangles. The reader
+    /// gets page boundaries from the file. A group can exceed the target.
+    pub fn write_with_page_bytes(&self, out: impl Write, target: usize) -> Result<()> {
+        ensure!(
+            self.pages.is_empty(),
+            "some triangle pages have not been loaded"
+        );
+        ensure!(target > 0, "empty triangle page target");
+        let size = self
+            .lods
+            .iter()
+            .zip(&self.layout.lods)
+            .map(|(lod, info)| {
+                let [v, t] = lod.lengths();
+                let vertices = &self.vertices[&info.surface];
+                let stride = vertices.format().stride()
+                    + usize::from(self.colors.contains_key(&info.surface));
+                4 * (v + t + (stride * (vertices.len() + lod.grown.len())) as u64)
+            })
+            .sum::<u64>();
+        let paged = size > target as u64;
+        let fixed = Self::sections(&self.layout, paged);
         #[cfg(feature = "parallel")]
         use rayon::prelude::*;
         #[cfg(feature = "parallel")]
@@ -478,11 +539,18 @@ impl ModelFile {
             Ok(Content {
                 kind: kind as u32,
                 index,
-                bytes: self.section(kind, index as usize)?,
+                bytes: self.section(kind, index as usize, paged)?,
             })
         });
         let mut contents = fixed.collect::<Result<Vec<_>>>()?;
 
+        let mut pages = vec![];
+        if paged {
+            let encoded = pages::encode(self, target)?;
+            contents.extend(encoded.maps);
+            contents.extend(encoded.pinned);
+            pages = encoded.rest;
+        }
         let (required, order) = self.refinements()?;
         let head = contents.len() + required;
         for (kind, index) in order {
@@ -509,6 +577,7 @@ impl ModelFile {
                 bytes: Cow::Borrowed(bytes),
             });
         }
+        contents.extend(pages);
         container::write((MAGIC, self.fingerprint), contents, head, out)?;
         Ok(())
     }
@@ -539,12 +608,13 @@ impl ModelFile {
         Ok((required + small, list))
     }
 
-    fn section(&self, kind: Kind, i: usize) -> Result<Cow<'_, [u8]>> {
+    fn section(&self, kind: Kind, i: usize, paged: bool) -> Result<Cow<'_, [u8]>> {
         fn rows<T: Pod>(rows: &[T]) -> Cow<'_, [u8]> {
             bytemuck::cast_slice(rows).into()
         }
         Ok(match kind {
             Kind::Description => serde_json::to_vec(&Description {
+                paged,
                 textures: self
                     .images
                     .iter()
@@ -568,7 +638,9 @@ impl ModelFile {
             Kind::EncodedTable => rows(&self.lods[i].table),
             Kind::EncodedStream => rows(&self.lods[i].stream),
             Kind::Grown => rows(&self.lods[i].grown),
-            Kind::Voxels | Kind::Image => unreachable!("written separately"),
+            Kind::Voxels | Kind::Image | Kind::Page | Kind::PageMap | Kind::Unused => {
+                unreachable!("written separately")
+            }
         })
     }
 
@@ -590,7 +662,7 @@ impl ModelFile {
         Self::assemble(&table, bytes, None)
     }
 
-    /// Opens a `.lodlets` file and reads everything except finer voxels and larger texture levels.
+    /// Opens a `.lodlets` file with coarse triangles, voxels and texture levels.
     /// Read each on demand with [`StoredLevel::read`] or [`StoredTexture::read`].
     ///
     /// Checks the table and required sections up front. Deferred data is checked by
@@ -620,6 +692,7 @@ impl ModelFile {
         // Read the description first to determine the exact order of the remaining sections.
         let description = next(Kind::Description, 0)?;
         let Description {
+            paged,
             textures,
             scene,
             parts,
@@ -631,6 +704,7 @@ impl ModelFile {
             vertices: BTreeMap::new(),
             colors: BTreeMap::new(),
             lods: vec![],
+            pages: vec![],
             voxels: vec![None; layout.parts.len()],
             images: vec![None; layout.used_textures().len()],
             layout,
@@ -641,7 +715,7 @@ impl ModelFile {
         );
         check_images(textures.iter().flatten().map(|t| [t.width, t.height]))?;
         let mut described = vec![];
-        for (kind, i) in Self::sections(&file.layout).into_iter().skip(1) {
+        for (kind, i) in Self::sections(&file.layout, paged).into_iter().skip(1) {
             let bytes = next(kind, i)?;
             let at = i as usize;
             if kind == Kind::Meshlets {
@@ -667,10 +741,19 @@ impl ModelFile {
                 Kind::EncodedTable => file.lods[at].table = rows(&bytes)?,
                 Kind::EncodedStream => file.lods[at].stream = rows(&bytes)?,
                 Kind::Grown => file.lods[at].grown = rows(&bytes)?,
-                Kind::Image => unreachable!("read separately"),
+                Kind::Image | Kind::PageMap | Kind::Unused | Kind::Page => {
+                    unreachable!("read separately")
+                }
             }
         }
 
+        let mut maps = vec![];
+        if paged {
+            ensure!(!file.lods.is_empty(), "empty geometry directory");
+            for i in 0..file.lods.len() {
+                maps.push(rows(&next(Kind::PageMap, i as u32)?)?);
+            }
+        }
         let rest: Vec<&Section> = sections.collect();
         let mips: HashMap<_, _> = rest
             .iter()
@@ -694,7 +777,17 @@ impl ModelFile {
                 })?;
             file.voxels[part] = Some(voxels);
         }
-        let (needed, order) = file.refinements()?;
+        let (mut needed, mut order) = file.refinements()?;
+        if paged {
+            let mut opened = pages::open(&mut file, maps, &rest, bytes, source)?;
+            needed += opened.pinned.len();
+            opened.pinned.append(&mut order);
+            opened.pinned.append(&mut opened.rest);
+            order = opened.pinned;
+            if source.is_some() {
+                file.pages = opened.pages;
+            }
+        }
         ensure!(
             rest.iter()
                 .map(|s| (s.kind, s.index))
@@ -706,15 +799,7 @@ impl ModelFile {
             table.sections[required - 1].range().end <= table.head,
             "the model header is missing a required section"
         );
-        Self::from_layout(
-            file.fingerprint,
-            file.layout,
-            file.vertices,
-            file.colors,
-            file.lods,
-            file.voxels,
-            file.images,
-        )
+        file.checked()
     }
 
     /// Writes a `.lodlets` file in an existing directory. Replaces the destination

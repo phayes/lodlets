@@ -1,8 +1,8 @@
-//! Prepares baked models for drawing, and loads their voxels when they are needed.
+//! Prepares baked models for drawing, and loads finer levels as needed.
 use super::{
     gpu::Formats,
     model::{DrawModel, Pipelines, Programs},
-    streamer::{Settings, Spawn, Stats, Streamer, Wants},
+    streamer::{Residency, Settings, Spawn, Stats, Streamer, Wants},
     voxels::Voxels,
 };
 use crate::{GpuModel, Importer, ModelLayout, ModelUpload};
@@ -26,7 +26,7 @@ impl Source {
     }
 }
 
-/// Prepares models that share one memory budget for voxels and textures. Threads can share it.
+/// Prepares models that share one memory budget for triangles, voxels and textures. Threads can share it.
 pub struct Loader {
     formats: Formats,
     programs: Programs,
@@ -62,7 +62,7 @@ impl Loader {
         self.pipelines.get()
     }
 
-    /// GPU bytes for loaded and incoming voxels and textures, excluding unused space in shared buffers.
+    /// GPU bytes for loaded and incoming triangles, voxels and textures, excluding unused space in shared buffers.
     pub fn resident_bytes(&self) -> u64 {
         self.streamer.bytes()
     }
@@ -70,7 +70,7 @@ impl Loader {
     /// Starts loading a model. This can take a while, so call it from a background thread.
     /// Always pass the same device.
     ///
-    /// A model from a file starts with its coarsest voxels and resident texture levels. [`Self::update`] loads the others
+    /// A model from a file starts with coarse geometry, voxels and textures. [`Self::update`] loads the others
     /// when a camera needs them.
     ///
     /// Returns an error if the model doesn't suit the device.
@@ -79,18 +79,31 @@ impl Loader {
         source: &Source,
         (device, queue): (&w::Device, &w::Queue),
     ) -> Result<Loading> {
+        self.start_with(source, (device, queue), Residency::Auto)
+    }
+
+    /// Choose a residency policy for this model. Full in-memory sources always keep
+    /// their data. For a file, use [`ModelFile::open`] to allow eviction.
+    pub fn start_with(
+        &self,
+        source: &Source,
+        (device, queue): (&w::Device, &w::Queue),
+        mode: Residency,
+    ) -> Result<Loading> {
         let pipelines = self.pipelines.get_or_init(|| {
             let (formats, programs) = (self.formats.clone(), self.programs.clone());
             Pipelines::new(device, formats, programs).into()
         });
-        let images = match source {
-            Source::File(f) => f.images(),
-            Source::Gpu(_) => &[],
+        let file = match source {
+            Source::File(f) => Some(f),
+            Source::Gpu(_) => None,
         };
         let prepare = |model: &GpuModel, voxels: &[Option<Voxels>]| {
             let shared = (device, queue);
-            let model = DrawModel::new(shared, pipelines, &self.streamer, images, (model, voxels));
-            model.map(Arc::new)
+            let model = DrawModel::new(shared, pipelines, &self.streamer, file, (model, voxels));
+            let model = Arc::new(model?);
+            self.set_residency(&model, mode);
+            Ok::<_, anyhow::Error>(model)
         };
         let file = match source {
             Source::Gpu(model) => {
@@ -135,7 +148,17 @@ impl Loader {
         })
     }
 
-    /// Loads and drops voxels and texture levels according to what the cameras want. Call this once per frame,
+    /// Changes this model's policy for all copies starting with the next update.
+    pub fn set_residency(&self, model: &DrawModel, mode: Residency) {
+        self.streamer.mode(model.coarse.id(), mode);
+    }
+    /// Use `Keep` and continue calling [`Self::update`] until this returns true.
+    /// Damaged or unsupported detail stays incomplete. Check the streaming diagnostics.
+    pub fn fully_loaded(&self, model: &DrawModel) -> bool {
+        self.streamer.complete(model.coarse.id())
+    }
+
+    /// Loads and drops triangles, voxels and texture levels according to what the cameras want. Call this once per frame,
     /// after [`Renderer::collect`](super::Renderer::collect) and before preparing any camera.
     /// Pass the renderer's [`wants`](super::Renderer::wants).
     pub fn update(&self, device: &w::Device, wants: &mut Wants, settings: &Settings) -> Stats {

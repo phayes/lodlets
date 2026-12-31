@@ -1,4 +1,4 @@
-//! Loads the voxels that views want, and drops others to stay within a memory budget.
+//! Shares one memory budget among requested voxel levels, texture mips and geometry pages.
 //!
 //! 1. Add a model with [`Streamer::add`]. Its coarsest voxels are ready at once.
 //! 2. Draw with [`StreamedVoxels::current`]. The GPU works out which voxels each view wants, and
@@ -7,13 +7,18 @@
 //!    this for you.
 //! 4. Call [`Streamer::update`] once per frame, before drawing.
 use crate::buffer::binding_limit;
-use crate::draw::textures::Chain;
+use crate::draw::{
+    pages::{self, Geometry},
+    textures::Chain,
+};
 use crate::voxels::{
     Error,
     draw::{Field, Memory, ModelVoxels, Pipelines, Reserved, VoxelSource, Voxels, Want},
 };
+use lodlets::file::TrianglePage;
 use lodlets::{StoredLevel, StoredVoxels, ids::ViewId};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, HashMap},
     future::Future,
     pin::Pin,
@@ -29,6 +34,10 @@ use wgpu as w;
 
 /// Reports after which levels that nobody wants anymore are dropped.
 const KEEP: u64 = 120;
+/// Let fine geometry from a previous camera position go after a shorter pause.
+const KEEP_PAGE: u64 = 24;
+/// Age, model, part and level. On ties, children and finer levels leave first.
+type Spare = (u64, u64, usize, Reverse<usize>);
 /// Frames without being drawn after which a view no longer wants anything.
 const IDLE: u32 = 30;
 /// The wait before trying a failed read again. It doubles with each failure in a row.
@@ -42,12 +51,14 @@ pub type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// Runs a [`Job`] in the background.
 pub type Spawn = Arc<dyn Fn(Job) + Send + Sync>;
 
+pub use lodlets::selection::Residency;
+
 /// Memory and upload budgets for [`Loader::update`](crate::draw::Loader::update).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// GPU memory for voxels and textures, in bytes. The default is 256 MiB.
+    /// GPU memory for triangles, voxels and textures, in bytes. The default is 256 MiB.
     ///
-    /// The coarsest voxels and textures of each model always stay loaded, even if they need more than this.
+    /// The coarsest geometry, voxels and textures of each model always stay loaded, even if they need more than this.
     /// So do models that were baked on the GPU.
     ///
     /// This budget excludes unused space in shared GPU buffers. Growing a buffer typically
@@ -66,6 +77,8 @@ pub struct Settings {
     pub compressed_bytes: u64,
     /// Start no new loads. Those already running still finish.
     pub paused: bool,
+    /// Request every model at full detail. Check [`Stats::pending`] before capturing.
+    pub load_all: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +90,7 @@ impl Default for Settings {
             staging_bytes: 128 << 20,
             compressed_bytes: 128 << 20,
             paused: false,
+            load_all: false,
         }
     }
 }
@@ -86,6 +100,18 @@ impl Default for Settings {
 pub struct Stats {
     /// Parts awaiting more detail, including those requested before they appear.
     pub coarse_parts: usize,
+    /// Triangle pages in GPU memory, including inline and coarse pages.
+    pub pages_loaded: usize,
+    /// Pages requested by any camera, or explicitly requested for residency.
+    pub pages_wanted: usize,
+    /// Wanted pages that have not arrived.
+    pub pages_missing: usize,
+    /// GPU data in resident triangle pages and selection tables, without alignment gaps.
+    pub triangle_bytes: u64,
+    /// GPU bytes that would be used by exactly the pages wanted now and selection tables.
+    pub triangle_wanted_bytes: u64,
+    /// Parts still missing detail for `Keep` or `load_all`. Failed or blocked reads count too.
+    pub pending: usize,
     /// Loads running now, including those waiting for their upload.
     pub jobs: usize,
     /// Bytes of data on their way to the GPU.
@@ -105,6 +131,52 @@ pub struct Stats {
     pub damaged: u64,
 }
 
+type PageRanks = HashMap<(u64, usize), usize>;
+
+#[derive(Debug, Default)]
+pub(crate) struct ShadowPages {
+    layers: Vec<(ViewId, PageRanks)>,
+}
+impl ShadowPages {
+    fn update(&mut self, views: &[(ViewId, Option<u64>)]) {
+        if !self
+            .layers
+            .iter()
+            .map(|(id, _)| id)
+            .eq(views.iter().map(|(id, _)| id))
+        {
+            let mut old = std::mem::take(&mut self.layers)
+                .into_iter()
+                .collect::<HashMap<_, _>>();
+            self.layers = views
+                .iter()
+                .map(|&(id, _)| (id, old.remove(&id).unwrap_or_default()))
+                .collect();
+        }
+        for ((_, requests), &(_, drawn)) in self.layers.iter_mut().zip(views) {
+            if drawn.is_some() {
+                requests.clear();
+            }
+        }
+    }
+
+    pub(crate) fn record(&mut self, mut mask: u64, key: (u64, usize), rank: u32) {
+        // The final bit covers all remaining views, as in meshlet visibility masks.
+        let rank = (!(rank & 0x7fff_ffff)) as usize;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if i == 63 {
+                for (_, requests) in self.layers.iter_mut().skip(i) {
+                    requests.insert(key, rank);
+                }
+            } else if let Some((_, requests)) = self.layers.get_mut(i) {
+                requests.insert(key, rank);
+            }
+        }
+    }
+}
+
 /// The levels that each view wants.
 #[derive(Debug, Default)]
 pub struct Wants {
@@ -112,6 +184,7 @@ pub struct Wants {
     views: HashMap<ViewId, (Vec<Want>, u32)>,
     /// Set by each report.
     fresh: bool,
+    shadow_pages: HashMap<ViewId, ShadowPages>,
 }
 
 impl Wants {
@@ -131,6 +204,19 @@ impl Wants {
             *idle = if drawn(view) { 0 } else { *idle + 1 };
             *idle < IDLE
         });
+        self.shadow_pages
+            .retain(|id, _| self.views.contains_key(id));
+    }
+
+    /// Cached layers keep their requests even if lights change order between frames.
+    pub(crate) fn shadow_pages(
+        &mut self,
+        camera: ViewId,
+        views: &[(ViewId, Option<u64>)],
+    ) -> &mut ShadowPages {
+        let held = self.shadow_pages.entry(camera).or_default();
+        held.update(views);
+        held
     }
 
     /// The finest level that any view wants of each part.
@@ -139,6 +225,14 @@ impl Wants {
         for want in self.views.values().flat_map(|(wants, _)| wants) {
             let level = merged.entry((want.model, want.part)).or_insert(want.level);
             *level = want.level.min(*level);
+        }
+        for pages in self.shadow_pages.values() {
+            for (_, requests) in &pages.layers {
+                for (&key, &rank) in requests {
+                    let level = merged.entry(key).or_insert(rank);
+                    *level = (*level).min(rank);
+                }
+            }
         }
         merged
     }
@@ -191,12 +285,40 @@ struct Model {
     voxels: Weak<StreamedVoxels>,
     /// `None` for parts that need no streaming.
     parts: Vec<Option<Part>>,
+    geometry: Weak<Geometry>,
+    mode: Residency,
+    small: bool,
+    triangle_bytes: u64,
+    pinned_pages: usize,
+}
+
+impl Model {
+    /// A parent that is waiting to retry must have room to restart. Otherwise a full
+    /// queue of children waiting for that parent could block the retry indefinitely.
+    fn can_start(&self, p: usize) -> bool {
+        let Some(Part {
+            stored: Stored::Page(page),
+            ..
+        }) = &self.parts[p]
+        else {
+            return true;
+        };
+        let Some(g) = self.geometry.upgrade() else {
+            return false;
+        };
+        page.parents.iter().all(|&i| {
+            self.parts[g.feedback.first + i]
+                .as_ref()
+                .is_none_or(|parent| parent.loaded == 0 || parent.job.is_some())
+        })
+    }
 }
 
 #[derive(Clone)]
 enum Stored {
     Voxels(StoredVoxels),
     Texture(Chain),
+    Page(Arc<TrianglePage>),
 }
 
 struct Part {
@@ -209,6 +331,7 @@ struct Part {
     loaded: usize,
     /// The finest level worth loading now.
     target: usize,
+    wanted: bool,
     /// When each level was last within the target.
     used: Vec<u64>,
     /// Failed reads in a row, and when to try again.
@@ -301,6 +424,7 @@ impl Streamer {
                 intact: 0,
                 loaded: voxels.loaded_level(p),
                 target: pinned,
+                wanted: false,
                 used: vec![0; stored.levels().len()],
                 failures: 0,
                 retry: None,
@@ -316,6 +440,11 @@ impl Streamer {
         let model = Model {
             voxels: Arc::downgrade(&shared),
             parts,
+            geometry: Weak::new(),
+            mode: Residency::Stream,
+            small: false,
+            triangle_bytes: 0,
+            pinned_pages: 0,
         };
         lock(&self.state).models.insert(id, model);
         Ok(shared)
@@ -336,6 +465,7 @@ impl Streamer {
                 intact: 0,
                 loaded: pinned,
                 target: pinned,
+                wanted: false,
                 used: vec![0; pinned],
                 failures: 0,
                 retry: None,
@@ -351,6 +481,60 @@ impl Streamer {
             .parts
             .extend(parts);
         self.fixed.reserve(bytes)
+    }
+
+    pub(crate) fn triangles(
+        &self,
+        id: u64,
+        geometry: Option<&Arc<Geometry>>,
+        fixed: u64,
+        inline: usize,
+        base: u64,
+    ) -> Reserved {
+        let mut state = lock(&self.state);
+        let model = state.models.get_mut(&id).expect("new model");
+        model.triangle_bytes = fixed;
+        model.pinned_pages = inline;
+        if let Some(g) = geometry {
+            model.geometry = Arc::downgrade(g);
+            assert_eq!(model.parts.len(), g.feedback.first);
+            model.pinned_pages = g.pages.iter().filter(|p| p.pinned).count();
+            for page in &g.pages {
+                model.parts.push((!page.pinned).then(|| Part {
+                    stored: Stored::Page(page.clone()),
+                    pinned: 1,
+                    intact: 0,
+                    loaded: 1,
+                    target: 1,
+                    wanted: false,
+                    used: vec![0],
+                    failures: 0,
+                    retry: None,
+                    warned: false,
+                    job: None,
+                }));
+            }
+        }
+        let extra = model
+            .parts
+            .iter()
+            .flatten()
+            .flat_map(Part::sizes)
+            .sum::<u64>();
+        model.small = fixed + extra + base <= 4 << 20;
+        self.fixed.reserve(fixed)
+    }
+
+    pub(crate) fn mode(&self, id: u64, mode: Residency) {
+        if let Some(m) = lock(&self.state).models.get_mut(&id) {
+            m.mode = mode;
+        }
+    }
+    pub(crate) fn complete(&self, id: u64) -> bool {
+        lock(&self.state)
+            .models
+            .get(&id)
+            .is_some_and(|m| m.parts.iter().flatten().all(|part| part.loaded == 0))
     }
 
     /// Loads and drops voxels and texture levels according to what the views want. Call this once per frame, before
@@ -371,23 +555,54 @@ impl Streamer {
         if std::mem::take(&mut wants.fresh) || wants.views.is_empty() {
             state.clock += 1;
         }
-        let room = settings.memory_bytes.saturating_sub(self.fixed.bytes());
+        let keep_bytes = state
+            .models
+            .values()
+            .filter(|m| settings.load_all || m.mode == Residency::Keep)
+            .flat_map(|m| m.parts.iter().flatten())
+            .flat_map(Part::sizes)
+            .sum();
+        let room = settings
+            .memory_bytes
+            .saturating_sub(self.fixed.bytes())
+            .max(keep_bytes);
         let merged = wants.merge();
         let order = state.aim(&merged, room, (binding_limit(device), settings));
         state.cancel();
 
         state.publish(pipelines, settings.upload_bytes);
-        while let Some((age, ..)) = state.oldest()
-            && (age > KEEP || state.bytes() > room)
-        {
-            state.drop_oldest();
-        }
+        let spare = state.trim(room);
         if !settings.paused {
-            self.start(state, device, &order, room, settings);
+            self.start(state, device, &order, room, settings, spare);
         }
 
-        let parts = state.parts();
         let mut stats = state.stats;
+        for model in state.models.values() {
+            if let Some(g) = model.geometry.upgrade() {
+                g.flush();
+            }
+            stats.pages_loaded += model.pinned_pages;
+            stats.pages_wanted += model.pinned_pages;
+            stats.triangle_bytes += model.triangle_bytes;
+            stats.triangle_wanted_bytes += model.triangle_bytes;
+            for p in model.parts.iter().flatten() {
+                if let Stored::Page(page) = &p.stored {
+                    stats.pages_wanted += usize::from(p.wanted);
+                    stats.pages_loaded += usize::from(p.loaded == 0);
+                    stats.pages_missing += usize::from(p.wanted && p.loaded != 0);
+                    if p.wanted {
+                        stats.triangle_wanted_bytes += page.gpu_bytes();
+                    }
+                    if p.loaded == 0 {
+                        stats.triangle_bytes += page.gpu_bytes();
+                    }
+                }
+                if (model.mode == Residency::Keep || settings.load_all) && p.loaded > 0 {
+                    stats.pending += 1;
+                }
+            }
+        }
+        let parts = state.parts();
         for (_, _, part) in parts {
             let job = part.job.as_ref();
             stats.jobs += usize::from(job.is_some());
@@ -400,7 +615,13 @@ impl Streamer {
                 .models
                 .get(model)
                 .and_then(|m| m.parts.get(*part)?.as_ref());
-            part.is_some_and(|part| **want < part.loaded)
+            part.is_some_and(|part| {
+                if matches!(part.stored, Stored::Page(_)) {
+                    part.loaded > 0
+                } else {
+                    **want < part.loaded
+                }
+            })
         });
         stats.coarse_parts = coarse.count();
         stats
@@ -414,6 +635,7 @@ impl Streamer {
         order: &[(u64, usize, usize)],
         room: u64,
         settings: &Settings,
+        mut spare: Vec<Spare>,
     ) {
         let now = Instant::now();
         let running = state.parts().filter(|(.., part)| part.job.is_some());
@@ -422,6 +644,9 @@ impl Streamer {
         let (mut staging, mut compressed) =
             flying.fold((0, 0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
         for &(model, p, level) in order {
+            if !state.models[&model].can_start(p) {
+                continue;
+            }
             let part = state.part(model, p);
             let waits = part.retry.is_some_and(|retry| now < retry);
             if part.loaded <= level || part.job.is_some() || waits {
@@ -444,9 +669,8 @@ impl Streamer {
             }
             while self.streamed.bytes() + cost > room {
                 // Frames can hold on to dropped voxels a little longer. Try again later.
-                if !state.drop_oldest() {
-                    return;
-                }
+                let Some(entry) = spare.pop() else { return };
+                state.evict(entry);
             }
 
             let cancel = Arc::new(Cancel::default());
@@ -470,6 +694,7 @@ impl Streamer {
                 reply.send(match stored {
                     Stored::Voxels(stored) => load(&device, &stored.levels()[level]).await,
                     Stored::Texture(chain) => chain.read(&device, level).await,
+                    Stored::Page(page) => pages::read(&device, &page).await,
                 })
             };
             (self.spawn)(Box::pin(Stoppable {
@@ -550,58 +775,114 @@ impl State {
     ) -> Vec<(u64, usize, usize)> {
         let most = most.min(settings.staging_bytes);
         let clock = self.clock;
-        let (mut places, mut choices) = (vec![], vec![]);
+        // Work from requests alone, so a full cache does not repeatedly change winners.
+        // Larger projected errors win among camera pages. Shadow requests and speculative
+        // detail for small models follow. Coarser replacements inherit the best priority.
+        let mut candidates = Vec::new();
+        let mut arenas = HashMap::new();
         for (&id, model) in &mut self.models {
+            let keep = settings.load_all || model.mode == Residency::Keep;
+            let auto = model.mode == Residency::Auto && model.small;
+            let geometry = model.geometry.upgrade();
+            let mut ranks = vec![];
+            if let Some(g) = &geometry {
+                arenas.insert(id, (g.feedback.first, g.capacity));
+                ranks = vec![usize::MAX; g.pages.len()];
+                for i in (0..g.pages.len()).rev() {
+                    if let Some(&rank) = wants.get(&(id, g.feedback.first + i)) {
+                        ranks[i] = ranks[i].min(rank);
+                    }
+                    for &parent in &g.pages[i].parents {
+                        ranks[parent] = ranks[parent].min(ranks[i]);
+                    }
+                }
+            }
             for (p, part) in model.parts.iter_mut().enumerate() {
                 let Some(part) = part else { continue };
-                let want = wants.get(&(id, p)).copied();
-
-                // Everything finer than a level that can't be loaded is out of reach.
-                let blocked = (0..part.pinned).rev().find(|&level| {
-                    part.staging(level) > most || part.unread(level) > settings.compressed_bytes
-                });
-                let fits = blocked.map_or(0, |k| k + 1);
-                if want.is_some_and(|want| want < fits) && !part.warned {
-                    tracing::warn!(
-                        "some levels are never loaded, because they exceed the limits of the \
-                         streaming settings or the device"
-                    );
+                part.target = part.pinned;
+                part.wanted = false;
+                let mut finest = part.intact;
+                for k in (0..part.pinned).rev() {
+                    if part.staging(k) > most || part.unread(k) > settings.compressed_bytes {
+                        finest = finest.max(k + 1);
+                        break;
+                    }
+                }
+                let request = wants.get(&(id, p)).copied();
+                let (want, rank) = if matches!(&part.stored, Stored::Page(_)) {
+                    let Some(g) = geometry.as_ref() else { continue };
+                    let rank = ranks[p - g.feedback.first];
+                    (usize::from(rank == usize::MAX), Some(rank))
+                } else {
+                    (request.unwrap_or(part.pinned), None)
+                };
+                let target = if auto || keep { 0 } else { want };
+                part.wanted = target < part.pinned;
+                if target < finest && !part.warned && part.intact < finest {
+                    tracing::warn!("detail exceeds device or streaming limits");
                     part.warned = true;
                 }
-
-                part.target = part.pinned;
-                places.push((id, p));
-                choices.push(Choice {
-                    want,
-                    finest: fits.max(part.intact),
-                    sizes: part.sizes(),
-                });
+                for level in (target.max(finest)..part.pinned).rev() {
+                    let (class, priority) = if keep {
+                        (0, 0)
+                    } else if level < want {
+                        (5, usize::MAX - level)
+                    } else if let Some(rank) = rank {
+                        (if rank < 1 << 31 { 2 } else { 4 }, rank)
+                    } else {
+                        (
+                            if level > want { 1 } else { 3 },
+                            usize::MAX - (level - want),
+                        )
+                    };
+                    candidates.push((class, priority, id, p, std::cmp::Reverse(level)));
+                }
             }
         }
-
-        let order = choose(&choices, room).into_iter().map(|(i, level)| {
-            let (model, p) = places[i];
-            (model, p, level)
-        });
-        let order: Vec<_> = order.collect();
-        for &(model, p, level) in &order {
+        candidates.sort_unstable();
+        let mut order = Vec::new();
+        let mut room = room;
+        for (_, _, model, p, std::cmp::Reverse(level)) in candidates {
+            let parts = &self.models[&model].parts;
+            let part = parts[p].as_ref().unwrap();
+            let cost = part.cost(level);
+            if cost > room || part.target != level + 1 {
+                continue;
+            }
+            if let Stored::Page(page) = &part.stored {
+                let (first, left) = arenas.get_mut(&model).unwrap();
+                if cost > *left
+                    || page
+                        .parents
+                        .iter()
+                        .any(|&i| parts[*first + i].as_ref().is_some_and(|p| p.target != 0))
+                {
+                    continue;
+                }
+                *left -= cost;
+            }
+            room -= cost;
             let part = self.part(model, p);
             part.target = level;
             part.used[level] = clock;
+            order.push((model, p, level));
         }
         order
     }
 
-    /// Stops loading levels outside the target.
+    /// Cancel jobs outside the target and blocked descendants, coarsest first.
     fn cancel(&mut self) {
-        for part in self
-            .models
-            .values_mut()
-            .flat_map(|m| &mut m.parts)
-            .flatten()
-        {
-            if part.job.take_if(|job| job.level < part.target).is_some() {
-                self.stats.cancelled += 1;
+        for model in self.models.values_mut() {
+            for i in 0..model.parts.len() {
+                let Some(part) = &model.parts[i] else {
+                    continue;
+                };
+                if let Some(job) = &part.job
+                    && (job.level < part.target || !model.can_start(i))
+                {
+                    model.parts[i].as_mut().unwrap().job = None;
+                    self.stats.cancelled += 1;
+                }
             }
         }
     }
@@ -620,6 +901,17 @@ impl State {
             let Some(voxels) = self.models[&model].voxels.upgrade() else {
                 continue;
             };
+            let geometry = self.models[&model].geometry.upgrade();
+            if let Stored::Page(page) = &self.models[&model].parts[p].as_ref().unwrap().stored {
+                let Some(g) = geometry.as_ref() else { continue };
+                if page.parents.iter().any(|&i| {
+                    self.models[&model].parts[g.feedback.first + i]
+                        .as_ref()
+                        .is_some_and(|p| p.loaded != 0)
+                }) {
+                    continue;
+                }
+            }
             let part = self.part(model, p);
             let job = part.job.as_ref();
             let bytes = job.map_or(0, |job| part.bytes(job.level));
@@ -640,6 +932,11 @@ impl State {
                     let field = Field::new(pipelines, (&buffer, packed), memory);
                     replace(&voxels, p, job.level, Some(field))
                 }
+                Stored::Page(_) => {
+                    let g = geometry.unwrap();
+                    g.change(p - g.feedback.first, Some((buffer, memory)));
+                    0
+                }
                 Stored::Texture(chain) => {
                     chain.grow(job.level, &buffer, memory);
                     job.level
@@ -650,27 +947,71 @@ impl State {
         }
     }
 
-    /// Finds the voxels outside the target that nobody has wanted for the longest time. Returns
-    /// the number of reports since then, the model, the part and the level.
-    fn oldest(&self) -> Option<(u64, u64, usize, usize)> {
-        let spare = self.parts().filter_map(|(model, p, part)| {
-            // Drop the finest first. Empty levels use no memory.
-            let mut levels = part.loaded..part.target;
-            let level = levels.find(|&k| part.bytes(k) > 0)?;
-            Some((self.clock - part.used[level], model, p, level))
-        });
-        spare.max_by_key(|own| own.0)
+    /// Free old levels and make sure a model's cached pages plus its entire target
+    /// still fit one binding. Sort the spare list once, including across a camera jump.
+    fn trim(&mut self, room: u64) -> Vec<Spare> {
+        let mut spare = vec![];
+        let mut pressure = HashMap::new();
+        for (&id, model) in &self.models {
+            let mut bytes = 0;
+            for (p, part) in model.parts.iter().enumerate() {
+                let Some(part) = part else { continue };
+                if let Stored::Page(page) = &part.stored
+                    && (part.loaded == 0 || part.target == 0)
+                {
+                    bytes += page.gpu_bytes();
+                }
+                for level in part.loaded..part.target {
+                    if part.bytes(level) > 0 {
+                        spare.push((self.clock - part.used[level], id, p, Reverse(level)));
+                    }
+                }
+            }
+            if let Some(g) = model.geometry.upgrade()
+                && bytes > g.capacity
+            {
+                pressure.insert(id, bytes - g.capacity);
+            }
+        }
+        if spare.is_empty() {
+            return spare;
+        }
+        spare.sort_unstable();
+        let mut used = self.bytes();
+        let mut kept = vec![];
+        for entry @ (age, id, p, Reverse(level)) in spare.into_iter().rev() {
+            let part = self.models[&id].parts[p].as_ref().unwrap();
+            let page = matches!(part.stored, Stored::Page(_));
+            let keep = if page { KEEP_PAGE } else { KEEP };
+            let over = page && pressure.get(&id).is_some_and(|&n| n > 0);
+            if age <= keep && used <= room && !over {
+                kept.push(entry);
+                continue;
+            }
+            let bytes = part.cost(level);
+            if over {
+                let left = pressure.get_mut(&id).unwrap();
+                *left = left.saturating_sub(bytes);
+            }
+            used = used.saturating_sub(bytes);
+            self.evict(entry);
+        }
+        kept.reverse();
+        kept
     }
 
-    /// Drops the result of [`Self::oldest`]. Returns false if there is none.
-    fn drop_oldest(&mut self) -> bool {
-        let Some((_, model, p, level)) = self.oldest() else {
-            return false;
-        };
+    fn evict(&mut self, (_, model, p, Reverse(level)): Spare) {
         let voxels = self.models[&model].voxels.upgrade();
+        let geometry = self.models[&model].geometry.upgrade();
         let part = self.part(model, p);
         part.loaded = match (&part.stored, voxels) {
             (Stored::Voxels(_), Some(voxels)) => replace(&voxels, p, level, None),
+            (Stored::Page(_), Some(_)) => {
+                if let Some(g) = geometry {
+                    g.change(p - g.feedback.first, None);
+                }
+                1
+            }
             (Stored::Texture(chain), Some(_)) => {
                 chain.shrink(level);
                 level + 1
@@ -678,7 +1019,6 @@ impl State {
             (_, None) => part.pinned,
         };
         self.stats.dropped += 1;
-        true
     }
 }
 
@@ -702,6 +1042,7 @@ impl Part {
                 entry.bounds.map_or(0, |_| entry.field_bytes.into())
             }
             Stored::Texture(chain) => chain.image.info().bytes(level),
+            Stored::Page(page) => page.gpu_bytes(),
         }
     }
 
@@ -716,6 +1057,7 @@ impl Part {
         match &self.stored {
             Stored::Voxels(stored) => stored.levels()[level].unread(),
             Stored::Texture(chain) => chain.image.unread(level),
+            Stored::Page(page) => page.unread(),
         }
     }
 
@@ -744,8 +1086,6 @@ impl Part {
         })
     }
 }
-
-use lodlets::selection::{Choice, choose};
 
 /// Reads and unpacks one size of voxels into a buffer that is still mapped.
 async fn load(device: &w::Device, level: &StoredLevel) -> Result<w::Buffer, Error> {
@@ -843,6 +1183,28 @@ impl Future for Stoppable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lodlets::selection::{Choice, choose};
+
+    #[test]
+    fn cached_page_requests_follow_lights_across_reordering() {
+        let mut wants = Wants::default();
+        let [camera, a, b] = [0, 1, 2].map(|i| ViewId([i, 0, 0]));
+        let layers = wants.shadow_pages(camera, &[(a, Some(1)), (b, Some(2))]);
+        layers.record(1, (8, 11), 100);
+        layers.record(2, (8, 12), 150);
+        wants.shadow_pages(camera, &[(b, None), (a, Some(1))]);
+        assert_eq!(wants.merge(), HashMap::from([((8, 12), !150u32 as usize)]));
+        wants.shadow_pages(camera, &[(b, Some(2))]);
+        assert!(wants.merge().is_empty());
+
+        let mut many: Vec<_> = (1..=65).map(|i| (ViewId([i, 0, 0]), Some(i))).collect();
+        wants
+            .shadow_pages(camera, &many)
+            .record(1 << 63, (8, 13), 200);
+        many[64].1 = None;
+        wants.shadow_pages(camera, &many);
+        assert_eq!(wants.merge(), HashMap::from([((8, 13), !200u32 as usize)]));
+    }
 
     fn part(want: Option<usize>, sizes: &[u64]) -> Choice {
         Choice {

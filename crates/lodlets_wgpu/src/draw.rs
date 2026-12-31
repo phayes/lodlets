@@ -15,6 +15,7 @@ mod frame;
 mod groups;
 mod load;
 mod model;
+pub(crate) mod pages;
 mod report;
 mod shadow;
 mod shift;
@@ -30,7 +31,7 @@ pub use crate::meshlets::draw::{
 };
 pub use crate::voxels::{
     draw::Program as VoxelProgram,
-    streamer::{Job, Settings as Streaming, Spawn, Stats as StreamStats, Wants},
+    streamer::{Job, Residency, Settings as Streaming, Spawn, Stats as StreamStats, Wants},
 };
 pub use frame::{Counts, Frame, FrameSettings, Look, Object, Renderer, Stage};
 pub use groups::{FarGroup, FarTotals, Groups, Member, Update};

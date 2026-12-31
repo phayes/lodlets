@@ -46,7 +46,7 @@ pub struct LodModelStats {
     pub rounds: usize,
     /// Bytes allocated for meshlet and voxel draw lists.
     pub list_bytes: u64,
-    /// Bytes reserved for voxels and textures across all models.
+    /// Bytes reserved for triangles, voxels and textures across all models.
     pub resident_bytes: u64,
     /// Levels being loaded from files, and totals since startup.
     pub streaming: LodStreamStats,

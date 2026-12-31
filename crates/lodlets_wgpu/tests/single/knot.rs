@@ -128,7 +128,13 @@ impl App {
             fade_out: 1.,
             taker: None,
         };
-        let meshes = Meshes::new((device, queue), &pipelines.meshlets, &[source], vec![part])?;
+        let meshes = Meshes::new(
+            (device, queue),
+            &pipelines.meshlets,
+            &[source],
+            vec![part],
+            None,
+        )?;
 
         let uniform = |size| {
             device.create_buffer(&w::BufferDescriptor {

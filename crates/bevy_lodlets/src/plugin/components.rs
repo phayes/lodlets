@@ -3,7 +3,7 @@ use super::*;
 /// Spawn this component with a [`LodModelAsset`] handle. The model appears once
 /// its asset and materials are ready on the GPU.
 ///
-/// A model from a file first appears with coarse voxels, and gets finer ones as they load. When
+/// A model from a file first appears with coarse triangles, voxels and textures, then gains detail as needed. When
 /// you replace the asset behind the handle, the old model stays until the new one is ready.
 ///
 /// Triangles use a [`StandardMaterial`] for each surface of the model. Add
@@ -125,7 +125,7 @@ pub struct LodModelSettings {
     /// uncapped. Allow about 256 bytes per model part for each camera and shadow map
     /// containing it.
     pub list_bytes: u64,
-    /// How voxels and texture levels load from files, and how much memory they may use together.
+    /// How triangles, voxels and texture levels load from files, and how much memory they may use together.
     ///
     /// Cameras and shadows decide which voxels to load. Until those are there, and if they don't
     /// fit, coarser ones are drawn instead.

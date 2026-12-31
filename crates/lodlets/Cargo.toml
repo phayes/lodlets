@@ -9,15 +9,15 @@ description = "Device-independent model planning, voxel baking, .lodlets file I/
 [features]
 default = []
 import = ["dep:gltf", "dep:bevy_mikktspace", "dep:yaml_serde"]
-parallel = ["dep:rayon", "meshoptimizer-rs?/parallel", "ctt?/rayon"]
+parallel = ["dep:rayon", "meshoptimizer-rs/parallel", "ctt?/rayon"]
 bake-textures = ["dep:ctt"]
-cpu-meshlets = ["dep:meshoptimizer-rs"]
+cpu-meshlets = ["meshoptimizer-rs/clusterlod"]
 native-meshopt = ["cpu-meshlets", "dep:meshopt"]
 
 [dependencies]
 ctt = { version = "=0.7.1", default-features = false, features = ["encoder-bc7enc", "encoder-intel", "ispc-prebuilt"], optional = true }
 pecania.workspace = true
-meshoptimizer-rs = { version = "=0.2.20", features = ["clusterlod"], optional = true }
+meshoptimizer-rs = "=0.2.20"
 meshopt = { version = "=0.7.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 zstd = { version = "0.13", default-features = false }

@@ -87,9 +87,30 @@ pub struct Own {
     pub triangles: u32,
     /// The tables of meshlets and triangles, and the bytes in each that belong to the mesh.
     parts: [(w::Buffer, Range<u64>); 2],
+    group_table: w::Buffer,
 }
 
 impl Own {
+    pub(crate) fn update_groups(&self, q: &w::Queue, first: usize, data: &[MeshletGroup]) {
+        let at = (u64::from(self.groups) + first as u64) * ROWS[0];
+        q.write_buffer(&self.group_table, at, bytemuck::cast_slice(data));
+    }
+    pub(crate) fn update_meshlets(&self, q: &w::Queue, first: usize, data: &[Meshlet]) {
+        let at = self.parts[0].1.start + first as u64 * ROWS[2];
+        q.write_buffer(&self.parts[0].0, at, bytemuck::cast_slice(data));
+    }
+    pub(super) fn arena(&mut self, buffer: &w::Buffer) {
+        self.parts[1] = (buffer.clone(), 0..buffer.size());
+        self.triangles = 0;
+    }
+    pub(super) fn indices(&self, device: &w::Device, pipelines: &Pipelines) -> w::BindGroup {
+        device.create_bind_group(&w::BindGroupDescriptor {
+            label: Some("LODlets page indices"),
+            layout: &pipelines.pick[4].mesh,
+            entries: &[whole(&(5, &self.parts[0].0)), whole(&(7, &self.parts[1].0))],
+        })
+    }
+
     /// Only the mesh's meshlets, then only its triangles.
     pub fn bindings(&self) -> [w::BindingResource<'_>; 2] {
         self.parts.each_ref().map(|(buffer, bytes)| {
@@ -121,6 +142,7 @@ impl Tables {
         pipelines: &Pipelines,
         meshes: &[(&MeshBuffers, [usize; 2])],
         placements: &w::Buffer,
+        feedback: Option<&w::Buffer>,
     ) -> Result<Self> {
         let counts = meshes.iter().map(|(mesh, [meshlets, groups])| {
             let triangles = mesh.triangles.size() / ROWS[4];
@@ -176,13 +198,25 @@ impl Tables {
                     meshlets: u32::try_from(spot.meshlets.start)?,
                     triangles: u32::try_from(spot.triangles.start)?,
                     parts: [part(2, &spot.meshlets), part(4, &spot.triangles)],
+                    group_table: buffers[0].clone(),
                 };
                 own.push(placed);
             }
             first += spots.len();
-            sets.push(bind(device, pipelines, buffers.each_ref(), placements));
+            sets.push(bind(
+                device,
+                pipelines,
+                buffers.each_ref(),
+                placements,
+                feedback,
+            ));
         }
 
+        if feedback.is_some() {
+            // The page decoder has already marked meshlets with missing normals.
+            queue.submit([encoder.finish()]);
+            return Ok(Self { sets, own });
+        }
         // Mark the copied triangles.
         let mut pass = encoder.begin_compute_pass(&w::ComputePassDescriptor {
             label: Some("LODlets mark meshlets"),
@@ -232,11 +266,24 @@ pub fn bind(
     pipelines: &Pipelines,
     [groups, order, meshlets, bounds, triangles]: [&w::Buffer; 5],
     placements: &w::Buffer,
+    feedback: Option<&w::Buffer>,
 ) -> [w::BindGroup; 5] {
+    let dummy;
+    let feedback = if let Some(buffer) = feedback {
+        buffer
+    } else {
+        dummy = device.create_buffer(&w::BufferDescriptor {
+            label: Some("LODlets no pages"),
+            size: 4,
+            usage: U::STORAGE,
+            mapped_at_creation: false,
+        });
+        &dummy
+    };
     let (groups, meshlets, bounds) = ((3, groups), (5, meshlets), (6, bounds));
     let buffers: [&[_]; 5] = [
         &[(2, placements)],
-        &[groups, (4, order)],
+        &[groups, (4, order), (8, feedback)],
         &[groups, meshlets, bounds],
         &[meshlets, bounds],
         &[meshlets, (7, triangles)],

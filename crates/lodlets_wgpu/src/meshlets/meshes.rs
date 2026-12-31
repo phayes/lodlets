@@ -229,6 +229,7 @@ pub struct DrawMesh {
     refresh: Option<Arc<Refresh>>,
 }
 
+#[derive(Clone)]
 struct Refresh {
     own: Own,
     lists: w::Buffer,
@@ -311,7 +312,7 @@ impl Meshes {
             sections: vec![],
             limits: vec![],
             list: vec![mesh],
-            tables: vec![tables::bind(device, pipelines, tables, placements)],
+            tables: vec![tables::bind(device, pipelines, tables, placements, None)],
             center: Vec3::ZERO,
             radius: 0.,
         }
@@ -330,6 +331,7 @@ impl Meshes {
         pipelines: &Pipelines,
         meshes: &[MeshSource],
         parts: Vec<PartSource>,
+        feedback: Option<&w::Buffer>,
     ) -> Result<Self> {
         // Group each part's placements by mesh, then sort each group by position.
         let mut rows = vec![];
@@ -386,7 +388,7 @@ impl Meshes {
 
         let sources = meshes.iter().map(|mesh| (&mesh.buffers, mesh.counts));
         let sources: Vec<_> = sources.collect();
-        let tables = Tables::new((device, queue), pipelines, &sources, &placements)?;
+        let tables = Tables::new((device, queue), pipelines, &sources, &placements, feedback)?;
         let list = meshes.iter().zip(fades).zip(&tables.own).zip(colored);
         let list = list
             .map(|(((mesh, fades), own), colored)| {
@@ -512,6 +514,36 @@ impl DrawMesh {
                 sampler: surface.sampler.clone(),
             })),
         })
+    }
+
+    pub(crate) fn own(&self) -> &Own {
+        &self.refresh.as_ref().expect("model mesh").own
+    }
+
+    /// Rebind shared page storage after an allocation changes.
+    pub(crate) fn arena(
+        &mut self,
+        device: &w::Device,
+        pipelines: &Pipelines,
+        arena: &w::Buffer,
+        format: u32,
+        views: [Option<&w::TextureView>; 5],
+    ) -> w::BindGroup {
+        let r = Arc::make_mut(self.refresh.as_mut().expect("model mesh"));
+        r.own.arena(arena);
+        self.batch.flags |= 16384 | format << 16;
+        self.batch.mesh_triangles = 0;
+        r.lists = arena.clone();
+        r.vertices = arena.clone();
+        let maps = views.map(|m| m.unwrap_or(&pipelines.blank));
+        (self.draw, self.shape) = Self::bind(
+            device,
+            pipelines,
+            ([arena, arena], r.own.bindings()),
+            &r.placements,
+            (maps, &r.sampler),
+        );
+        r.own.indices(device, pipelines)
     }
 
     /// Update texture bindings, keeping the existing geometry and placement tables.

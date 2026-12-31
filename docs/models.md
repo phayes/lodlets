@@ -830,10 +830,10 @@ sizes also depend on the lossless compression of each section.
 
 ## Limit streaming memory
 
-Seekable files open with the coarsest voxels and the small texture levels, normally
-128 pixels or less. The cameras choose texture detail by the largest projected copy of
-the model. Cameras and shadow maps choose voxel detail. They share the limits in
-`LodModelSettings`.
+Seekable files open with the coarsest triangles and voxels, plus small texture
+levels, normally 128 pixels or less. Cameras and shadow maps ask for more detail.
+All copies of a model share [triangle pages](triangle-pages.md), voxels and textures.
+The largest projected copy determines texture detail.
 
 ```rust
 use bevy::prelude::*;
@@ -847,20 +847,38 @@ fn limit(mut settings: ResMut<LodModelSettings>) {
 }
 ```
 
-- **With too little memory, textures and voxels look coarser.** Nothing disappears, and parts still change
-  from triangles to voxels at the same distance.
-- **The smallest textures and coarsest voxels stay loaded,** even over the limit. So do models baked on the
-  GPU while the app runs, because they have no file to load from again.
-- **Triangle geometry** loads with the model and is outside this budget.
-- **The default is 256 MiB.** Pinned data counts against that budget too. Three full
-  4096 × 4096 RGBA8 textures with their mip chains can leave almost no room for other
-  models to refine. Use a seekable source, limit texture sizes or raise the limit.
-- **`resident_bytes`** counts GPU data and reservations, including the small texture
-  retained while its replacement is in use. A resize can temporarily hold both allocations
-  while previously submitted frames finish. Files loaded in full keep all texture levels.
-- **To see whether the limit is too low,** look at `LodModelStats::streaming` in the render
-  world. `coarse_parts` counts the parts and textures drawn with less detail than wanted. It
-  should return to zero soon after the camera stops.
+- The default is **256 MiB** across all three kinds of data. Coarse geometry, selection
+  tables, small textures and coarse voxels count against this budget and stay loaded
+  even if they exceed it. So do models baked in memory. Give `memory_bytes` the
+  value `u64::MAX` for no shared limit. Device, job and upload limits still apply.
+- `LodResidency::Auto` uses spare room to fill models up to 4 MiB. They give
+  detail back under pressure. Call `LodModelAsset::with_residency` before adding
+  the asset to use `Stream` for on-demand detail only or `Keep` to load every
+  level of that model, even over budget.
+- For a loading screen set `settings.streaming.load_all = true`. Wait for all assets
+  to be ready, no failures and `LodModelStats::streaming.pending == 0` in the
+  render world. Handle damaged pages, read errors and device limits with a timeout.
+  Clear `load_all` to return to the individual policies.
+- Studio and `LodModelStats::streaming` show loaded, wanted and missing pages.
+  `coarse_parts` includes requests for which only a coarser fallback is available.
+  A count that stays high can signal a tight budget. `resident_bytes` includes
+  reservations and the small texture retained under its replacement. Alignment,
+  buffer growth, uploads and previously submitted frames can raise peak memory.
+
+To choose a policy on the first load of an asset path, use Bevy's loader settings.
+All handles for that path share the asset and its first settings. Regenerate
+old `.lodlets.meta` sidecars that used `()` as the loader settings.
+
+```rust
+use bevy::prelude::*;
+use bevy_lodlets::{LodModelAsset, LodResidency};
+
+fn hero(server: &AssetServer) -> Handle<LodModelAsset> {
+    server.load_builder()
+        .with_settings(|p: &mut LodResidency| *p = LodResidency::Keep)
+        .load("models/hero.lodlets")
+}
+```
 
 ## What to expect
 

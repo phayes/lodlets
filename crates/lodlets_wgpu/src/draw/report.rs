@@ -1,4 +1,4 @@
-//! Brings a frame's draw counts back to the CPU, and which voxels it wanted.
+//! Brings a frame's draw counts back to the CPU, and which levels it wanted.
 use super::{
     draw,
     ids::ViewId,
@@ -8,15 +8,26 @@ use super::{
 use crate::voxels::bake::Readback;
 use wgpu as w;
 
+pub(super) struct Requests {
+    pub camera: ViewId,
+    pub soon: Vec<Want>,
+    pub feedback: Vec<super::pages::Feedback>,
+    /// Shadow views in shader order. None for reuse, zero for uncached, otherwise the layer generation.
+    pub shadows: Vec<(ViewId, Option<u64>)>,
+}
+
 /// What a frame drew, on its way back to the CPU.
 pub struct Report {
-    camera: ViewId,
+    pub(super) camera: ViewId,
     read: Readback,
     /// One flag per meshlet batch, true for shadow maps.
     meshlets: Vec<bool>,
     voxels: Tally,
     /// Levels requested by the camera.
     soon: Vec<Want>,
+    feedback: Vec<super::pages::Feedback>,
+    feedback_start: usize,
+    shadows: Vec<(ViewId, Option<u64>)>,
 }
 
 /// Totals over a frame.
@@ -45,7 +56,12 @@ impl Report {
     pub fn record(
         device: &w::Device,
         encoder: &mut w::CommandEncoder,
-        (camera, soon): (ViewId, Vec<Want>),
+        Requests {
+            camera,
+            soon,
+            feedback,
+            shadows,
+        }: Requests,
         meshlets: Option<&draw::Frame>,
         voxels: &voxels::Frame,
     ) -> Option<Self> {
@@ -53,7 +69,8 @@ impl Report {
         let first = meshlet_counts.map_or(0, |(_, bytes)| bytes);
         let (voxel_counts, rest) = voxels.counts();
         // A buffer can't be empty.
-        let bytes = (first + rest).max(4);
+        let feedback_start = first + rest;
+        let bytes = (feedback_start + feedback.iter().map(|f| f.buffer.size()).sum::<u64>()).max(4);
         if bytes > device.limits().max_buffer_size {
             return None;
         }
@@ -64,6 +81,12 @@ impl Report {
             if rest > 0 {
                 encoder.copy_buffer_to_buffer(voxel_counts, 0, staging, first, rest);
             }
+            let mut offset = feedback_start;
+            for f in &feedback {
+                encoder.copy_buffer_to_buffer(&f.buffer, 0, staging, offset, f.buffer.size());
+                encoder.clear_buffer(&f.buffer, 0, None);
+                offset += f.buffer.size();
+            }
         });
         Some(Self {
             camera,
@@ -71,16 +94,46 @@ impl Report {
             meshlets: meshlets.map_or_else(Vec::new, draw::Frame::shadows),
             voxels: voxels.tally(),
             soon,
+            feedback,
+            feedback_start: (feedback_start / 4) as usize,
+            shadows,
         })
     }
 
     /// Returns `None` while the copy is pending or an error if readback fails. Replaces what
     /// the camera wanted before.
-    pub fn take(&mut self, wants: &mut Wants) -> anyhow::Result<Option<Totals>> {
+    pub fn take(
+        &mut self,
+        wants: &mut Wants,
+        cache: Option<&mut super::shadow::Shadows>,
+    ) -> anyhow::Result<Option<Totals>> {
         let Some(words) = self.read.take::<u32>()? else {
             return Ok(None);
         };
-        let (meshlets, rest) = draw::Totals::read(&words, &self.meshlets);
+        let (counts, mut pages) = words.split_at(self.feedback_start);
+        let shadows = wants.shadow_pages(self.camera, &self.shadows);
+        let mut touched = std::collections::HashMap::new();
+        for f in &self.feedback {
+            let (own, tail) = pages.split_at((f.buffer.size() / 4) as usize);
+            let mask = f.collect(own, &mut self.soon, shadows);
+            if mask != 0 {
+                touched.insert(f.id, mask);
+            }
+            pages = tail;
+        }
+        if let Some(cache) = cache {
+            for (i, &(id, drawn)) in self.shadows.iter().enumerate() {
+                if let Some(generation) = drawn
+                    && generation != 0
+                {
+                    let bit = 1u64 << i.min(63);
+                    cache.settle(id, generation, |model| {
+                        touched.get(&model).is_some_and(|&mask| mask & bit != 0)
+                    });
+                }
+            }
+        }
+        let (meshlets, rest) = draw::Totals::read(counts, &self.meshlets);
         let own = self.voxels.wants(rest).chain(self.soon.drain(..));
         wants.replace(self.camera, own.collect());
         Ok(Some(Totals {

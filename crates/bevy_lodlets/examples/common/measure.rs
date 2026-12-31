@@ -104,6 +104,33 @@ pub(crate) fn read(d: &w::Device, b: &w::Buffer) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 impl Timer {
+    /// Wait for an absolute frame before resetting TAA so temporal dithering uses
+    /// the same phase even when two runs needed different numbers of loading frames.
+    pub fn align(
+        &self,
+        app: &mut App,
+        device: &w::Device,
+        period: f32,
+        first: Option<u32>,
+        index: usize,
+    ) -> Result<()> {
+        let Some(first) = first else { return Ok(()) };
+        let target = first
+            .checked_add(128 * index as u32)
+            .ok_or_else(|| anyhow::anyhow!("invalid capture frame"))?;
+        let frame = |app: &App| app.world().resource::<bevy::diagnostic::FrameCount>().0;
+        ensure!(
+            frame(app) <= target,
+            "model settled on frame {}, past {target}. Raise --sample-at",
+            frame(app)
+        );
+        while frame(app) < target {
+            app.update();
+            self.time(device, period)?;
+        }
+        Ok(())
+    }
+
     pub fn install(app: &mut App, d: &w::Device, timed: bool) -> Result<Self> {
         let adapter = app
             .world()

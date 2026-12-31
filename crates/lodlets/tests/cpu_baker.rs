@@ -683,3 +683,98 @@ fn packed_occlusion_and_finish_share_the_filtered_texture() {
         assert_eq!(&t.bytes(mip).unwrap()[..4], &[55, 80, 223, 255]);
     }
 }
+
+#[test]
+fn streamed_geometry_round_trips_without_changing_a_border_vertex() -> anyhow::Result<()> {
+    use lodlets::ranges::MemoryRanges;
+    use std::sync::Arc;
+    let mut model = grid(120);
+    // Preserve even vertices that never made it into a triangle.
+    model.meshes[0].vertices.push(Vertex::at(Vec3::Y));
+    model.meshes[0].colors.push(Vec3::Z);
+    let mut config = ModelConfig::default();
+    config.defaults.lod = Some(Use::Meshlets.into());
+    config.meshlets.group_size = 4;
+    let plan = ModelPlan::new(&model.scene, &config)?;
+    let file = CpuBaker::Rust.bake(&model, &plan, &config, [1; 16])?;
+    let lod = &file.lods()[0];
+    for size in [16, 64, 128, 256] {
+        let mut bytes = vec![];
+        file.write_with_page_bytes(&mut bytes, size << 10)?;
+        assert_eq!(ModelFile::from_bytes(&bytes)?, file);
+        let open = |data: Vec<u8>| {
+            pollster::block_on(ModelFile::open(Arc::new(MemoryRanges(data.into()))))
+        };
+        let lazy = open(bytes.clone())?;
+        assert!(lazy.vertices().is_empty() && lazy.lods()[0].stream.is_empty());
+        assert!(lazy.to_bytes().is_err());
+        let pages = lazy.pages();
+        assert!(pages.len() > 1 && pages[0].pinned);
+        let mut groups = vec![false; lod.hierarchy.groups.len()];
+        let vertices = &file.vertices()[&0];
+        let stride = vertices.format().stride();
+        let mut workspace = Workspace::default();
+        let mut palette = std::collections::HashMap::new();
+        assert!(pages.iter().any(|page| page.shared_vertices() > 0));
+        for (i, page) in pages.iter().enumerate() {
+            assert_eq!(page.unread() == 0, page.pinned);
+            assert_eq!(page.pinned, page.parents.is_empty());
+            assert!(page.parents.iter().all(|&p| p < i));
+            for g in page.groups.clone() {
+                assert!(!std::mem::replace(&mut groups[g], true));
+            }
+            let data = pollster::block_on(page.read())?;
+            assert_eq!(data.words.len() as u64 * 4, page.gpu_bytes());
+            let mut v = 0;
+            for (j, row) in data.words[page.first_vertex() as usize..]
+                .chunks_exact(stride + 1)
+                .enumerate()
+            {
+                assert!(
+                    palette
+                        .insert(page.vertex_base + (j * (stride + 1)) as u32, row.to_vec())
+                        .is_none()
+                );
+            }
+            let mut t = data.first_triangle as usize;
+            for m in page.meshlets.clone() {
+                let row = lod.table[m];
+                let encoded: &[u8] = bytemuck::cast_slice(&lod.stream[row.first_word as usize..]);
+                let src = decode_meshlet_raw(
+                    row.vertex_count as usize,
+                    row.triangle_count as usize,
+                    &encoded[..row.bytes as usize],
+                    &mut workspace,
+                )?;
+                for (j, &id) in src.vertices.iter().enumerate() {
+                    let a = 1 + id as usize * stride;
+                    let vertex = &palette[&data.words[v + j]];
+                    assert_eq!(&vertex[..stride], &vertices.words()[a..a + stride]);
+                    assert_eq!(vertex[stride], file.colors()[&0][id as usize].0);
+                }
+                for word in src.triangles {
+                    assert_eq!(word, data.words[t] & 0xffffff);
+                    t += 1;
+                }
+                v += src.vertices.len();
+            }
+            assert_eq!(v, data.first_triangle as usize);
+        }
+        assert!(groups.into_iter().all(|g| g));
+        let index = pages.iter().position(|p| !p.pinned).unwrap();
+        let table = file::container::Table::decode(file::MAGIC, &bytes)?;
+        let offset = table
+            .sections
+            .iter()
+            .find(|s| s.kind == 15 && s.index == index as u32)
+            .unwrap()
+            .offset;
+        assert!(offset >= table.head);
+        bytes[offset as usize] ^= 1;
+        assert!(ModelFile::from_bytes(&bytes).is_err());
+        let damaged = open(bytes)?;
+        assert!(pollster::block_on(damaged.pages()[index].read()).is_err());
+        assert!(pollster::block_on(damaged.pages()[0].read()).is_ok());
+    }
+    Ok(())
+}

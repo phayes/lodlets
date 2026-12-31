@@ -86,7 +86,8 @@ To read an attribute yourself, import `source` and the functions you need from
 `normal_at`, `uv_at`, `tangent_at` or `vertex_color`. A missing UV or tangent reads
 as zero, a missing colour as white. A zero normal means to use the face normal from
 `facing` with the source's meshlet and triangle. The [row length](vertex-packing.md)
-depends on the material and its UV range.
+depends on the material and its UV range. Treat the vertex value as an opaque
+address valid only for this draw. Page uploads can move the underlying storage.
 
 | You draw | Import from | Vertex shader calls | Pixel shader calls |
 | --- | --- | --- | --- |
@@ -264,11 +265,18 @@ Make one `Loader` for your app, and call `start` with a model on a background th
 
 A model comes from a `.lodlets` file, or from `ModelBaker` if your app makes its own triangles.
 
-**A seekable file starts with coarse voxels and textures.** Call `loader.update` once per frame to
+**A seekable file starts with coarse triangles, voxels and textures.** Call `loader.update` once per frame to
 load the finer ones that your cameras need. Pass it `renderer.wants`, where LODlets notes what
 those are, and a `Streaming` with your limits for GPU memory and uploads. Open files with
 `ModelFile::open`, because `ModelFile::from_bytes` keeps the whole file in memory. To load from an
 archive or a network, implement `lodlets::ranges::RangeSource`.
+
+The default `Residency::Auto` preloads small models as space permits. Pass
+`Residency::Stream` or `Residency::Keep` to `Loader::start_with` or change policy
+with `Loader::set_residency`. For one model check `Loader::fully_loaded` after
+requesting `Keep`. For the whole scene, set `Streaming::load_all` and wait for
+`StreamStats::pending` to reach zero after the models are ready. Handle errors and
+set a timeout. See [the budget](models.md#limit-streaming-memory).
 
 Enable `wgpu::Features::TEXTURE_COMPRESSION_BC` when opening a supporting device.
 `GpuBaker::device_options` requests it when available. The loader rejects compressed
@@ -305,7 +313,9 @@ On disk `FileRanges` uses the same offsets without seeking a shared file cursor.
 **File layout rule for new sections.** Keep the complete index at the front.
 Every section must be independently readable, checksummed and decodable.
 Place the minimum drawable data first and keep sections used together adjacent.
-Put the coarsest voxels and small textures first, then successive refinements across the parts and images. A reader can combine neighbouring byte ranges
+The startup range includes selection tables, coarse triangles, coarse voxels and
+small textures. Finer voxel and texture levels follow, then independently checked
+triangle pages. A reader can combine neighbouring byte ranges
 and verify each section separately.
 
 ## Draw a frame

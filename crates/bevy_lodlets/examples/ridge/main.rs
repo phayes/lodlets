@@ -61,6 +61,9 @@ const BLOCK: f32 = 32.;
 #[derive(Parser)]
 #[command(about = "A walk through the woods on a ridge")]
 struct Args {
+    /// Align temporal dithering for comparisons. Reset history on this frame, then every 128 frames.
+    #[arg(long, requires="capture", value_parser=clap::value_parser!(u32).range(1..=10000))]
+    sample_at: Option<u32>,
     /// Folder with assets/local/rami. Baked models go to bakes/ridge in it.
     #[arg(long, default_value = ".")]
     root: PathBuf,
@@ -90,7 +93,13 @@ struct Args {
     /// Choose the initial level of detail for models and shadows (max, high, medium or low).
     #[arg(long, default_value = "max", value_parser = measure::quality)]
     quality: LodQuality,
-    /// GPU memory for all voxels, in MiB.
+    /// Load every triangle page, mip and voxel size before measuring.
+    #[arg(long)]
+    load_all: bool,
+    /// Read the entire file up front, as for a model baked in memory.
+    #[arg(long, conflicts_with = "load_all")]
+    resident: bool,
+    /// GPU memory for streamed triangles, textures and voxels, in MiB.
     #[arg(long, default_value_t = 256)]
     memory: u64,
     /// Draw shrubs, grass and leaves as voxels at every distance.
@@ -232,8 +241,12 @@ fn main() -> Result<()> {
         ..default()
     });
     let mut app = app(window, args.memory << 20);
+    app.world_mut()
+        .resource_mut::<LodModelSettings>()
+        .streaming
+        .load_all = args.load_all;
     let start = Instant::now();
-    let library = models::Library::new(&args.root)?;
+    let library = models::Library::new(&args.root, args.resident)?;
     let models = Models {
         linden: library.tree("linden", "TICO5.glb", Vec3::new(0.105, 0.32, 0.045))?,
         pine: library.tree("pine", "PISY5.glb", Vec3::new(0.062, 0.21, 0.062))?,
@@ -273,7 +286,7 @@ fn main() -> Result<()> {
     app.add_systems(PostUpdate, follow.before(TransformSystems::Propagate));
 
     if let Some(folder) = &args.capture {
-        return capture(app, &args.view, folder);
+        return capture(app, &args.view, folder, args.sample_at);
     }
     show(app.world_mut(), picture, args.size);
     let exit = app.add_systems(Update, (switch, travel).chain()).run();
@@ -558,7 +571,7 @@ fn fly(from: Transform, way: Vec3, drag: Vec2) -> Transform {
 
 /// Visits the views in turn. At each one, waits until everything is there, then measures and
 /// saves a picture.
-fn capture(mut app: App, views: &[View], folder: &Path) -> Result<()> {
+fn capture(mut app: App, views: &[View], folder: &Path, sample_at: Option<u32>) -> Result<()> {
     std::fs::create_dir_all(folder)?;
     let device = app.world().resource::<RenderDevice>().clone();
     let device = device.wgpu_device();
@@ -567,28 +580,60 @@ fn capture(mut app: App, views: &[View], folder: &Path) -> Result<()> {
     let timer = measure::Timer::install(&mut app, device, true)?;
     let stats = |app: &App| *app.sub_app(RenderApp).world().resource::<LodModelStats>();
 
-    for &view in views {
+    for (index, &view) in views.iter().enumerate() {
         let mut walk = app.world_mut().resource_mut::<Walk>();
         walk.go(view);
         let (camera, size) = (walk.camera, walk.size);
-        let mut camera = app.world_mut().entity_mut(camera);
-        camera.insert(TemporalAntiAliasing::default());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(TemporalAntiAliasing::default());
 
-        // With too little memory, some voxels stay coarser than wanted. Then nothing loads.
+        // Under budget pressure a scene can settle at coarser detail.
         let start = Instant::now();
         let (mut calm, mut longest) = (0, 0f64);
-        while calm < 12 {
+        let mut loading = vec![];
+        while calm < 12
+            || !app
+                .world()
+                .resource::<bevy::diagnostic::FrameCount>()
+                .0
+                .is_multiple_of(8)
+        {
+            let frame = Instant::now();
             app.update();
+            loading.push(frame.elapsed().as_secs_f64() * 1e3);
             longest = longest.max(timer.time(device, period)?);
             let now = stats(&app);
             ensure!(
-                now.failed + now.far_failed == 0 && start.elapsed() < Duration::from_secs(90),
+                now.failed + now.far_failed + now.streaming.damaged as usize == 0
+                    && start.elapsed() < Duration::from_secs(90),
                 "{view:?} never settled: {now:?}"
             );
-            let busy = now.loading + now.waiting + now.far_waiting + now.streaming.jobs > 0;
+            let busy = now.loading
+                + now.waiting
+                + now.far_waiting
+                + now.streaming.pending
+                + now.streaming.jobs
+                > 0;
             calm = if busy { 0 } else { calm + 1 };
         }
         let settled = start.elapsed().as_secs_f32();
+        loading.sort_by(f64::total_cmp);
+        println!(
+            "Loading update ms (median, p95, max) {:.3} {:.3} {:.3}",
+            loading[loading.len() / 2],
+            loading[loading.len() * 95 / 100],
+            loading.last().unwrap()
+        );
+        timer.align(&mut app, device, period, sample_at, index)?;
+        // Reset temporal history on the same sample of the eight-frame jitter cycle.
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(TemporalAntiAliasing::default());
+        for _ in 0..16 {
+            app.update();
+            timer.time(device, period)?;
+        }
 
         let (mut times, mut steps, mut updates) = (vec![], vec![], vec![]);
         for _ in 0..32 {

@@ -23,7 +23,9 @@ use glam::{
 use lodlets::{ModelFile, ViewQuality};
 use lodlets_wgpu::{
     ModelBaker,
-    draw::{Camera, FrameSettings, HandoffMode, Source, StreamStats, Totals, VoxelProgram},
+    draw::{
+        Camera, FrameSettings, HandoffMode, Residency, Source, StreamStats, Totals, VoxelProgram,
+    },
 };
 use native::{open, read};
 use std::{
@@ -61,7 +63,15 @@ fn save(device: &w::Device, queue: &w::Queue, twigs: Option<u32>) -> Vec<u8> {
         panic!("the bake should stay on the GPU");
     };
     let baker = ModelBaker::new(device, queue).unwrap();
-    baker.read(&model, [9; 16]).unwrap().to_bytes().unwrap()
+    // These tests count voxel reads and compare the triangles while those reads are
+    // blocked. Hold geometry fixed. Mixed streaming is covered separately below.
+    let mut bytes = vec![];
+    baker
+        .read(&model, [9; 16])
+        .unwrap()
+        .write_with_page_bytes(&mut bytes, usize::MAX)
+        .unwrap();
+    bytes
 }
 
 struct Bed {
@@ -93,6 +103,17 @@ impl Bed {
         let source = ModelFile::open(file.clone());
         let source = Source::File(pollster::block_on(source).unwrap());
         let mut shaders = programs(&device).unwrap();
+        for program in [&shaders.programs.meshlets, &shaders.programs.far] {
+            let source_code = &program.source;
+            let module = naga::front::wgsl::parse_str(source_code)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source_code)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source_code)));
+        }
         if !voxels {
             shaders.programs.voxels = VoxelProgram {
                 source: NOTHING.into(),
@@ -114,6 +135,9 @@ impl Bed {
             shadow_reach: 5.5,
             store_shadows: false,
         };
+        own.app
+            .loader
+            .set_residency(&own.app.model, Residency::Stream);
         (own, file)
     }
 
@@ -150,7 +174,7 @@ impl Bed {
         loop {
             self.frame();
             let stats = self.app.streamed;
-            if stats.jobs == 0 && stats.coarse_parts == 0 {
+            if stats.jobs == 0 && stats.coarse_parts == 0 && stats.pending == 0 {
                 return stats;
             }
             assert!(Instant::now() < end, "timed out: {stats:?}");
@@ -556,7 +580,9 @@ fn texture_levels_stream_and_return_to_the_resident_tail() {
         .unwrap();
     let texture = baked.images()[0].as_ref().unwrap();
     assert_eq!(texture.info().format, TextureFormat::Bc7);
-    let bytes = baked.to_bytes().unwrap();
+    // A single inline geometry page isolates the texture read counts.
+    let mut bytes = vec![];
+    baked.write_with_page_bytes(&mut bytes, usize::MAX).unwrap();
     if !device
         .features()
         .contains(w::Features::TEXTURE_COMPRESSION_BC)
@@ -577,7 +603,25 @@ fn texture_levels_stream_and_return_to_the_resident_tail() {
     assert_eq!(baked.images(), saved.images());
     let (mut bed, file) = Bed::with((device, queue), bytes, true);
     let fixed = bed.app.loader.resident_bytes();
-    assert_eq!(fixed, texture.gpu_bytes(2));
+    let triangles = baked
+        .lods()
+        .iter()
+        .zip(&baked.layout().lods)
+        .map(|(lod, shape)| {
+            let vertices = &baked.vertices()[&shape.surface];
+            let colors = if baked.colors().contains_key(&shape.surface) {
+                vertices.len() + lod.grown.len()
+            } else {
+                0
+            };
+            4 * (vertices.words().len() + colors + vertices.format().stride() * lod.grown.len())
+                as u64
+                + 4 * lod.lengths().iter().sum::<u64>()
+                + 88 * lod.hierarchy.meshlets.len() as u64
+                + 52 * lod.hierarchy.groups.len() as u64
+        })
+        .sum::<u64>();
+    assert_eq!(fixed, triangles + texture.gpu_bytes(2));
     bed.app.streaming.paused = true;
     bed.frame();
     bed.frame();
@@ -589,7 +633,8 @@ fn texture_levels_stream_and_return_to_the_resident_tail() {
     let full = bed.settle();
     assert_eq!(full.loaded, 2);
     assert_eq!(file.reads()[0], initial + 2);
-    assert_eq!(full.loaded_bytes + fixed, texture.gpu_bytes(0));
+    assert_eq!(full.triangle_bytes, triangles);
+    assert_eq!(full.loaded_bytes + fixed - triangles, texture.gpu_bytes(0));
     assert_eq!(
         bed.app.loader.resident_bytes(),
         fixed + texture.gpu_bytes(0)
@@ -605,4 +650,227 @@ fn texture_levels_stream_and_return_to_the_resident_tail() {
     bed.app.streaming.memory_bytes = u64::MAX;
     assert_eq!(bed.settle().loaded, 4);
     assert!(bed.image() == detailed);
+}
+
+fn page_tree() -> ModelFile {
+    use lodlets::{ModelConfig, ModelPlan, cpu::CpuBaker};
+    let tree = tree::tree();
+    let mut config =
+        ModelConfig::from_yaml("parts: { Wood: { lod: [meshlets] }, Leaf: { lod: [meshlets] } }")
+            .unwrap();
+    config.meshlets.group_size = 4;
+    config.meshlets.max_triangles = 32;
+    config.meshlets.max_vertices = 32;
+    let plan = ModelPlan::new(&tree.scene, &config).unwrap();
+    CpuBaker::default()
+        .bake(&tree, &plan, &config, [7; 16])
+        .unwrap()
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn triangle_pages_have_a_fallback_and_share_one_allocation() {
+    let file = page_tree();
+    let (device, queue) = open();
+    let bake = |target| {
+        let mut bytes = vec![];
+        file.write_with_page_bytes(&mut bytes, target).unwrap();
+        Bed::with((device.clone(), queue.clone()), bytes, true)
+    };
+    let (mut reference, _) = bake(usize::MAX);
+    reference.frame();
+    let expected = reference.image();
+    assert!(leaves(&expected) > 10000);
+    let (mut bed, source) = bake(8192);
+    bed.app.streaming.paused = true;
+    bed.frame();
+    let before = bed.frame();
+    assert_eq!(before.meshlets.missed, 0);
+    let coarse = bed.image();
+    let fixed = bed.app.loader.resident_bytes();
+    let start = bed.app.streamed;
+    eprintln!("coarse {start:?} leaves {}", leaves(&coarse));
+    assert!(start.pages_loaded > 0 && start.pages_missing > 0);
+    assert_eq!(source.reads(), [2, 0]);
+    assert!(leaves(&coarse) > 0 && coarse != expected);
+    bed.app.streaming.paused = false;
+    bed.app.streaming.jobs = 2;
+    bed.app.streaming.upload_bytes = 16384;
+    for _ in 0..6 {
+        assert_eq!(bed.frame().meshlets.missed, 0);
+        assert!(leaves(&bed.image()) > 0);
+    }
+    let detailed = bed.settle();
+    assert_eq!(detailed.pages_missing, 0);
+    assert!(detailed.pages_loaded > start.pages_loaded);
+    assert!(
+        bed.image() == expected,
+        "on-demand and fully loaded images differ"
+    );
+    bed.app
+        .loader
+        .set_residency(&bed.app.model, Residency::Auto);
+    bed.settle();
+    let single = bed.app.loader.resident_bytes();
+    assert!(bed.app.loader.fully_loaded(&bed.app.model));
+    bed.trees
+        .extend((1..4000).map(|i| Mat4::from_translation(Vec3::X * (100. + i as f32 * 4.))));
+    bed.settle();
+    assert_eq!(bed.app.loader.resident_bytes(), single);
+    bed.trees.truncate(1);
+    bed.app.streaming.memory_bytes = fixed;
+    for i in 0..10 {
+        bed.distance = if i % 2 == 0 { FAR } else { NEAR };
+        assert_eq!(bed.frame().meshlets.missed, 0);
+        assert_eq!(bed.app.loader.resident_bytes(), fixed);
+        assert_eq!(bed.app.streamed.jobs, 0);
+    }
+    assert!(bed.image() == coarse);
+    bed.app
+        .loader
+        .set_residency(&bed.app.model, Residency::Keep);
+    bed.settle();
+    assert!(bed.app.loader.fully_loaded(&bed.app.model));
+    assert_eq!(bed.app.streamed.pending, 0);
+    assert!(bed.image() == expected);
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn triangle_pages_survive_failed_and_cancelled_reads() {
+    let mut bytes = vec![];
+    page_tree().write_with_page_bytes(&mut bytes, 8192).unwrap();
+    for mode in [Mode::Damage, Mode::Fail, Mode::Hold] {
+        let (mut bed, file) = Bed::with(open(), bytes.clone(), true);
+        file.set(mode);
+        bed.app.streaming.load_all = true;
+        let timeout = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert_eq!(bed.frame().meshlets.missed, 0);
+            let stats = bed.app.streamed;
+            assert!(stats.pending > 0);
+            if stats.failed + stats.damaged > 0 || (mode == Mode::Hold && file.reads()[1] > 0) {
+                assert_eq!(stats.damaged > 0, mode == Mode::Damage);
+                assert_eq!(stats.failed > 0, mode == Mode::Fail);
+                break;
+            }
+            assert!(Instant::now() < timeout, "{mode:?} {stats:?}");
+        }
+        assert!(leaves(&bed.image()) > 0);
+        if mode == Mode::Fail {
+            file.set(Mode::Open);
+            assert_eq!(bed.settle().pending, 0);
+            assert!(bed.app.loader.fully_loaded(&bed.app.model));
+        }
+        drop(bed);
+        while file.reads()[1] > 0 {
+            assert!(Instant::now() < timeout, "uncancelled read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn both_geometry_and_voxels_can_arrive_under_the_same_budget() {
+    let (device, queue) = open();
+    let baked = ModelFile::from_bytes(&saved(&device, &queue)).unwrap();
+    let mut bytes = vec![];
+    baked.write_with_page_bytes(&mut bytes, 8192).unwrap();
+    let (mut bed, source) = Bed::with((device.clone(), queue.clone()), bytes, true);
+    let mut inline = vec![];
+    baked
+        .write_with_page_bytes(&mut inline, usize::MAX)
+        .unwrap();
+    let (mut reference, _) = Bed::with((device, queue), inline, true);
+    source.set(Mode::Hold);
+    bed.distance = BETWEEN;
+    for _ in 0..4 {
+        assert_eq!(bed.frame().meshlets.missed, 0);
+    }
+    assert!(bed.app.streamed.pages_missing > 0);
+    assert!(bed.app.streamed.coarse_parts > bed.app.streamed.pages_missing);
+    assert!(leaves(&bed.image()) > 0);
+    source.set(Mode::Open);
+    for distance in [BETWEEN, NEAR, FAR] {
+        bed.distance = distance;
+        reference.distance = distance;
+        reference.settle();
+        let stats = bed.settle();
+        assert_eq!(stats.pages_missing, 0);
+        let a = reference.image();
+        let b = bed.image();
+        assert!(a == b, "{distance}, {stats:?}");
+    }
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn cached_shadows_retain_their_triangle_pages_until_replaced() {
+    let mut bytes = Vec::new();
+    page_tree().write_with_page_bytes(&mut bytes, 8192).unwrap();
+    let (mut bed, file) = Bed::with(open(), bytes, true);
+    bed.distance = 300.;
+    bed.shadow_reach = 2000.;
+    bed.store_shadows = true;
+    let wide = bed.settle();
+    file.set(Mode::Hold);
+    bed.shadow_reach = 5.5;
+    for _ in 0..6 {
+        bed.frame();
+    }
+    assert!(bed.app.stored && bed.app.streamed.pages_missing > 0);
+    file.set(Mode::Open);
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut refreshed = false;
+    loop {
+        assert_eq!(bed.frame().meshlets.missed, 0);
+        refreshed |= !bed.app.stored;
+        let s = bed.app.streamed;
+        if s.pages_missing == 0 && s.jobs == 0 && bed.app.stored && refreshed {
+            break;
+        }
+        assert!(Instant::now() < end, "stuck loading shadows {s:?}");
+    }
+    let detailed = bed.app.streamed;
+    assert!(detailed.pages_loaded > wide.pages_loaded);
+    let reads = file.reads();
+    for _ in 0..40 {
+        bed.frame();
+        assert!(bed.app.stored);
+        assert_eq!(bed.app.streamed.pages_loaded, detailed.pages_loaded);
+    }
+    assert_eq!(file.reads(), reads);
+    bed.shadow_reach = 2000.;
+    for _ in 0..40 {
+        bed.frame();
+    }
+    assert_eq!(bed.app.streamed.pages_loaded, wide.pages_loaded);
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn camera_pages_do_not_redraw_shadows_using_only_roots() {
+    let mut bytes = Vec::new();
+    page_tree().write_with_page_bytes(&mut bytes, 8192).unwrap();
+    let (mut bed, _) = Bed::with(open(), bytes, true);
+    bed.shadow_reach = 2000.;
+    bed.store_shadows = true;
+    bed.app.streaming.paused = true;
+    for _ in 0..8 {
+        bed.frame();
+    }
+    assert!(bed.app.stored);
+    assert!(bed.app.streamed.pages_missing > 0);
+    bed.app.streaming.paused = false;
+    let end = Instant::now() + Duration::from_secs(20);
+    while bed.app.streamed.pages_missing > 0 {
+        bed.frame();
+        assert!(
+            bed.app.stored,
+            "reloaded a distant shadow for a camera page"
+        );
+        assert!(Instant::now() < end, "stuck waiting for geometry");
+    }
+    assert!(bed.app.streamed.loaded > 0);
 }

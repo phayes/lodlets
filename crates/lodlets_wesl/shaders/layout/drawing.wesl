@@ -6,6 +6,8 @@ public const COLOR_MAP: u32 = 2u;
 public const NORMAL_MAP: u32 = 4u;
 public const BC5_NORMAL: u32 = 4096u;
 public const FINISH_MAP: u32 = 8192u;
+// The upper half of flags holds the vertex format for a page in the shared arena.
+public const PAGED: u32 = 16384u;
 // Defer meshlets hidden behind other surfaces.
 public const SKIP_HIDDEN: u32 = 8u;
 // The camera depth buffer already contains this frame's depths.

@@ -43,6 +43,7 @@ impl App {
                 fade_out: 0.,
                 taker: None,
             }],
+            None,
         )?;
         // Turn the triangles into voxels. An app would do this ahead of time and save them.
         let (vertices, faces) = bush();

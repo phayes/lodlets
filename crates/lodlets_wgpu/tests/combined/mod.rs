@@ -415,14 +415,12 @@ parts: { Plain: {}, Full: { grow_to: 0.9 } }";
         }
     }
 
-    // Reject a vertex copied from one that doesn't exist, or moved to nowhere.
+    // Exercise damage to grown rows in both the paged and inline representations.
+    damaged_grown_page(&bytes, count as u32, colored);
+    let mut bytes = Vec::new();
+    file.write_with_page_bytes(&mut bytes, usize::MAX).unwrap();
     let table = Table::decode(lodlets::file::MAGIC, &bytes).unwrap();
-    let good = table.sections.iter().map(|s| {
-        let content = s.decode(s.within(&bytes).unwrap()).unwrap();
-        let name = u64::from(s.kind) | u64::from(s.index) << 32;
-        (name.to_le_bytes(), content.into_owned())
-    });
-    let good: Vec<Section> = good.collect();
+    let good = decoded(&table, &bytes);
     assert!(ModelFile::from_bytes(&assemble(&bytes[..24], &good)).unwrap() == file);
     let section = good.iter().position(|s| s.0[0] == 12).unwrap();
     for (at, value) in [(12, count as u32), (0, f32::NAN.to_bits())] {
@@ -791,17 +789,81 @@ fn sections(bytes: &[u8]) -> (Vec<u8>, Vec<Section>) {
     (bytes[..24].to_vec(), entries)
 }
 
+fn decoded(table: &Table, bytes: &[u8]) -> Vec<Section> {
+    table
+        .sections
+        .iter()
+        .map(|s| {
+            let content = s.decode(s.within(bytes).unwrap()).unwrap();
+            let name = u64::from(s.kind) | u64::from(s.index) << 32;
+            (name.to_le_bytes(), content.into_owned())
+        })
+        .collect()
+}
+
+fn damaged_grown_page(bytes: &[u8], count: u32, colored: bool) {
+    let table = Table::decode(lodlets::file::MAGIC, bytes).unwrap();
+    let good = decoded(&table, bytes);
+    let needed = table
+        .sections
+        .iter()
+        .take_while(|s| s.offset < table.head)
+        .count();
+    let rebuild = |sections: &[Section]| assemble_head(&bytes[..24], sections, needed);
+    ModelFile::from_bytes(&rebuild(&good)).unwrap();
+
+    // Read the page maps in LOD order. Each grown row has a source at the end of its page.
+    let word =
+        |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let maps = good.iter().filter(|s| s.0[0] == 14);
+    let mut pages = maps
+        .flat_map(|(_, map)| {
+            let stride = (word(map, 0) & 15) + usize::from(colored);
+            map[20..]
+                .as_chunks::<20>()
+                .0
+                .iter()
+                .map(move |row| (stride, word(row, 12)))
+        })
+        .enumerate();
+    let (index, (stride, grown)) = pages.find(|&(_, (_, n))| n > 0).unwrap();
+    let section = table
+        .sections
+        .iter()
+        .position(|s| s.kind == 15 && s.index == index as u32)
+        .unwrap();
+    let length = good[section].1.len();
+    let source = length - 4 * grown;
+    let row = source - 4 * stride * grown;
+    for (at, value, message) in [
+        (source, count, "invalid growth source"),
+        (row, f32::NAN.to_bits(), "finite"),
+    ] {
+        let mut bad = good.clone();
+        bad[section].1[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let error = ModelFile::from_bytes(&rebuild(&bad)).unwrap_err();
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+    let mut bad = good.clone();
+    bad[section].1.truncate(length - 4);
+    assert!(ModelFile::from_bytes(&rebuild(&bad)).is_err());
+}
+
 /// Puts a file together again with correct checksums. The mixed fixture has
 /// one deferred voxel level. The triangle-only fixture needs every section.
 fn assemble(start: &[u8], sections: &[Section]) -> Vec<u8> {
-    let sum = |bytes: &[u8]| XxHash3_128::oneshot(bytes).to_le_bytes();
-    let mut bytes = start.to_vec();
-    bytes.extend((sections.len() as u32).to_le_bytes());
     let needed = match sections.split_last() {
         Some((last, rest)) if last.0[0] == 10 => rest,
         _ => sections,
     };
-    let needed: usize = needed.iter().map(|s| s.1.len()).sum();
+    assemble_head(start, sections, needed.len())
+}
+
+fn assemble_head(start: &[u8], sections: &[Section], head: usize) -> Vec<u8> {
+    let sum = |bytes: &[u8]| XxHash3_128::oneshot(bytes).to_le_bytes();
+    let mut bytes = start.to_vec();
+    bytes.extend((sections.len() as u32).to_le_bytes());
+    let needed: usize = sections[..head].iter().map(|s| s.1.len()).sum();
     let table = FRONT + ENTRY * sections.len() + 16;
     bytes.extend(((table + needed) as u64).to_le_bytes());
     for (name, content) in sections {

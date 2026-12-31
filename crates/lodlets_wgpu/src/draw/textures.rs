@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use wgpu as w;
 
 pub(super) struct Appearance {
-    device: w::Device,
-    queue: w::Queue,
+    pub(super) device: w::Device,
+    pub(super) queue: w::Queue,
     pipelines: Arc<Pipelines>,
     maps: Vec<[Option<usize>; 5]>,
     base: Views,
@@ -140,6 +140,25 @@ impl Appearance {
     pub(super) fn views(&self) -> (u64, Arc<Views>) {
         let current = self.lock();
         (current.generation, current.views.clone())
+    }
+
+    pub(super) fn geometry(
+        &self,
+        arena: Option<&w::Buffer>,
+        formats: &[u32],
+        update: impl FnOnce(&mut Meshes),
+    ) {
+        let mut current = self.lock();
+        let Current { meshes, views, .. } = &mut *current;
+        let meshes = Arc::make_mut(meshes);
+        if let Some(arena) = arena {
+            for ((mesh, slots), &format) in meshes.list.iter_mut().zip(&self.maps).zip(formats) {
+                let maps = slots.map(|s| s.and_then(|i| views[i].as_ref()));
+                meshes.tables[mesh.tables][4] =
+                    mesh.arena(&self.device, &self.pipelines.meshlets, arena, format, maps);
+            }
+        }
+        update(meshes);
     }
 
     fn change(&self, slot: usize, view: w::TextureView, memory: Option<Reserved>) {

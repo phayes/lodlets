@@ -124,7 +124,7 @@ impl Shader {
     pub fn new(device: &w::Device, program: Program) -> Self {
         Self {
             module: device.create_shader_module(w::ShaderModuleDescriptor {
-                label: Some("LODlets meshlets"),
+                label: Some(program.vertex),
                 source: w::ShaderSource::Wgsl(program.source.clone()),
             }),
             program,
@@ -203,7 +203,7 @@ impl Pipelines {
 
         // Bind only the buffers each stage uses to stay within device limits.
         let pick = device.create_shader_module(w::ShaderModuleDescriptor {
-            label: Some("LODlets meshlets"),
+            label: Some("LODlets meshlet selection"),
             source: w::ShaderSource::Wgsl(placements.map_or(PICK, |p| p.selection).into()),
         });
         const COMPUTE: w::ShaderStages = w::ShaderStages::COMPUTE;
@@ -228,7 +228,9 @@ impl Pipelines {
                 });
             }
             let frame = layout(&frame);
-            let mesh = mesh.iter().map(|&k| buffer_entry(k, COMPUTE, READ, None));
+            let mesh = mesh
+                .iter()
+                .map(|&k| buffer_entry(k, COMPUTE, if k == 8 { WRITE } else { READ }, None));
             let mesh = layout(&mesh.collect::<Vec<_>>());
             let together = device.create_pipeline_layout(&w::PipelineLayoutDescriptor {
                 label: Some(entry),
@@ -268,7 +270,7 @@ impl Pipelines {
                 "groups_in_view",
                 &[(1, WRITE), (2, WRITE), (3, WRITE), (5, READ), (12, WRITE)],
                 false,
-                &[3, 4],
+                &[3, 4, 8],
             ),
             stage(
                 "meshlets_in_view",
@@ -851,7 +853,11 @@ impl Frame {
                     clip_from_view: view.clip_from_view,
                     image: view.image,
                     near: view.near,
-                    shadow: view.shadow.into(),
+                    shadow: if view.shadow {
+                        own.view.max(1) as u32
+                    } else {
+                        0
+                    },
                     ..batch
                 });
             }

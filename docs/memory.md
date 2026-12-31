@@ -1,6 +1,6 @@
 # Voxel memory
 
-Voxels load from files as cameras need them, within a limit that you can set. See
+Voxels share their streaming budget with triangle pages and textures. See
 [limit streaming memory](models.md#limit-streaming-memory). There are two ways to make
 them need less memory:
 
