@@ -1802,11 +1802,10 @@ impl MeshletLimits {
     }
 
     /// Keep the group's test order and the model bounds, but count only drawable
-    /// meshlets. Use zero source error while a finer group is missing.
-    pub fn with_resident(&self, errors: impl Iterator<Item = [f32; 2]>) -> Self {
-        let (mut own, mut source): (Vec<_>, Vec<_>) = errors.map(|[a, b]| (a, b)).unzip();
-        own.sort_unstable_by(f32::total_cmp);
-        source.sort_unstable_by(f32::total_cmp);
+    /// meshlets. Pass their group errors, then their source errors, each in increasing order.
+    /// Use zero source error while a finer group is missing.
+    pub fn with_resident(&self, [own, source]: [Vec<f32>; 2]) -> Self {
+        debug_assert!(own.is_sorted() && source.is_sorted() && own.len() == source.len());
         Self {
             paged: true,
             groups: self.groups.clone(),

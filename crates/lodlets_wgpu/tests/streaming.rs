@@ -735,6 +735,74 @@ fn triangle_pages_have_a_fallback_and_share_one_allocation() {
     assert!(bed.image() == expected);
 }
 
+/// Loaded pages move a little in every frame. The camera and the shadows must not notice.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn moving_triangle_pages_never_changes_the_image() {
+    let mut bytes = vec![];
+    page_tree().write_with_page_bytes(&mut bytes, 8192).unwrap();
+    let (mut bed, _) = Bed::with(open(), bytes, true);
+    bed.mode = HandoffMode::Mesh;
+    let most = 16384;
+
+    // Remember what every distance looks like without any moves.
+    let distances = [NEAR, FAR];
+    let settled = distances.map(|distance| {
+        bed.distance = distance;
+        bed.settle();
+        for _ in 0..FORGOTTEN {
+            bed.frame();
+        }
+        bed.image()
+    });
+    assert!(settled[0] != settled[1]);
+
+    // Start with a small buffer. Block new pages, so that only moves could change the image.
+    let grown = bed.app.streamed.buffers_grown;
+    bed.app.streaming.upload_bytes = most;
+    bed.distance = NEAR;
+    bed.app.streaming.paused = true;
+    bed.frame();
+    bed.frame();
+    let coarse = bed.image();
+    let mut last = bed.app.streamed;
+    let mut frames = 0;
+    while bed.app.streamed.buffers_grown == grown {
+        assert_eq!(bed.frame().meshlets.missed, 0);
+        let now = bed.app.streamed;
+        assert!(now.moved_bytes - last.moved_bytes <= most);
+        assert_eq!(now.loaded, last.loaded);
+        assert!(bed.image() == coarse, "the image changed in frame {frames}");
+        last = now;
+        frames += 1;
+        assert!(frames < 1000, "the buffer never grows: {now:?}");
+    }
+    bed.frame();
+    assert!(bed.image() == coarse);
+    assert!(frames > 2, "the buffer grew at once");
+
+    // Turn back and forth while pages arrive, get dropped and are requested again.
+    bed.app.streaming.paused = false;
+    for i in 0..60 {
+        bed.distance = distances[i / 7 % 2];
+        assert_eq!(bed.frame().meshlets.missed, 0);
+        let now = bed.app.streamed;
+        assert!(now.moved_bytes - last.moved_bytes <= most);
+        assert!(leaves(&bed.image()) > 0);
+        last = now;
+    }
+
+    // Everything ends up in the right place, whichever way it got there.
+    for (distance, expected) in distances.into_iter().zip(&settled) {
+        bed.distance = distance;
+        bed.settle();
+        for _ in 0..FORGOTTEN {
+            bed.frame();
+        }
+        assert!(bed.image() == *expected, "wrong image at {distance}");
+    }
+}
+
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn triangle_pages_survive_failed_and_cancelled_reads() {

@@ -28,15 +28,13 @@ Unlike a model that lives entirely in voxels, a mixed model always retains
 its coarsest triangles. This covers triangle-only parts, forced mesh views
 and fast camera jumps. Models whose geometry fits one page load it inline.
 In-memory bakes and complete file reads also keep their triangle buffers.
-A streamed model uses one growing buffer plus a block directory. Moving
+A streamed model uses one buffer plus a block directory. Moving
 pages updates meshlet offsets and the directory without rounding positions
-again. Incoming data uses the smallest free gap that fits. When no gap fits
-or the buffer falls below half full, repacking can still copy the whole
-live set in one frame outside the upload limit. The per-model buffer
+again. Incoming data uses the smallest free gap that fits. The per-model buffer
 must fit one storage binding. If the entire model exceeds the binding limit,
 the streamer normally leaves one eighth of the available space for turnover.
-Such a model cannot reach full residency on that device. A resize may
-temporarily keep both buffers, and the allocator normally leaves 25% spare.
+Such a model cannot reach full residency on that device. See
+[how pages move](#how-pages-move) for what happens when no gap fits.
 The triangle numbers count resident data, selection tables and page feedback.
 They exclude spare capacity, temporary uploads, draw lists, shadows,
 textures and voxels. Draw lists alone reached 342 MB at Pines.
@@ -51,6 +49,60 @@ keep their requests by view ID. Once selection reports which models needed
 pages in a layer, unrelated updates stop invalidating that layer. Refreshes
 use the existing staggered redraws.
 The feedback mask groups shadow views from the 64th onward, so scenes with many lights may retain extra pages.
+
+## How pages move
+
+A page that arrives can need more room than any gap offers. Making room is
+spread over several frames. All models together move at most `upload_bytes`
+per frame, in addition to the same amount of uploads. The default is 16 MiB.
+A single page larger than the limit still moves in one frame. Everything that
+is loaded stays drawable. New pages that don't fit yet wait in memory, and
+their coarser replacements stay visible. Setting `upload_bytes` to zero stops
+moves as well as uploads.
+
+- **Growing:** Once the wanted pages would fill more than seven eighths of the
+  buffer, a new one is filled in the background with 25% to spare. Pages keep
+  their offsets, so the switch only changes bindings. This starts when a view
+  asks for the pages, often before they arrive.
+- **Packing:** A buffer at the binding limit can't grow, and a large page can
+  also miss every gap in a smaller one. Then the fewest possible bytes move
+  within the buffer to join neighbouring gaps. Later pages wait their turn, so
+  a large page isn't passed over.
+- **Shrinking:** A buffer shrinks after 120 updates in a row in which the wanted
+  pages would fill less than half. Asking for more pages cancels it at once.
+
+Both buffers exist while one grows or shrinks. Packing uses a small temporary
+buffer. `resident_bytes` counts the temporary memory until the GPU is done with
+it, so the figure can briefly exceed the budget. New loads wait during that
+time instead of dropping other detail. The spare room in the current buffer
+isn't counted. `LodModelStats::streaming` lists it all in
+`triangle_buffer_bytes`, together with totals of moved bytes and how often
+buffers grew, shrank or packed.
+
+Some work still depends on the size of the model. Each frame with arrivals or
+evictions goes once through the model's list of pages and meshlets on the CPU.
+Switching buffers creates new bindings for every mesh of the model.
+
+### Moves in Ridge
+
+These counts are from one run of each [camera path](#replay-a-camera-path) at
+1920 × 1080, with files in memory, on the M1 Max. MB means a million bytes.
+"Before" copied all loaded pages at once. Both versions loaded the same pages
+within 0.3%, and jumps settled in 16 to 26 frames either way.
+
+| Path | Frames with moves | Most moved in a frame, MB | Moved in total, MB | Grown / shrunk / packed | Peak page buffers, MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Jumps | 63 → 4 | 24.0 → 11.2 | 653 → 30 | 60 / 15 / 1 → 3 / 0 / 0 | 85.9 → 102.5 |
+| Turns | 35 → 2 | 25.4 → 16.8 | 275 → 28 | 25 / 10 / 0 → 1 / 0 / 0 | 88.6 → 101.7 |
+| Flight | 29 → 33 | 41.8 → 16.8 | 318 → 272 | 20 / 10 / 1 → 23 / 3 / 0 | 111.5 → 131.4 |
+| Jumps, 192 MiB budget | 62 → 4 | 23.7 → 11.2 | 658 → 30 | 61 / 15 / 0 → 3 / 0 / 0 | 87.7 → 89.5 |
+
+The price is memory. Buffers keep their size for longer, and both buffers exist
+for several frames instead of one. The slow flight gains the least, because the
+wanted pages increase a little at a time and the buffers grow in many small
+steps.
+
+**No frame times have been measured for this change yet.**
 
 ## Choices and caveats
 
@@ -89,7 +141,8 @@ The machine never reached the quiet conditions in #39. Another renderer
 used about one CPU core, background GPU activity was 9–19%, and backup
 software was active during earlier runs. These are single-run diagnostics
 for finding regressions. They cannot establish a speedup. These runs precede
-two review fixes that reuse free gaps and skip unrelated shadow updates. The table gives
+two review fixes that reuse free gaps and skip unrelated shadow updates, and
+the limit on [moving pages](#how-pages-move). The table gives
 whole-frame GPU median / p95 / maximum in ms over 32 settled frames.
 
 | Configuration | Overlook | Pines | Settling after jump to Pines | Slowest GPU frame during jump |
@@ -143,3 +196,18 @@ gtimeout 240 target/release/examples/ridge --wooded --paused --no-hud \
 Set `LODLETS_PAGE_TRIALS` to an empty directory when running `pages` to
 save all three sets of repacked files. Place a set in `bakes/ridge` under
 a separate `--root` with the same tree assets.
+
+### Replay a camera path
+
+`--replay` moves the camera along fixed paths after the last view. Each path has
+480 frames. `flight` goes from Overlook to Pines and back, `turns` makes quick
+half turns in the pines, and `jumps` alternates between the two views every 48
+frames. Every path writes a CSV file with one line per frame: CPU and GPU time,
+bytes loaded and moved, why buffers changed, memory and missing pages. Add
+`--in-memory` to leave out the time for reading the disk.
+
+```sh
+gtimeout 200 target/release/examples/ridge --wooded --paused --no-hud \
+    --size 1920x1080 --view overlook --in-memory \
+    --replay jumps,turns,flight --capture /tmp/ridge-replay
+```

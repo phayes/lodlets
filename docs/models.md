@@ -958,8 +958,9 @@ fn limit(mut settings: ResMut<LodModelSettings>) {
 - Studio and `LodModelStats::streaming` show loaded, wanted and missing pages.
   `coarse_parts` includes requests for which only a coarser fallback is available.
   A count that stays high can signal a tight budget. `resident_bytes` includes
-  reservations and the small texture retained under its replacement. Alignment,
-  buffer growth, uploads and previously submitted frames can raise peak memory.
+  reservations, the small texture retained under its replacement and temporary
+  buffers for [moving triangle pages](triangle-pages.md#how-pages-move). Alignment,
+  spare room in buffers, uploads and previously submitted frames can raise peak memory.
 
 To choose a policy on the first load of an asset path, use Bevy's loader settings.
 All handles for that path share the asset and its first settings. Regenerate

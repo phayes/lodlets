@@ -19,6 +19,7 @@ mod file;
 mod knot;
 #[path = "../native/mod.rs"]
 mod native;
+mod pages;
 mod shadows;
 mod streaming;
 mod triangles;
@@ -52,12 +53,19 @@ fn program() -> Result<Program> {
     compile(SHADERS, "package::triangles")
 }
 
-fn pipelines(device: &w::Device, meshlets: Program) -> Result<Pipelines> {
-    let formats = Formats {
+fn formats() -> Formats {
+    Formats {
         colors: vec![COLOR],
         depth: DEPTH,
         words: [0; 2],
-    };
+    }
+}
+
+fn pipelines(device: &w::Device, meshlets: Program) -> Result<Pipelines> {
+    Ok(Pipelines::new(device, formats(), programs(meshlets)?))
+}
+
+fn programs(meshlets: Program) -> Result<Programs> {
     let voxels = VoxelProgram {
         source: compile(SHADERS, "package::volume")?.source,
         vertex: "vertex",
@@ -69,16 +77,12 @@ fn pipelines(device: &w::Device, meshlets: Program) -> Result<Pipelines> {
     };
     let mut far = meshlets.clone();
     far.always_fades = true;
-    Ok(Pipelines::new(
-        device,
-        formats,
-        Programs {
-            placements: None,
-            meshlets,
-            voxels,
-            far,
-        },
-    ))
+    Ok(Programs {
+        placements: None,
+        meshlets,
+        voxels,
+        far,
+    })
 }
 
 // Build a one-part fixture directly so tests can supply custom buffers and simulate eviction.

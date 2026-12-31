@@ -8,7 +8,7 @@
 //! 4. Call [`Streamer::update`] once per frame, before drawing.
 use crate::buffer::binding_limit;
 use crate::draw::{
-    pages::{self, Geometry},
+    pages::{self, Geometry, Work},
     textures::Chain,
 };
 use crate::voxels::{
@@ -66,6 +66,9 @@ pub struct Settings {
     pub memory_bytes: u64,
     /// Bytes to hand to the GPU per frame. The default is 16 MiB. Levels are never
     /// split up, so a frame can exceed this with a single large one. Zero stops all uploads.
+    ///
+    /// Making room for new triangles can require moving loaded ones. Up to this many bytes are
+    /// moved per frame in addition to the uploads. Detail that needs the room waits meanwhile.
     pub upload_bytes: u64,
     /// How many levels to load at the same time, at least one. The default is 32.
     pub jobs: usize,
@@ -283,6 +286,8 @@ pub struct Streamer {
     fixed: Memory,
     /// Memory of voxels that can be dropped, or are being loaded.
     streamed: Memory,
+    /// Memory of temporary buffers that make room for triangle pages.
+    moving: Memory,
 }
 
 struct State {
@@ -308,6 +313,16 @@ struct Model {
 }
 
 impl Model {
+    /// Bytes of all pages that are loaded or should be, without the pinned ones.
+    fn page_bytes(&self) -> u64 {
+        let parts = self.parts.iter().flatten();
+        let pages = parts.filter_map(|part| match &part.stored {
+            Stored::Page(page) if part.loaded == 0 || part.target == 0 => Some(page.gpu_bytes()),
+            _ => None,
+        });
+        pages.sum()
+    }
+
     /// A parent that is waiting to retry must have room to restart. Otherwise a full
     /// queue of children waiting for that parent could block the retry indefinitely.
     fn can_start(&self, p: usize) -> bool {
@@ -405,13 +420,15 @@ impl Streamer {
             spawn: spawn.unwrap_or_else(threads),
             fixed: Memory::default(),
             streamed: Memory::default(),
+            moving: Memory::default(),
         }
     }
 
-    /// GPU bytes reserved for all models, including loads in progress. Excludes unused
-    /// space in shared buffers. See [`Settings::memory_bytes`].
+    /// GPU bytes reserved for all models, including loads in progress and temporary buffers for
+    /// moving triangle pages. Excludes unused space in shared buffers. See
+    /// [`Settings::memory_bytes`].
     pub fn bytes(&self) -> u64 {
-        self.fixed.bytes() + self.streamed.bytes()
+        self.fixed.bytes() + self.streamed.bytes() + self.moving.bytes()
     }
 
     pub fn pinned_bytes(&self) -> u64 {
@@ -595,14 +612,22 @@ impl Streamer {
             self.start(state, device, &order, room, settings, spare);
         }
 
+        // Move loaded pages under a limit of their own, so that neither moves nor uploads can
+        // hold up the other for long.
         let mut buffers = 0;
+        let mut work = Work {
+            stats: &mut state.stats,
+            moving: &self.moving,
+            most: settings.upload_bytes,
+            done: 0,
+        };
         for model in state.models.values() {
             if let Some(g) = model.geometry.upgrade() {
-                buffers += g.flush(&mut state.stats);
+                buffers += g.flush(&mut work, g.pinned + model.page_bytes());
             }
         }
         let mut stats = state.stats;
-        stats.triangle_buffer_bytes = buffers;
+        stats.triangle_buffer_bytes = buffers + self.moving.bytes();
         for model in state.models.values() {
             stats.pages_loaded += model.pinned_pages;
             stats.pages_wanted += model.pinned_pages;
@@ -703,6 +728,11 @@ impl Streamer {
                 || compressed + unread > settings.compressed_bytes
             {
                 break;
+            }
+            // Wait for a temporary buffer to go instead of dropping detail to fit next to it.
+            let moving = self.moving.bytes();
+            if moving > 0 && self.streamed.bytes() + moving + cost > room {
+                return;
             }
             while self.streamed.bytes() + cost > room {
                 // Frames can hold on to dropped voxels a little longer. Try again later.
@@ -969,6 +999,13 @@ impl State {
             if most == 0 || (sent > 0 && sent + bytes > most) {
                 break;
             }
+            // Keep a page that has no room yet. Its coarser replacement stays visible.
+            if matches!(part.stored, Stored::Page(_))
+                && let Some(g) = &geometry
+                && !g.place(p - g.feedback.first)
+            {
+                continue;
+            }
             let Some(mut job) = part.job.take() else {
                 continue;
             };
@@ -985,7 +1022,7 @@ impl State {
                 }
                 Stored::Page(_) => {
                     let g = geometry.unwrap();
-                    g.change(p - g.feedback.first, Some((buffer, memory)));
+                    g.load(p - g.feedback.first, buffer, memory);
                     0
                 }
                 Stored::Texture(chain) => {
@@ -1004,14 +1041,9 @@ impl State {
         let mut spare = vec![];
         let mut pressure = HashMap::new();
         for (&id, model) in &self.models {
-            let mut bytes = 0;
+            let bytes = model.page_bytes();
             for (p, part) in model.parts.iter().enumerate() {
                 let Some(part) = part else { continue };
-                if let Stored::Page(page) = &part.stored
-                    && (part.loaded == 0 || part.target == 0)
-                {
-                    bytes += page.gpu_bytes();
-                }
                 for level in part.loaded..part.target {
                     if part.bytes(level) > 0 {
                         spare.push((self.clock - part.used[level], id, p, Reverse(level)));
@@ -1059,7 +1091,7 @@ impl State {
             (Stored::Voxels(_), Some(voxels)) => replace(&voxels, p, level, None),
             (Stored::Page(_), Some(_)) => {
                 if let Some(g) = geometry {
-                    g.change(p - g.feedback.first, None);
+                    g.evict(p - g.feedback.first);
                 }
                 1
             }
