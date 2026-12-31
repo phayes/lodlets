@@ -511,3 +511,64 @@ fn leaves() -> Source {
     }
     Source::single(vertices, faces, Material::opaque(Vec3::ONE))
 }
+
+#[test]
+fn clipped_cards_match_reference_at_odd_and_extreme_sample_counts() {
+    let mut source = cards(true, false);
+    source.materials[0].double_sided = false;
+    // Mirroring changes projected winding, but the visible side in mesh space stays the same.
+    source.placements[0].transform =
+        Mat4::from_translation(Vec3::X) * Mat4::from_scale(Vec3::new(-1., 1., 1.));
+    let scene = source.prepare().unwrap();
+    for samples in [1, 3, 8, 17, 32] {
+        let s = Settings {
+            samples,
+            solid: false,
+            ..settings()
+        };
+        let level = scene.cpu_level(grid(), s).unwrap();
+        assert_eq!(level.words(), scene.ray_level(grid(), s).unwrap().words());
+    }
+}
+
+#[test]
+fn boundary_faces_have_one_owner_even_in_crowded_cells() {
+    let mut source = cards(true, false);
+    source.meshes[0] = quad(1., 0);
+    source.meshes[1] = quad(1., 1);
+    source.materials[0].cutoff = 2.;
+    // Only one of these overlapping copies is opaque.
+    let clear = source.placements[0];
+    source
+        .placements
+        .splice(0..1, std::iter::repeat_n(clear, 120));
+    let s = Settings {
+        solid: false,
+        ..settings()
+    };
+    let scene = source.prepare().unwrap();
+    let level = scene.cpu_level(grid(), s).unwrap();
+    assert_eq!(level.occupied_cells(), [UVec3::Z]);
+    assert_eq!(level.record(UVec3::Z).unwrap()[0], 0xff00);
+    assert_eq!(level.words(), scene.ray_level(grid(), s).unwrap().words());
+}
+
+#[test]
+fn fine_grid_preserves_samples_on_card_edges() {
+    let mut source = cards(false, false);
+    source.placements.push(Placement {
+        mesh: 0,
+        transform: Mat4::from_translation(Vec3::new(1.2, 0.1, 0.6)),
+        color: None,
+    });
+    let p = source.prepare().unwrap();
+    let grid = p.grid(0.008).unwrap();
+    let s = settings();
+    let level = p.cpu_level(grid, s).unwrap();
+    let reference = p.ray_level(grid, s).unwrap();
+    // One jittered sample in this column lands exactly on x = 1 in model space.
+    // Rounded grid coordinates previously lost that sample.
+    let cell = UVec3::new(125, 25, 0);
+    assert!(reference.record(cell).is_some());
+    assert_eq!(level.rate(cell, Vec3::Z), reference.rate(cell, Vec3::Z));
+}

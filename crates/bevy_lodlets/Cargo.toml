@@ -24,7 +24,7 @@ lodlets_wesl.workspace = true
 wesl = { version = "=0.6.0", features = ["naga-ext"] }
 
 [dev-dependencies]
-lodlets = { workspace = true, features = ["import", "parallel"] }
+lodlets = { workspace = true, features = ["import", "parallel", "cpu-meshlets"] }
 naga = { version = "=31.0.0", features = ["wgsl-in"] }
 bevy = { git = "https://github.com/phayes/bevy", rev = "0d6522963eb9752b6ba672fc47981068610a3aa1", default-features = false, features = [
     "default_app", "multi_threaded", "bevy_winit", "x11", "bevy_anti_alias", "bevy_post_process",

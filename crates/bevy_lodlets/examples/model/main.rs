@@ -37,6 +37,7 @@ use bevy_lodlets::{
     ShowRepresentations, SkipHiddenMeshlets,
 };
 use clap::Parser;
+use lodlets::cpu::CpuBaker;
 use lodlets::{ModelConfig, ModelFile, ModelLayout, ModelPlan, SourceModel};
 use lodlets_wgpu::ModelBaker;
 use std::{
@@ -208,22 +209,28 @@ fn make(
         return Ok((file.into(), Bounds(low, high)));
     }
 
-    let baker = ModelBaker::new(device, queue)?;
     let start = Instant::now();
-    let (import, config) = if args.grow {
+    let result = if args.grow {
+        let baker = ModelBaker::new(device, queue)?;
         let tree = grow::tree(device, queue)?;
-        (baker.importer().start(tree)?, grow::config())
+        let source = baker.importer().start(tree)?.finish()?;
+        let config = grow::config();
+        let plan = ModelPlan::new(&source.scene, &config)?;
+        let model = baker.bake(&source, &plan, &config)?;
+        let bounds = Bounds::new(&model.layout);
+        (model.into(), bounds)
     } else {
         let config = ModelConfig::from_yaml(sample::CONFIG)?;
-        let model = SourceModel::from_gltf(&sample::file(), None, &config)?;
-        (baker.importer().upload(&model)?, config)
+        let bytes = sample::file();
+        let source = SourceModel::from_gltf(&bytes, None, &config)?;
+        let plan = ModelPlan::new(&source.scene, &config)?;
+        let file =
+            CpuBaker::default().bake(&source, &plan, &config, config.fingerprint(&bytes)?)?;
+        let bounds = Bounds::new(file.layout());
+        (file.into(), bounds)
     };
-    let source = import.finish()?;
-    let plan = ModelPlan::new(&source.scene, &config)?;
-    let model = baker.bake(&source, &plan, &config)?;
     println!("Baked in {:.0} ms", 1e3 * start.elapsed().as_secs_f64());
-    let bounds = Bounds::new(&model.layout);
-    Ok((model.into(), bounds))
+    Ok(result)
 }
 
 /// Spawn the finished model or exit with an error if loading or baking failed.

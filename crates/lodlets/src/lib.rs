@@ -1,8 +1,11 @@
 //! Plan models, bake voxels, read and write [`.lodlets`](ModelFile) files and make LOD decisions without a device.
 //! [`SourceModel`] holds authored geometry. [`Scene`] tracks placed objects between frames.
+//! Enable `cpu-meshlets` to bake a complete model with `cpu::CpuBaker`.
 //! Enable `import` to load glTF and YAML, or `parallel` to bake on multiple CPU threads.
 pub mod bounds;
 mod config;
+#[cfg(feature = "cpu-meshlets")]
+pub mod cpu;
 pub mod file;
 mod fingerprint;
 pub mod handoff;

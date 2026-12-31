@@ -5,7 +5,7 @@ app, add these dependencies.
 
 ```toml
 [dependencies]
-lodlets = { path = "../lodlets/crates/lodlets" }
+lodlets = { path = "../lodlets/crates/lodlets", features = ["cpu-meshlets"] }
 glam = "0.34"
 anyhow = "1"
 ```
@@ -36,6 +36,33 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
+## Bake a complete model
+
+Enable `cpu-meshlets` for the complete CPU baker. Voxel-only baking also works
+without that feature. Use `import` to load glTF and YAML and `parallel` to
+use Rayon. Pass the same config to import, planning and baking.
+
+```rust
+pub fn bake_model(
+    model: &lodlets::SourceModel,
+    config: &lodlets::ModelConfig,
+    identity: &[u8],
+) -> anyhow::Result<ModelFile> {
+    let plan = lodlets::ModelPlan::new(&model.scene, config)?;
+    let fingerprint = config.fingerprint(identity)?;
+    lodlets::cpu::CpuBaker::Rust.bake(model, &plan, config, fingerprint)
+}
+```
+
+Use `lodlets::file_identity(path)?` with `import`, or supply bytes identifying
+every input of a generated model. Recompute the identity when any input changes.
+With `parallel`, the default is `CpuBaker::RustParallel`. It splits work within
+large surfaces and disables meshoptimizer’s per-surface work and memory limits.
+Choose `CpuBaker::Rust` to retain those limits. That is also the default
+when `parallel` is disabled.
+`CpuBaker::Native` with `native-meshopt` builds the C++ meshoptimizer library
+through the `meshopt` crate. Both produce the same file format.
+
 ## Read and write `.lodlets` files
 
 Use `model.save(path)` and `ModelFile::read(path)` on disk, or `model.write(out)`
@@ -51,7 +78,7 @@ Inspect `layout()`, `vertices()`, `colors()`, `lods()`, `voxels()` and `images()
 or assemble a model from baked data with `ModelFile::new`. Rust validates
 the meshlet hierarchy, table and stream sizes. It preserves the compressed
 triangle lists so you can rewrite the file without unpacking them.
-Building and unpacking meshlets use [the wgpu toolkit](renderer.md).
+[The wgpu toolkit](renderer.md) unpacks these lists for drawing.
 
 For large files, [open a range source](renderer.md#load-a-model) with
 `ModelFile::open`. It reads the meshlets and coarse voxels up front. Fetch a

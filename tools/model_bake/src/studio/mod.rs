@@ -12,12 +12,10 @@ use bevy::{
     ecs::system::NonSendMarker,
     pbr::{DefaultOpaqueRendererMethod, wireframe::WireframePlugin},
     prelude::*,
-    render::renderer::{RenderDevice, RenderQueue},
     window::{WindowCloseRequested, WindowResizeConstraints},
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass};
 use document::{Baked, Document};
-use lodlets_wgpu::ModelBaker;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use std::{
     path::{Path, PathBuf},
@@ -90,7 +88,7 @@ enum Action {
 
 enum Finished {
     Loaded(Box<Document>),
-    Baked(ModelBaker, Baked),
+    Baked(Baked),
     Exported(PathBuf),
 }
 
@@ -110,7 +108,6 @@ struct Studio {
     groups_id: u64,
     action: Option<Action>,
     job: Option<Job>,
-    baker: Option<ModelBaker>,
     error: Option<String>,
     status: String,
 }
@@ -160,8 +157,7 @@ impl Studio {
                 self.status.clear();
                 self.doc = Some(doc);
             }
-            Finished::Baked(baker, baked) => {
-                self.baker = Some(baker);
+            Finished::Baked(baked) => {
                 if !baked.can_switch {
                     self.view.handoff = default();
                 }
@@ -204,7 +200,7 @@ impl Studio {
             == MessageDialogResult::Yes
     }
 
-    fn act(&mut self, action: Action, device: &RenderDevice, queue: &RenderQueue) -> Result<()> {
+    fn act(&mut self, action: Action) -> Result<()> {
         let dialog = || FileDialog::new().add_filter("Models", &["glb", "gltf", "lodlets"]);
         if matches!(action, Action::Browse) {
             self.action = dialog().pick_file().map(Action::Open);
@@ -289,16 +285,7 @@ impl Studio {
                 let src =
                     Context::context(src, "Locate the glTF original to bake this model")?.clone();
                 let recipe = doc.recipe.clone();
-                let baker = self.baker.clone();
-                let (device, queue) = (device.clone(), queue.clone());
-                self.start("Baking", move || {
-                    let baker = match baker {
-                        Some(b) => b,
-                        None => ModelBaker::new(device.wgpu_device(), &queue)?,
-                    };
-                    let baked = src.bake(&baker, &recipe)?;
-                    Ok(Finished::Baked(baker, baked))
-                });
+                self.start("Baking", move || src.bake(&recipe).map(Finished::Baked));
             }
             Action::Export => {
                 ensure!(doc.can_export(), "Bake the edited recipe first");
@@ -332,8 +319,6 @@ impl Studio {
 fn work(
     _main: NonSendMarker,
     mut studio: ResMut<Studio>,
-    device: Res<RenderDevice>,
-    queue: Res<RenderQueue>,
     mut dropped: MessageReader<FileDragAndDrop>,
     mut close: MessageReader<WindowCloseRequested>,
     mut exit: MessageWriter<AppExit>,
@@ -358,7 +343,7 @@ fn work(
             if studio.discard() {
                 exit.write(AppExit::Success);
             }
-        } else if let Err(error) = studio.act(action, &device, &queue) {
+        } else if let Err(error) = studio.act(action) {
             studio.error = Some(format!("{error:#}"));
         }
     }

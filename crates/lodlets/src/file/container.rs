@@ -20,7 +20,7 @@ const STEP: usize = 64 << 20;
 /// Sections shorter than this are never compressed.
 const SMALL: usize = 4 << 10;
 /// Zstandard level. Higher levels take much longer and save little.
-const EFFORT: i32 = 9;
+const EFFORT: i32 = 3;
 
 /// A section to write.
 pub struct Content<'a> {
@@ -88,7 +88,13 @@ pub fn write<'a>(
     mut out: impl Write,
 ) -> Result<()> {
     // Compress everything first, because the table comes before the data.
-    let packed = contents.into_iter().map(|content| {
+    #[cfg(feature = "parallel")]
+    use rayon::prelude::*;
+    #[cfg(feature = "parallel")]
+    let contents = contents.into_iter().collect::<Vec<_>>().into_par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let contents = contents.into_iter();
+    let packed = contents.map(|content| {
         let packed = pack(&content.bytes)?;
         Ok((content, packed))
     });

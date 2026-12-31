@@ -430,7 +430,13 @@ impl ModelFile {
     /// Writes a complete `.lodlets` file. Returns an error if an image can't be encoded, or if
     /// some voxels are still in another file, as after [`Self::open`].
     pub fn write(&self, out: impl Write) -> Result<()> {
-        let fixed = Self::sections(&self.layout).into_iter();
+        let fixed = Self::sections(&self.layout);
+        #[cfg(feature = "parallel")]
+        use rayon::prelude::*;
+        #[cfg(feature = "parallel")]
+        let fixed = fixed.into_par_iter();
+        #[cfg(not(feature = "parallel"))]
+        let fixed = fixed.into_iter();
         let fixed = fixed.map(|(kind, index)| {
             Ok(Content {
                 kind: kind as u32,

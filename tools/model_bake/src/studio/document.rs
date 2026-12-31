@@ -3,11 +3,11 @@ use super::parts::{Grouping, Index};
 use anyhow::{Context, Result, ensure};
 use bevy::prelude::Vec3;
 use bevy_lodlets::LodModelAsset;
+use lodlets::cpu::CpuBaker;
 use lodlets::{
     ModelConfig, ModelFile, ModelPlan, ModelScene, Policy, SourceModel, TagPolicy, Use,
     file_identity,
 };
-use lodlets_wgpu::ModelBaker;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -72,7 +72,7 @@ impl Original {
         })
     }
 
-    pub fn bake(&self, baker: &ModelBaker, config: &ModelConfig) -> Result<Baked> {
+    pub fn bake(&self, config: &ModelConfig) -> Result<Baked> {
         let fingerprint = config.fingerprint(&self.identity)?;
         // keep_uvs changes which attributes the importer reads.
         let reimported;
@@ -87,7 +87,7 @@ impl Original {
             &self.model
         };
         let plan = ModelPlan::new(&model.scene, config)?;
-        let file = crate::bake_model(baker, model, &plan, config, fingerprint)?;
+        let file = CpuBaker::default().bake(model, &plan, config, fingerprint)?;
         Ok(Baked::new(file))
     }
 }

@@ -25,7 +25,7 @@ pub struct TagOptions {
 pub struct BakeOptions {
     /// Cell edges in source units, finest first. Double the edge at each mip.
     pub edges: Vec<f32>,
-    /// A square grid of strata per axis, for 3 × samples_per_axis² rays per cell.
+    /// A square grid of strata per axis, for 3 × samples_per_axis² samples per cell.
     pub samples_per_axis: u32,
     pub seed: u32,
     /// Make every voxel opaque and leave out some of the thin ones. See [`Settings::solid`].

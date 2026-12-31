@@ -11,6 +11,12 @@ struct Pixels {
 }
 
 fn linear(value: u8) -> f32 {
+    static VALUES: std::sync::LazyLock<[f32; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|i| decode_srgb(i as u8)));
+    VALUES[value as usize]
+}
+
+fn decode_srgb(value: u8) -> f32 {
     let x = f32::from(value) / 255.;
     if x <= 0.04045 {
         x / 12.92
@@ -20,7 +26,7 @@ fn linear(value: u8) -> f32 {
 }
 
 impl Pixels {
-    fn new(image: &Image, convert: impl Fn([u8; 4]) -> Vec4) -> Result<Self> {
+    fn new(image: &Image, convert: impl Fn([u8; 4]) -> Vec4 + Sync) -> Result<Self> {
         let size = UVec2::new(image.width, image.height);
         ensure!(
             size.min_element() > 0
@@ -28,9 +34,15 @@ impl Pixels {
             "an image has the wrong number of pixels"
         );
         let values = image.rgba.as_chunks::<4>().0;
+        #[cfg(feature = "parallel")]
+        use rayon::prelude::*;
+        #[cfg(feature = "parallel")]
+        let values = values.par_iter().with_min_len(16384);
+        #[cfg(not(feature = "parallel"))]
+        let values = values.iter();
         Ok(Self {
             size,
-            values: values.iter().map(|&p| convert(p)).collect(),
+            values: values.map(|&p| convert(p)).collect(),
         })
     }
 
@@ -175,9 +187,17 @@ impl SourceModel {
             .into_iter()
             .flatten()
             .fold(UVec2::ONE, |size, p| size.max(p.size));
-        let texels = (0..size.y)
-            .flat_map(|y| (0..size.x).map(move |x| UVec2::new(x, y)))
-            .map(|at| {
+        let pixels = 0..size.x as usize * size.y as usize;
+        #[cfg(feature = "parallel")]
+        use rayon::prelude::*;
+        #[cfg(feature = "parallel")]
+        let pixels = pixels.into_par_iter().with_min_len(16384);
+        let texels = pixels
+            .map(|index| {
+                let at = UVec2::new(
+                    (index % size.x as usize) as u32,
+                    (index / size.x as usize) as u32,
+                );
                 let rgba = colors
                     .as_ref()
                     .map_or(Vec4::ONE, |p| p.resample(at, size, *wrap, *smooth));

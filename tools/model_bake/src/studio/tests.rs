@@ -390,6 +390,23 @@ fn compare_representations(app: &mut App, image: &Handle<Image>) {
         assert_eq!(stats.camera_cells > 0, voxels, "{name}: {stats:?}");
         assert!(stats.camera_cells < stored_cells, "{name}: {stats:?}");
     }
+    // Review the silhouette and gaps in the foliage at a common distance
+    // with the material colours and shadows enabled.
+    if std::env::var_os("LODLETS_STUDIO_CAPTURE").is_some() {
+        for (name, baked, mode) in [
+            ("distant-original", false, Auto),
+            ("distant-meshlets", true, Mesh),
+            ("distant-voxels", true, Voxels),
+        ] {
+            let mut studio = app.world_mut().resource_mut::<Studio>();
+            studio.view = original.clone();
+            studio.view.radius *= 3.;
+            studio.view.baked = baked;
+            studio.view.paint = false;
+            studio.view.handoff = mode;
+            picture(app, image, name);
+        }
+    }
     app.world_mut().resource_mut::<Studio>().view = original;
 }
 

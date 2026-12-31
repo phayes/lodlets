@@ -4,9 +4,12 @@ mod studio;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
+use lodlets::cpu::CpuBaker;
 use lodlets::{ModelConfig, ModelFile, ModelPlan, SourceModel, file_identity};
+#[cfg(feature = "gpu")]
 use lodlets_wgpu::ModelBaker;
-use lodlets_wgpu::bake::GpuBaker;
+#[cfg(feature = "gpu")]
+mod gpu;
 use std::{
     collections::HashMap,
     fs,
@@ -31,6 +34,29 @@ enum Command {
     Bake(Bake),
 }
 
+#[derive(Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
+enum Backend {
+    /// Rasterise triangles and build meshlets in Rust.
+    Cpu,
+    /// Parallelise individual surfaces without meshoptimizer memory or work limits.
+    CpuParallel,
+    /// Use the native meshoptimizer library for meshlets.
+    #[cfg(feature = "native-meshopt")]
+    Native,
+    /// Build meshlets on the CPU and bake voxel fields on the GPU.
+    #[cfg(feature = "gpu")]
+    Hybrid,
+    /// Use the device baker for both meshlets and voxels.
+    #[cfg(feature = "gpu")]
+    Gpu,
+}
+
+#[derive(Default)]
+struct Batch {
+    #[cfg(feature = "gpu")]
+    device: Option<ModelBaker>,
+}
+
 #[derive(clap::Args)]
 struct Bake {
     /// Pass .glb or .gltf files or folders containing them. Subfolders are skipped.
@@ -49,8 +75,11 @@ struct Bake {
     /// Rebuild even up-to-date models.
     #[arg(long)]
     force: bool,
-    /// Use compute shaders for ray tracing. Add --force to rebuild up-to-date files
-    /// because changing this option alone leaves them current.
+    /// Choose the baker. Defaults to cpu-parallel. Use --force to compare current outputs.
+    #[arg(long, value_enum)]
+    backend: Option<Backend>,
+    /// Select the GPU baker with compute shaders for ray tracing.
+    #[cfg(feature = "gpu")]
     #[arg(long)]
     no_ray_tracing: bool,
 }
@@ -81,7 +110,15 @@ fn main() -> ExitCode {
 fn run(args: &Bake) -> Result<()> {
     let jobs = jobs(&args.models, args.output.as_deref())?;
     let shared = args.config.as_deref().map(settings).transpose()?;
-    let mut baker = None;
+    #[cfg(feature = "gpu")]
+    ensure!(
+        !args.no_ray_tracing
+            || args
+                .backend
+                .is_none_or(|b| matches!(b, Backend::Gpu | Backend::Hybrid)),
+        "--no-ray-tracing requires the GPU baker"
+    );
+    let mut baker = Batch::default();
     let mut failed = 0;
     for job in &jobs {
         println!("{}", job.model.display());
@@ -161,12 +198,7 @@ fn settings(path: &Path) -> Result<ModelConfig> {
     ModelConfig::from_yaml(&text).with_context(|| format!("invalid settings in {}", path.display()))
 }
 
-fn bake(
-    args: &Bake,
-    job: &Job,
-    shared: Option<&ModelConfig>,
-    baker: &mut Option<ModelBaker>,
-) -> Result<()> {
+fn bake(args: &Bake, job: &Job, shared: Option<&ModelConfig>, _batch: &mut Batch) -> Result<()> {
     let (config, from) = match shared {
         Some(config) => (config.clone(), args.config.clone()),
         None => ModelConfig::for_model(&job.model)?,
@@ -196,13 +228,41 @@ fn bake(
         return Ok(());
     }
 
-    // Open the GPU on the first actual bake and reuse it for later models.
-    if baker.is_none() {
-        *baker = Some(open(!args.no_ray_tracing)?);
+    let backend = args.backend.unwrap_or(Backend::CpuParallel);
+    #[cfg(feature = "gpu")]
+    let backend = if args.no_ray_tracing && args.backend.is_none() {
+        Backend::Gpu
+    } else {
+        backend
+    };
+    #[cfg(feature = "gpu")]
+    if matches!(backend, Backend::Gpu | Backend::Hybrid) && _batch.device.is_none() {
+        _batch.device = Some(gpu::open(!args.no_ray_tracing)?);
     }
-    let baker = baker.as_ref().unwrap();
     let start = Instant::now();
-    let file = bake_model(baker, &model, &plan, &config, fingerprint)?;
+    let bake = |baker: CpuBaker| baker.bake(&model, &plan, &config, fingerprint);
+    let file = match backend {
+        Backend::Cpu => bake(CpuBaker::Rust),
+        Backend::CpuParallel => bake(CpuBaker::RustParallel),
+        #[cfg(feature = "native-meshopt")]
+        Backend::Native => bake(CpuBaker::Native),
+        #[cfg(feature = "gpu")]
+        Backend::Hybrid => gpu::hybrid(
+            _batch.device.as_ref().unwrap(),
+            &model,
+            &plan,
+            &config,
+            fingerprint,
+        ),
+        #[cfg(feature = "gpu")]
+        Backend::Gpu => gpu::bake(
+            _batch.device.as_ref().unwrap(),
+            &model,
+            &plan,
+            &config,
+            fingerprint,
+        ),
+    }?;
     let time = start.elapsed().as_secs_f32();
 
     if let Some(folder) = job.output.parent() {
@@ -221,19 +281,6 @@ fn bake(
     Ok(())
 }
 
-/// Both the interactive preview and the batch command use the saved representation.
-fn bake_model(
-    baker: &ModelBaker,
-    model: &SourceModel,
-    plan: &ModelPlan,
-    config: &ModelConfig,
-    fingerprint: [u8; 16],
-) -> Result<ModelFile> {
-    let uploaded = baker.importer().upload(model)?.finish()?;
-    let gpu = baker.bake(&uploaded, plan, config)?;
-    baker.read(&gpu, fingerprint)
-}
-
 /// Only a readable, valid model file with a matching fingerprint counts as current.
 fn is_current(output: &Path, fingerprint: [u8; 16]) -> bool {
     match ModelFile::read(output) {
@@ -243,25 +290,6 @@ fn is_current(output: &Path, fingerprint: [u8; 16]) -> bool {
             false
         }
     }
-}
-
-fn open(ray_tracing: bool) -> Result<ModelBaker> {
-    let options = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    let adapter = wgpu::Instance::new(options).request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    });
-    let adapter = pollster::block_on(adapter).context("no suitable GPU")?;
-    let options = GpuBaker::device_options(&adapter, ray_tracing);
-    let (device, queue) = pollster::block_on(adapter.request_device(&options))?;
-    let baker = ModelBaker::new(&device, &queue)?;
-    let rays = if baker.uses_ray_tracing() {
-        "on"
-    } else {
-        "off"
-    };
-    println!("  GPU: {}, ray tracing {rays}", adapter.get_info().name);
-    Ok(baker)
 }
 
 #[cfg(test)]

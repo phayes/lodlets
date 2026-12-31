@@ -72,6 +72,11 @@ impl ModelBaker {
         &self.importer
     }
 
+    /// Reuse this device for just the voxel portion of a CPU model bake.
+    pub fn voxel_baker(&self) -> &GpuBaker {
+        &self.voxels
+    }
+
     /// Returns whether bakes trace rays in hardware.
     pub fn uses_ray_tracing(&self) -> bool {
         self.voxels.uses_ray_tracing()

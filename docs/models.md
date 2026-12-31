@@ -36,7 +36,7 @@ cargo run --release --example model
 cargo run --release --example model -- --grow
 ```
 
-The first bakes a small bush and a rock from a glTF file made in memory. The second grows a
+The first bakes a small bush and a rock on the CPU from a glTF file made in memory. The second grows a
 tree with a compute shader, then bakes and draws it without copying it to the CPU.
 
 Press **S** to zoom out and **W** to zoom in. Press **C** to show meshlets in orange, voxels
@@ -61,7 +61,8 @@ cargo run --locked -p lodlets_cli -- studio target/sample/bush.glb
 ```
 
 To install the command, use `cargo install --locked --path tools/model_bake`.
-For the batch baker alone, add `--no-default-features`.
+For the batch baker alone, add `--no-default-features`. Studio bakes on a CPU
+worker and uses the GPU for the preview.
 
 1. **Inspect the original.** The left panel opens with **Parts** grouped **By Material**.
    You can also group by object, mesh, explicit tag or rule.
@@ -364,12 +365,43 @@ Then bake one model, or a folder of them:
 cargo run --release -p lodlets_cli -- bake models/
 ```
 
-This writes `pine.lodlets` beside `pine.glb`. Models that haven't changed are skipped. To
-try this without a model of your own, save the example's:
+This writes `pine.lodlets` beside `pine.glb`. Models that haven't changed are skipped.
+To try this without a model of your own, save the example's files.
 
 ```sh
 cargo run --release --example model -- --save bakes/bush
 ```
+
+#### Choose a baker
+
+The default batch command builds meshlets and rasterises triangles into voxels
+on the CPU. It never requests a graphics adapter. A server can omit Studio,
+wgpu and the GPU baker completely.
+
+```sh
+cargo build --release --locked -p lodlets_cli --no-default-features
+target/release/lodlets bake pine.glb
+```
+
+| `--backend` | What runs | Cargo feature |
+| --- | --- | --- |
+| `cpu` | Rust meshoptimizer port, parallel across surfaces | Always available |
+| `cpu-parallel` (default) | Rust port, also parallel within a surface | Always available |
+| `native` | C++ meshoptimizer through `meshopt`, parallel across surfaces | `native-meshopt`, requires a C++ compiler |
+| `hybrid` | CPU meshlets and GPU voxel fields | `gpu`, included with Studio |
+| `gpu` | The original device baker with ray queries when available | `gpu`, included with Studio |
+
+For a large number of repeated leaves, try `--backend hybrid`. It uploads only
+the voxel parts, then reads their fields back. Explicit GPU and hybrid requests
+require an adapter. The default works with no GPU. Use `--backend cpu` to retain
+the meshoptimizer library’s per-surface memory and work limits. The parallel
+builder lifts these limits to allow multiple workers inside one surface.
+
+Use `RAYON_NUM_THREADS` to limit CPU workers. All CPU choices use the same
+triangle voxeliser. `--no-ray-tracing` selects GPU compute shaders for the
+ray tests and still requires an adapter. Use `--force` to compare backends
+on the same input. The cache identifies the source, recipe and bake version,
+so changing the backend alone keeps an existing result current.
 
 ### 5. Draw it
 
@@ -737,14 +769,14 @@ usual. Low hasn't been timed. To try High, run the example with `--wooded --qual
 
 If a model stays slow close up, raise the `switch` of its tag instead.
 
-| Baking a file | Pine | Linden |
+| Baking a file with the GPU backend | Pine | Linden |
 | --- | ---: | ---: |
 | Time in the baker | 1.5 s | 2.6 s |
 | Time for the whole command | 7.5 s | 8.8 s |
 | Size of the glTF file | 6.9 MB | 76 MB |
 | Size of the `.lodlets` file | 13.4 MB | 120 MB |
 
-The first bake after an update takes longer, because the GPU driver compiles the shaders.
+The first GPU bake after an update can take longer while the driver compiles shaders.
 
 **Baking in a running app makes some frames late.** In an empty scene whose longest frames
 took about 10 ms, baking the example's tree took 0.3 s with frames of up to 50 ms. Baking the

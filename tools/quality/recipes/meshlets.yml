@@ -1,0 +1,2 @@
+meshlets: { max_vertices: 128, max_triangles: 128, group_size: 16 }
+defaults: { lod: [meshlets], grow: 0 }

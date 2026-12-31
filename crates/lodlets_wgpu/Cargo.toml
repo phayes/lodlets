@@ -29,6 +29,6 @@ workgroup = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 twox-hash.workspace = true
-lodlets = { workspace = true, features = ["import", "parallel"] }
+lodlets = { workspace = true, features = ["import", "parallel", "cpu-meshlets"] }
 naga = { version = "=31.0.0", features = ["wgsl-in"] }
 wesl = { version = "=0.6.0", features = ["naga-ext"] }

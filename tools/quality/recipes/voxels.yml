@@ -1,0 +1,2 @@
+voxlets: { edges: [0.05, 0.1, 0.2], samples_per_axis: 8, seed: 1 }
+defaults: { lod: [voxlets], solid: true }

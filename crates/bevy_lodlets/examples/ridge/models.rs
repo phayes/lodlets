@@ -4,17 +4,15 @@ use super::terrain::{self, GROUND_STEPS, Surface as Shape};
 use anyhow::{Context, Result};
 use bevy::{
     color::{Color, ColorToComponents, ColorToPacked},
-    ecs::world::World,
     math::{Mat2, Mat4, Vec2, Vec3, Vec4},
-    render::renderer::{RenderDevice, RenderQueue},
     utils::default,
 };
 use bevy_lodlets::LodModelAsset;
+use lodlets::cpu::CpuBaker;
 use lodlets::{
     Image, Material, Mesh, ModelConfig, ModelFile, ModelPlan, Placement, SourceModel, Surface,
     Vertex, Wrap, file_identity,
 };
-use lodlets_wgpu::ModelBaker;
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
@@ -57,28 +55,22 @@ const SIDE: usize = 16;
 pub struct Library {
     folder: PathBuf,
     trees: PathBuf,
-    device: RenderDevice,
-    queue: RenderQueue,
-    baker: Option<ModelBaker>,
 }
 
 impl Library {
     /// Reads trees from `assets/local/rami` in the folder `root`, and saves models in
     /// `bakes/ridge`.
-    pub fn new(world: &World, root: &Path) -> Result<Self> {
+    pub fn new(root: &Path) -> Result<Self> {
         let folder = root.join("bakes/ridge");
         std::fs::create_dir_all(&folder)?;
         Ok(Self {
             folder,
             trees: root.join("assets/local/rami"),
-            device: world.resource::<RenderDevice>().clone(),
-            queue: world.resource::<RenderQueue>().clone(),
-            baker: None,
         })
     }
 
     /// Returns the tree in this file, with leaves of this linear colour.
-    pub fn tree(&mut self, name: &str, file: &str, leaf: Vec3) -> Result<LodModelAsset> {
+    pub fn tree(&self, name: &str, file: &str, leaf: Vec3) -> Result<LodModelAsset> {
         let path = self.trees.join(file);
         let config = ModelConfig::from_yaml(TREES)?;
         let bark = Color::srgb(0.39, 0.29, 0.205).to_linear().to_vec3();
@@ -111,7 +103,7 @@ impl Library {
     }
 
     /// Returns the ground with its rocks, shrubs and grass.
-    pub fn scenery(&mut self) -> Result<LodModelAsset> {
+    pub fn scenery(&self) -> Result<LodModelAsset> {
         let model = scenery();
         let mut hash = XxHash3_128::new();
         for mesh in &model.meshes {
@@ -131,7 +123,7 @@ impl Library {
     /// Opens a saved model if it was baked from this `identity` with these settings. Otherwise
     /// bakes and saves it first.
     fn get(
-        &mut self,
+        &self,
         name: &str,
         identity: &[u8],
         config: &ModelConfig,
@@ -151,13 +143,9 @@ impl Library {
         let start = Instant::now();
         let model = model()?;
         let plan = ModelPlan::new(&model.scene, config)?;
-        let baker = match &mut self.baker {
-            Some(baker) => baker,
-            none => none.insert(ModelBaker::new(self.device.wgpu_device(), &self.queue)?),
-        };
-        let source = baker.importer().upload(&model)?.finish()?;
-        let baked = baker.bake(&source, &plan, config)?;
-        baker.read(&baked, fingerprint)?.save(&path)?;
+        CpuBaker::default()
+            .bake(&model, &plan, config, fingerprint)?
+            .save(&path)?;
         println!("Baked in {:.1} s", start.elapsed().as_secs_f32());
         Ok(open(&path)?.into())
     }

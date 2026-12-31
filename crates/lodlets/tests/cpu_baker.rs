@@ -1,0 +1,352 @@
+#![cfg(feature = "cpu-meshlets")]
+
+use glam::{Mat4, Vec3};
+use lodlets::{cpu::CpuBaker, *};
+use meshoptimizer_rs::{Workspace, codec::decode_meshlet_raw};
+
+fn builders() -> Vec<CpuBaker> {
+    vec![
+        CpuBaker::Rust,
+        #[cfg(feature = "parallel")]
+        CpuBaker::RustParallel,
+        #[cfg(feature = "native-meshopt")]
+        CpuBaker::Native,
+    ]
+}
+
+fn grid(n: u32) -> SourceModel {
+    let mut mesh = Mesh {
+        vertices: vec![],
+        colors: vec![],
+        faces: vec![],
+        material: 0,
+    };
+    for y in 0..=n {
+        for x in 0..=n {
+            let p = Vec3::new(x as f32, y as f32, 0.) / n as f32;
+            mesh.vertices.push(Vertex::at(p));
+            mesh.colors.push(Vec3::new(p.x, p.y, 0.5));
+            if x < n && y < n {
+                let i = y * (n + 1) + x;
+                mesh.faces
+                    .extend([[i, i + 1, i + n + 1], [i + 1, i + n + 2, i + n + 1]]);
+            }
+        }
+    }
+    let surface = Surface {
+        name: None,
+        tag: None,
+        mesh_tag: None,
+        material: 0,
+        vertex_colors: true,
+        triangles: mesh.faces.len() as u32,
+        bounds: model::bounds(&mesh),
+    };
+    let placement = Placement {
+        surface: 0,
+        transform: Mat4::IDENTITY,
+        color: None,
+        node: 0,
+        node_name: None,
+        node_tag: None,
+    };
+    let scene = ModelScene {
+        materials: vec![Material::default()],
+        surfaces: vec![surface],
+        placements: vec![placement],
+    };
+    SourceModel {
+        scene,
+        meshes: vec![mesh],
+        images: vec![],
+        warnings: vec![],
+    }
+}
+
+// The codec can rotate triangle corners, but must preserve winding and duplicates.
+fn cyclic(mut face: [u32; 3]) -> [u32; 3] {
+    let mut result = face;
+    for _ in 0..2 {
+        face.rotate_left(1);
+        result = result.min(face);
+    }
+    result
+}
+
+fn decode(file: &ModelFile, model: &SourceModel) {
+    let mut workspace = Workspace::default();
+    for (lod, info) in file.lods().iter().zip(&file.layout().lods) {
+        let mesh = &model.meshes[info.surface];
+        let vertices = &file.vertices()[&info.surface];
+        let mut original = vec![];
+        for (m, row) in lod.hierarchy.meshlets.iter().zip(&lod.table) {
+            let bytes: &[u8] = bytemuck::cast_slice(&lod.stream[row.first_word as usize..]);
+            let decoded = decode_meshlet_raw(
+                row.vertex_count as usize,
+                row.triangle_count as usize,
+                &bytes[..row.bytes as usize],
+                &mut workspace,
+            )
+            .unwrap();
+            for t in decoded.triangles {
+                let indices = [0, 8, 16]
+                    .map(|shift| decoded.vertices[((t >> shift) & 255) as usize] as usize);
+                assert!(
+                    indices
+                        .iter()
+                        .all(|&v| v < vertices.len() + lod.grown.len())
+                );
+                if m.source == u32::MAX {
+                    original.push(cyclic(indices.map(|i| {
+                        let source = mesh
+                            .vertices
+                            .iter()
+                            .position(|v| v.position == vertices[i].position)
+                            .unwrap();
+                        assert_eq!(file.colors()[&info.surface][i], mesh.colors[source]);
+                        source as u32
+                    })));
+                }
+            }
+        }
+        original.sort();
+        let mut expected: Vec<_> = mesh.faces.iter().copied().map(cyclic).collect();
+        expected.sort();
+        assert_eq!(original, expected);
+    }
+}
+
+#[test]
+fn all_builders_round_trip_and_decode() {
+    let model = grid(18);
+    let mut config = ModelConfig::default();
+    config.defaults.lod = Some(Use::Both.into());
+    config.defaults.compact = Some(true);
+    config.defaults.solid = Some(false);
+    config.voxlets.edges = vec![0.25, 0.5];
+    config.meshlets.max_vertices = 32;
+    config.meshlets.max_triangles = 32;
+    config.meshlets.group_size = 4;
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    for baker in builders() {
+        let file = baker.bake(&model, &plan, &config, [8; 16]).unwrap();
+        let lod = &file.lods()[0];
+        assert!(lod.hierarchy.groups.len() > 1);
+        assert!(lod.hierarchy.meshlets.iter().any(|m| m.source != u32::MAX));
+        assert!(
+            lod.hierarchy
+                .meshlets
+                .iter()
+                .all(|m| m.vertex_count <= 32 && m.triangle_count <= 32)
+        );
+        assert!(
+            file.voxels()[0]
+                .as_ref()
+                .unwrap()
+                .levels()
+                .iter()
+                .any(|l| l.packed())
+        );
+        let bytes = file.to_bytes().unwrap();
+        let read = ModelFile::from_bytes(&bytes).unwrap();
+        decode(&read, &model);
+        let ranges = ranges::MemoryRanges(bytes.clone().into());
+        let streamed = pollster::block_on(ModelFile::open(std::sync::Arc::new(ranges))).unwrap();
+        decode(&streamed, &model);
+        for (a, b) in streamed.voxels()[0]
+            .as_ref()
+            .unwrap()
+            .levels()
+            .iter()
+            .zip(read.voxels()[0].as_ref().unwrap().levels())
+        {
+            let mut field = Vec::new();
+            pollster::block_on(a.read())
+                .unwrap()
+                .decode(|bytes| field.extend_from_slice(bytes))
+                .unwrap();
+            assert_eq!(field, bytemuck::cast_slice::<u32, u8>(b.words().unwrap()));
+        }
+        assert_eq!(read.to_bytes().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn repeated_corners_preserve_triangle_count() {
+    let mut model = grid(2);
+    let mesh = &mut model.meshes[0];
+    mesh.faces.extend([[0, 0, 1], [1, 1, 1], [0, 1, 2]]);
+    model.scene.surfaces[0].triangles = mesh.faces.len() as u32;
+    let config = ModelConfig::default();
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    for baker in builders() {
+        let file = baker.bake(&model, &plan, &config, [0; 16]).unwrap();
+        decode(&file, &model);
+    }
+}
+
+#[test]
+fn small_limits_and_invalid_input() {
+    let mut model = grid(1);
+    let mut config = ModelConfig::default();
+    config.meshlets.max_vertices = 3;
+    config.meshlets.max_triangles = 1;
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    for baker in builders() {
+        let file = baker.bake(&model, &plan, &config, [0; 16]).unwrap();
+        decode(&file, &model);
+    }
+    model.meshes[0].faces[0][0] = u32::MAX;
+    for baker in builders() {
+        assert!(baker.bake(&model, &plan, &config, [0; 16]).is_err());
+    }
+}
+
+#[test]
+fn foliage_grows_surviving_pieces_and_keeps_original_attributes() {
+    let mut model = grid(1);
+    let mesh = &mut model.meshes[0];
+    mesh.vertices.clear();
+    mesh.faces.clear();
+    mesh.colors.clear();
+    for i in 0..100 {
+        let p = Vec3::new((i % 10) as f32, (i / 10) as f32, 0.);
+        let corners = [p, p + 0.5 * Vec3::X, p + 0.25 * Vec3::Y, p + 0.25 * Vec3::Z];
+        mesh.vertices.extend(corners.map(Vertex::at));
+        mesh.colors.extend([Vec3::Y; 4]);
+        let a = i * 4;
+        mesh.faces.extend([
+            [a, a + 2, a + 1],
+            [a, a + 1, a + 3],
+            [a, a + 3, a + 2],
+            [a + 1, a + 2, a + 3],
+        ]);
+    }
+    model.scene.surfaces[0].triangles = mesh.faces.len() as u32;
+    model.scene.surfaces[0].bounds = model::bounds(mesh);
+    let mut config = ModelConfig::default();
+    config.defaults.grow = Some(0.9);
+    config.defaults.keep_area = Some(0.8);
+    config.meshlets.max_triangles = 32;
+    config.meshlets.max_vertices = 32;
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    for baker in builders() {
+        let file = baker.bake(&model, &plan, &config, [0; 16]).unwrap();
+        let lod = &file.lods()[0];
+        assert!(!lod.grown.is_empty(), "{baker:?}");
+        assert!(
+            lod.grown
+                .iter()
+                .all(|v| file.colors()[&0][v.vertex as usize] == Vec3::Y)
+        );
+        decode(&file, &model);
+    }
+}
+
+#[test]
+fn joining_corners_ignores_only_discarded_attributes() {
+    let mut model = grid(1);
+    let mesh = &mut model.meshes[0];
+    let mut duplicate = mesh.vertices[1];
+    duplicate.position.y = -0.;
+    duplicate.uv = glam::Vec2::Y;
+    duplicate.tangent = glam::Vec4::X;
+    mesh.vertices.push(duplicate);
+    mesh.colors.push(mesh.colors[1]);
+    mesh.faces[1][0] = 4;
+    let count = |model: &SourceModel| {
+        let config = ModelConfig::default();
+        let plan = ModelPlan::new(&model.scene, &config).unwrap();
+        let file = CpuBaker::default()
+            .bake(model, &plan, &config, [0; 16])
+            .unwrap();
+        file.vertices()[&0].len()
+    };
+    assert_eq!(count(&model), 4);
+    model.scene.materials[0].keep_uvs = true;
+    assert_eq!(count(&model), 5);
+    model.scene.materials[0].keep_uvs = false;
+    model.meshes[0].colors[4] = Vec3::Y;
+    assert_eq!(count(&model), 5);
+}
+
+#[test]
+fn neighbouring_surfaces_keep_every_seam_vertex_at_the_coarsest_level() {
+    const N: u32 = 12;
+    let mut model = grid(N);
+    let mut other = grid(N);
+    let mut mesh = other.meshes.pop().unwrap();
+    for v in &mut mesh.vertices {
+        v.position.x += 1.;
+    }
+    let mut surface = other.scene.surfaces.pop().unwrap();
+    surface.bounds = model::bounds(&mesh);
+    model.meshes.push(mesh);
+    model.scene.surfaces.push(surface);
+    let mut placement = other.scene.placements.pop().unwrap();
+    placement.surface = 1;
+    model.scene.placements.push(placement);
+    let mut config = ModelConfig::default();
+    config.meshlets.max_triangles = 24;
+    config.meshlets.max_vertices = 24;
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    for baker in builders() {
+        let file = baker.bake(&model, &plan, &config, [1; 16]).unwrap();
+        for (info, lod) in file.layout().lods.iter().zip(file.lods()) {
+            let mut found = std::collections::BTreeSet::new();
+            let mut workspace = Workspace::default();
+            for (m, row) in lod.hierarchy.meshlets.iter().zip(&lod.table) {
+                if lod.hierarchy.groups[m.group as usize].error != f32::MAX {
+                    continue;
+                }
+                let bytes: &[u8] = bytemuck::cast_slice(&lod.stream[row.first_word as usize..]);
+                let decoded = decode_meshlet_raw(
+                    row.vertex_count as usize,
+                    row.triangle_count as usize,
+                    &bytes[..row.bytes as usize],
+                    &mut workspace,
+                )
+                .unwrap();
+                for v in decoded.vertices {
+                    let p = file.vertices()[&info.surface][v as usize].position;
+                    if p.x == 1. {
+                        found.insert((p.y * N as f32).round() as u32);
+                    }
+                }
+            }
+            assert_eq!(
+                found,
+                (0..=N).collect(),
+                "{baker:?} surface {}",
+                info.surface
+            );
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn worker_count_does_not_change_saved_data() {
+    let model = grid(16);
+    let mut config = ModelConfig::default();
+    config.defaults.lod = Some(Use::Both.into());
+    config.voxlets.edges = vec![0.125, 0.25];
+    config.meshlets.max_triangles = 32;
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    for baker in builders() {
+        let [serial, parallel] = [1, 2].map(|n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+                .install(|| {
+                    baker
+                        .bake(&model, &plan, &config, [3; 16])
+                        .unwrap()
+                        .to_bytes()
+                        .unwrap()
+                })
+        });
+        assert!(serial == parallel, "{baker:?}");
+    }
+}

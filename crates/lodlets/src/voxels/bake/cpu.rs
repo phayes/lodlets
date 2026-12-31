@@ -1,3 +1,4 @@
+mod geometry;
 use super::*;
 use accel::{Instance, Surface};
 use glam::{IVec2, UVec3};
@@ -12,6 +13,11 @@ fn jitter(mut x: u32) -> f32 {
     x = x.wrapping_mul(0x846ca68b);
     x ^= x >> 16;
     ((x & 0xffff) as f32 + 0.5) / 65536.
+}
+
+fn sample(seed: u32, i: u32, x: u32, y: u32, size: u32) -> Vec2 {
+    let key = seed ^ i.wrapping_mul(0x85ebca6b);
+    Vec2::new(x as f32 + jitter(key), y as f32 + jitter(key ^ 0x71ad81d1)) / size as f32
 }
 
 /// Stores a voxel before the baker decides whether to keep it in solid mode.
@@ -79,7 +85,7 @@ impl Ray {
         a <= b
     }
 }
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Hit {
     depth: f32,
     winner: (u32, u32),
@@ -90,7 +96,13 @@ struct Hit {
 }
 
 impl Prepared {
-    fn query(&self, base: u32, count: u32, ray: Ray, mut leaf: impl FnMut(u32)) {
+    fn query(
+        &self,
+        base: u32,
+        count: u32,
+        intersects: impl Fn(Vec3, Vec3) -> bool,
+        mut leaf: impl FnMut(u32),
+    ) {
         let nodes = &self.trees().nodes;
         // The builder reserves enough balanced splits to bound both trees.
         let mut stack = [0u32; accel::MAX_DEPTH as usize + 1];
@@ -105,7 +117,7 @@ impl Prepared {
                 if flag == 2 && count == 1 {
                     continue;
                 }
-                if !ray.intersects(lo, hi) {
+                if !intersects(lo, hi) {
                     continue;
                 }
                 if node.flags & flag != 0 {
@@ -149,103 +161,155 @@ impl Prepared {
             ..Default::default()
         };
         let placed = &self.placed.instances;
-        self.query(self.root(), placed.len() as u32, ray, |inst_id| {
-            let Instance {
-                inv,
-                base,
-                count,
-                color: tint,
-                force_scalar,
-            } = placed[inst_id as usize];
-            let local = Ray {
-                o: inv.transform_point3(ray.o),
-                d: inv.transform_vector3(ray.d),
-                end: ray.end,
-            };
-            self.query(base, count, local, |id| {
-                let [i, j, k, mat] = self.faces[id as usize];
-                let [a, b, c] = [i, j, k].map(|x| self.vertices[x as usize]);
-                let u = b.position - a.position;
-                let v = c.position - a.position;
-                let cross = local.d.cross(v);
-                let det = u.dot(cross);
-                let m = self.surfaces[mat as usize];
-                // Check the front face in mesh coordinates so mirrored copies show the same side.
-                if det == 0. || (m.flags & 1 == 0 && det < 0.) {
-                    return;
-                }
-                let delta = local.o - a.position;
-                let wb = delta.dot(cross) / det;
-                let wc = local.d.dot(delta.cross(u)) / det;
-                if wb < 0. || wc < 0. || wb + wc > 1. {
-                    return;
-                }
-                let t = v.dot(delta.cross(u)) / det;
-                if t < 0.
-                    || t > best.depth
-                    || (t == best.depth && (inst_id, id) >= best.winner)
-                    || if reversed { t == 0. } else { t == ray.end }
-                {
-                    return;
-                }
-                let wa = 1. - wb - wc;
-                let tex = self.texel(m, a.uv * wa + b.uv * wb + c.uv * wc);
-                if tex.rgba.w < m.cutoff {
-                    return;
-                }
-                let geometric = u.cross(v).normalize();
-                let mut n = (a.normal * wa + b.normal * wb + c.normal * wc)
-                    .try_normalize()
-                    .unwrap_or(geometric);
-                let t4 = a.tangent * wa + b.tangent * wb + c.tangent * wc;
-                let tangent = t4.truncate() - n * t4.truncate().dot(n);
-                if tex.normal.length_squared() > 0.
-                    && let Some(x) = tangent.try_normalize()
-                {
-                    let map = tex.normal;
-                    n = (x * map.x + n.cross(x) * t4.w.signum() * map.y + n * map.z)
-                        .try_normalize()
-                        .unwrap_or(n);
-                }
-                // Cap the product so a multiplier above 1 can brighten a dark channel.
-                let mut color = tex.rgba.truncate();
-                if !self.colors.is_empty() {
-                    let [a, b, c] = [i, j, k].map(|x| self.colors[x as usize]);
-                    color *= a * wa + b * wb + c * wc;
-                }
-                if self.placed.tinted {
-                    color *= accel::unpack_color(tint);
-                }
-                if self.placed.tinted || !self.colors.is_empty() {
-                    color = color.min(Vec3::ONE);
-                }
-                let normal = |n| inv.transpose().transform_vector3(n).normalize();
-                let weight = 1. / normal(geometric).abs().element_sum();
-                best = Hit {
-                    depth: t,
-                    winner: (inst_id, id),
-                    color,
-                    normal: normal(n),
-                    directional: force_scalar == 0,
-                    weight,
+        self.query(
+            self.root(),
+            placed.len() as u32,
+            |a, b| ray.intersects(a, b),
+            |inst_id| {
+                let Instance {
+                    inv, base, count, ..
+                } = placed[inst_id as usize];
+                let local = Ray {
+                    o: inv.transform_point3(ray.o),
+                    d: inv.transform_vector3(ray.d),
+                    end: ray.end,
                 };
-            });
-        });
+                self.query(
+                    base,
+                    count,
+                    |a, b| local.intersects(a, b),
+                    |id| {
+                        let [i, j, k, mat] = self.faces[id as usize];
+                        let [a, b, c] = [i, j, k].map(|x| self.vertices[x as usize]);
+                        let u = b.position - a.position;
+                        let v = c.position - a.position;
+                        let cross = local.d.cross(v);
+                        let det = u.dot(cross);
+                        let m = self.surfaces[mat as usize];
+                        // Check the front face in mesh coordinates so mirrored copies show the same side.
+                        if det == 0. || (m.flags & 1 == 0 && det < 0.) {
+                            return;
+                        }
+                        let delta = local.o - a.position;
+                        let wb = delta.dot(cross) / det;
+                        let wc = local.d.dot(delta.cross(u)) / det;
+                        if wb < 0. || wc < 0. || wb + wc > 1. {
+                            return;
+                        }
+                        let t = v.dot(delta.cross(u)) / det;
+                        if t < 0.
+                            || t > best.depth
+                            || (t == best.depth && (inst_id, id) >= best.winner)
+                            || if reversed { t == 0. } else { t == ray.end }
+                        {
+                            return;
+                        }
+                        if let Some(hit) = self.fragment(inst_id, id, wb, wc, t) {
+                            best = hit;
+                        }
+                    },
+                );
+            },
+        );
         best
     }
-    pub fn cpu_level(&self, grid: Grid, s: Settings) -> Result<Level> {
+    fn fragment(&self, inst_id: u32, id: u32, wb: f32, wc: f32, t: f32) -> Option<Hit> {
+        let Instance {
+            inv,
+            color: tint,
+            force_scalar,
+            ..
+        } = self.placed.instances[inst_id as usize];
+        let [i, j, k, mat] = self.faces[id as usize];
+        let [a, b, c] = [i, j, k].map(|x| self.vertices[x as usize]);
+        let m = self.surfaces[mat as usize];
+        let u = b.position - a.position;
+        let v = c.position - a.position;
+        let wa = 1. - wb - wc;
+        let tex = self.texel(m, a.uv * wa + b.uv * wb + c.uv * wc);
+        if tex.rgba.w < m.cutoff {
+            return None;
+        }
+        let geometric = u.cross(v).normalize();
+        let mut n = (a.normal * wa + b.normal * wb + c.normal * wc)
+            .try_normalize()
+            .unwrap_or(geometric);
+        let t4 = a.tangent * wa + b.tangent * wb + c.tangent * wc;
+        let tangent = t4.truncate() - n * t4.truncate().dot(n);
+        if tex.normal.length_squared() > 0.
+            && let Some(x) = tangent.try_normalize()
+        {
+            let map = tex.normal;
+            n = (x * map.x + n.cross(x) * t4.w.signum() * map.y + n * map.z)
+                .try_normalize()
+                .unwrap_or(n);
+        }
+        // Cap the product so a multiplier above 1 can brighten a dark channel.
+        let mut color = tex.rgba.truncate();
+        if !self.colors.is_empty() {
+            let [a, b, c] = [i, j, k].map(|x| self.colors[x as usize]);
+            color *= a * wa + b * wb + c * wc;
+        }
+        if self.placed.tinted {
+            color *= accel::unpack_color(tint);
+        }
+        if self.placed.tinted || !self.colors.is_empty() {
+            color = color.min(Vec3::ONE);
+        }
+        let normal = |n| inv.transpose().transform_vector3(n).normalize();
+        let weight = 1. / normal(geometric).abs().element_sum();
+        Some(Hit {
+            depth: t,
+            winner: (inst_id, id),
+            color,
+            normal: normal(n),
+            directional: force_scalar == 0,
+            weight,
+        })
+    }
+    /// Reference implementation for comparisons with the original ray baker.
+    pub fn ray_level(&self, grid: Grid, s: Settings) -> Result<Level> {
         s.validate(grid)?;
         let ids = self.active(grid);
         #[cfg(feature = "parallel")]
         let indices = ids.par_iter();
         #[cfg(not(feature = "parallel"))]
         let indices = ids.iter();
-        let cells: Vec<_> = indices.map(|&id| self.cell(grid, s, id)).collect();
+        let cells: Vec<_> = indices.map(|&id| self.ray_cell(grid, s, id)).collect();
         Self::pack(grid, s, &ids, &cells)
     }
-    fn cell(&self, grid: Grid, s: Settings, id: u32) -> Cell {
-        // For each axis, `hits` counts blocked rays in both directions.
-        // `back` counts just the blocked rays traveling backward.
+    fn ray_cell(&self, grid: Grid, s: Settings, id: u32) -> Cell {
+        let count = s.samples * s.samples;
+        let lower = grid.lower + grid.coords(id).as_vec3() * grid.edge;
+        Self::reduce(
+            grid,
+            s,
+            (0..3 * count).map(|i| {
+                let seed = s.seed ^ id.wrapping_mul(0x9e3779b9);
+                let axis = (i / count) as usize;
+                let reversed = !(i % count).is_multiple_of(2);
+                let mut p = Vec3::ZERO;
+                p[axis] = u32::from(reversed) as f32;
+                let point = sample(seed, i, i % s.samples, i % count / s.samples, s.samples);
+                p[(axis + 1) % 3] = point.x;
+                p[(axis + 2) % 3] = point.y;
+                let mut d = Vec3::ZERO;
+                d[axis] = if reversed { -1. } else { 1. };
+                self.hit(
+                    Ray {
+                        o: lower + p * grid.edge,
+                        d,
+                        end: grid.edge,
+                    },
+                    reversed,
+                )
+            }),
+        )
+    }
+
+    fn reduce(grid: Grid, s: Settings, samples: impl Iterator<Item = Hit>) -> Cell {
+        // For each axis, `hits` counts covered samples in both directions.
+        // `back` counts just the covered samples in the reverse view.
         let mut hits = [0u32; 3];
         let mut back = [0u32; 3];
         let mut directional = false;
@@ -254,26 +318,9 @@ impl Prepared {
         let mut off = Vec3::ZERO;
         let mut weight = 0.;
         let count = s.samples * s.samples;
-        let lower = grid.lower + grid.coords(id).as_vec3() * grid.edge;
-        for i in 0..3 * count {
-            let key = s.seed ^ id.wrapping_mul(0x9e3779b9) ^ i.wrapping_mul(0x85ebca6b);
-            let axis = (i / count) as usize;
-            let reversed = !(i % count).is_multiple_of(2);
-            let mut p = Vec3::ZERO;
-            p[axis] = u32::from(reversed) as f32;
-            p[(axis + 1) % 3] = ((i % s.samples) as f32 + jitter(key)) / s.samples as f32;
-            p[(axis + 2) % 3] =
-                ((i % count / s.samples) as f32 + jitter(key ^ 0x71ad81d1)) / s.samples as f32;
-            let mut d = Vec3::ZERO;
-            d[axis] = if reversed { -1. } else { 1. };
-            let hit = self.hit(
-                Ray {
-                    o: lower + p * grid.edge,
-                    d,
-                    end: grid.edge,
-                },
-                reversed,
-            );
+        for (i, hit) in samples.enumerate() {
+            let axis = i / count as usize;
+            let reversed = !(i as u32 % count).is_multiple_of(2);
             if hit.weight == 0. {
                 continue;
             }

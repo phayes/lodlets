@@ -224,25 +224,29 @@ fn tagged(source: &bake::Source, gpu_baker: &bake::GpuBaker) -> anyhow::Result<(
 
 - A mesh's tag replaces the tag of its material. Fields that a tag doesn't set come from
   `options.defaults`, which include everything with a scalar fit.
-- `samples_per_axis`, `seed` and `solid` apply to the whole bake. By default, 192 rays measure
-  each voxel, 64 along each axis.
-- A voxel has one fit. It is directional if any surface that a ray hit in it asks for that.
+- `samples_per_axis`, `seed` and `solid` apply to the whole bake. By default,
+  each voxel has 64 coverage samples on each of three axes.
+- A voxel gets the directional fit if any visible sample requests it.
 
 ## How a bake works
 
-1. **Build a search tree** for each mesh and one for the placements, so that rays find triangles
-   quickly. Repeated meshes, such as the twigs of a pine, share one tree.
-2. **Trace rays through every voxel that might hold something,** separately for each voxel size.
-   Where a texture has a hole, the ray goes on. The hits give the voxel's density, its average
-   colour and the spread of its surface directions.
-3. **Drop empty voxels** and store the rest in blocks of 4 × 4 × 4.
+1. Build a search tree for each mesh and another for the placements. Repeated
+   meshes such as the twigs of a pine share a tree.
+2. At every voxel size, the CPU baker finds nearby triangles with box queries,
+   clips them to the cell and projects them along each axis. Each sample keeps
+   the closest visible surface after back-face and alpha rejection. The GPU
+   baker traces rays through the same sample positions.
+3. Fit density, colour and the spread of surface normals to the samples.
+   Apply the recipe's thinning rules, drop empty cells and pack blocks of
+   4 × 4 × 4 cells.
 
-A bake that needs a larger buffer than the GPU allows is an error. Use larger voxels, bake on the CPU
-or split the model. For a combined model, set `split` and `merge: false`, or the whole part is baked
-at once as well. See [GPU baker performance](baker-performance.md).
+For [combined models](rust.md#bake-a-complete-model), the CPU also joins
+vertices, protects seams shared by neighbouring materials and builds meshlet
+levels. The reader accepts the same file layout from either baker. The
+[older GPU comparisons](baker-performance.md) used the CPU ray reference.
 
-The CPU and GPU bakers are separate implementations, and their results
-[agree closely](baker-performance.md#agreement-with-the-cpu) but not exactly.
+If the GPU runs out of buffer space, use the CPU baker, choose larger voxels
+or split the part and set `merge: false`.
 
 ## Validation commands
 
@@ -252,6 +256,9 @@ Run these from a checkout. None of them needs a GPU or downloaded models.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo test --locked -p lodlets --no-default-features --lib --tests
+cargo test --locked -p lodlets --no-default-features --features cpu-meshlets --lib --tests
+cargo test --locked -p lodlets_cli --no-default-features
+cargo test --locked -p lodlets_cli --no-default-features --features native-meshopt
 cargo test --locked --workspace --all-features --lib --bins --tests
 cargo test --locked -p bevy_lodlets --all-features --examples
 cargo test --locked -p lodlets_wesl --example custom_pipeline

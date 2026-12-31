@@ -74,6 +74,12 @@ file also contains its recipe. Omit the path to choose a model in Studio.
 cargo run --locked -p lodlets_cli -- studio pine.glb
 ```
 
+For a server without graphics drivers, build just the CPU batch baker.
+
+```sh
+cargo run --release --locked -p lodlets_cli --no-default-features -- bake pine.glb
+```
+
 [Tag and bake a glTF model](docs/models.md#bake-a-tagged-model) or
 [bake triangles already on the GPU](docs/models.md#bake-a-model-already-on-the-gpu).
 Then use the same model in [Bevy](docs/implementation.md#add-to-a-bevy-app)

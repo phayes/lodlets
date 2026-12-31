@@ -24,7 +24,7 @@ jobs:
           sudo apt-get install -y libudev-dev libxkbcommon-dev libx11-dev
           rustup default stable
           rustup component add clippy rustfmt
-      - name: Verify all four API boundaries
+      - name: Verify library and headless CLI dependencies
         run: python3 tools/ci/libraries.py
       - name: Check formatting and lint all targets
         run: |
@@ -33,6 +33,9 @@ jobs:
       - name: Test without a GPU or downloaded assets
         run: |
           cargo test --locked -p lodlets --no-default-features --lib --tests
+          cargo test --locked -p lodlets --no-default-features --features cpu-meshlets --lib --tests
+          cargo test --locked -p lodlets_cli --no-default-features
+          cargo test --locked -p lodlets_cli --no-default-features --features native-meshopt
           cargo test --locked --workspace --all-features --lib --bins --tests
           cargo test --locked -p bevy_lodlets --all-features --examples
           cargo test --locked -p lodlets_wesl --example custom_pipeline

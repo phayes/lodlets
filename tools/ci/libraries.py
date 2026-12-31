@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 IMPORT = {"gltf", "yaml_serde", "bevy_mikktspace"}
 BANNED = {
     "lodlets_wesl": IMPORT | {"lodlets", "lodlets_wgpu", "wgpu", "rayon", "image"},
+    "lodlets_cli": {"lodlets_wesl", "lodlets_wgpu", "nibe_gpu", "winit", "rfd"},
     "lodlets": {"lodlets_wesl", "lodlets_wgpu", "nibe_gpu"},
     "lodlets_wgpu": IMPORT,
     "bevy_lodlets": {"gltf", "yaml_serde"},
@@ -28,7 +29,7 @@ def check(library, features):
     banned = BANNED[library].copy()
     if library != "bevy_lodlets":
         banned.update(n for n in names if n.startswith("bevy") and n != "bevy_mikktspace")
-    if library == "lodlets":
+    if library in {"lodlets", "lodlets_cli"}:
         # Include subcrates such as wgpu-types, wesl-core and naga_oil.
         families = {"wgpu", "wesl", "naga", "workgroup"}
         banned.update(n for n in names if n.replace("_", "-").split("-", 1)[0] in families)
@@ -37,11 +38,16 @@ def check(library, features):
     if found := names & banned:
         raise SystemExit(f"{library} depends on {', '.join(sorted(found))}")
     print(f"{library} {features} passed ({len(names)} packages)", flush=True)
-    subprocess.run(["cargo", "check", "--lib", *args], cwd=ROOT, check=True)
+    target = "--bins" if library == "lodlets_cli" else "--lib"
+    subprocess.run(["cargo", "check", target, *args], cwd=ROOT, check=True)
 
 
 def main():
     for library in BANNED:
+        if library == "lodlets_cli":
+            check(library, ["--no-default-features"])
+            check(library, ["--no-default-features", "--features", "native-meshopt"])
+            continue
         check(library, [])
         manifest = ROOT / "crates" / library / "Cargo.toml"
         features = tomllib.loads(manifest.read_text(encoding="utf-8")).get("features", {})

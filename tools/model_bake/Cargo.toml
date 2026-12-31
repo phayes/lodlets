@@ -13,7 +13,10 @@ doc = false
 
 [features]
 default = ["studio"]
+gpu = ["dep:lodlets_wgpu", "dep:wgpu", "dep:pollster"]
+native-meshopt = ["lodlets/native-meshopt"]
 studio = [
+    "gpu",
     "dep:bevy", "dep:bevy_egui", "dep:bevy_lodlets", "dep:gltf", "dep:image", "dep:rfd", "dep:yaml_serde",
     "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:winit",
 ]
@@ -31,12 +34,12 @@ gltf = { version = "1.4", optional = true, default-features = false, features = 
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 rfd = { version = "0.18", optional = true }
 yaml_serde = { version = "0.10.7", optional = true }
-lodlets = { workspace = true, features = ["import","parallel"] }
-lodlets_wgpu.workspace = true
+lodlets = { workspace = true, features = ["import", "parallel", "cpu-meshlets"] }
+lodlets_wgpu = { workspace = true, optional = true }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
-pollster.workspace = true
-wgpu.workspace = true
+pollster = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
@@ -48,3 +51,9 @@ winit = { version = "0.30", optional = true, default-features = false }
 
 [dev-dependencies]
 serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[example]]
+name = "compare_bakers"
+path = "../quality/compare_bakers.rs"
+required-features = ["native-meshopt"]

@@ -83,7 +83,7 @@ impl Bounds {
     fn combine(self, b: Self) -> Self {
         Self(self.0.min(b.0), self.1.max(b.1))
     }
-    fn transform(self, m: Mat4) -> Self {
+    pub(super) fn transform(self, m: Mat4) -> Self {
         let c = m.transform_point3((self.1 + self.0) * 0.5);
         let e = (self.1 - self.0) * 0.5;
         let d = m.x_axis.truncate().abs() * e.x

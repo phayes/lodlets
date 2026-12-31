@@ -1059,3 +1059,30 @@ fn other_texture_formats_are_converted_to_save_them() {
     }
     assert_eq!([0, 1, 2].map(|i| images[i].srgb), [true, true, false]);
 }
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn device_decodes_cpu_meshlets() {
+    let (device, queue) = open();
+    let baker = ModelBaker::new(&device, &queue).unwrap();
+    const SIDE: u32 = 12;
+    let mut model = sheet(SIDE, |_, _| 0);
+    let mesh = &model.meshes[0];
+    let surface = &mut model.scene.surfaces[0];
+    surface.triangles = mesh.faces.len() as u32;
+    surface.bounds = lodlets::model::bounds(mesh);
+    let mut config = ModelConfig::from_yaml(SETTINGS).unwrap();
+    config.defaults.lod = Some(Use::Both.into());
+    config.voxlets.edges = vec![1., 2.];
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    let file = lodlets::cpu::CpuBaker::Rust
+        .bake(&model, &plan, &config, [9; 16])
+        .unwrap();
+    let file = ModelFile::from_bytes(&file.to_bytes().unwrap()).unwrap();
+    let loaded = baker.upload(&file).unwrap().finish().unwrap();
+    let drawn = Drawn::new(&device, &queue, &loaded, 0);
+    let counts = covered(&drawn.flat(0.), SIDE);
+    assert!(counts.into_iter().all(|n| n == 1));
+    assert!(drawn.flat(f32::MAX.next_down()).len() < mesh.faces.len());
+    assert_eq!(baker.read(&loaded, [9; 16]).unwrap(), file);
+}

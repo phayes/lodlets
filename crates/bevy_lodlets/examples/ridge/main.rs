@@ -244,7 +244,7 @@ fn main() -> Result<()> {
     });
     let mut app = app(window, args.memory << 20);
     let start = Instant::now();
-    let mut library = models::Library::new(app.world(), &args.root)?;
+    let library = models::Library::new(&args.root)?;
     let models = Models {
         linden: library.tree("linden", "TICO5.glb", Vec3::new(0.105, 0.32, 0.045))?,
         pine: library.tree("pine", "PISY5.glb", Vec3::new(0.062, 0.21, 0.062))?,

@@ -197,7 +197,7 @@ pub struct VoxletSettings {
     /// at middle distances. It takes about four times the space of the previous finest size.
     pub edges: Vec<f32>,
     /// Samples along each side of a voxel face, from 1 to 32. Doubling this number
-    /// quadruples the number of rays per voxel.
+    /// quadruples the number of samples per voxel.
     pub samples_per_axis: u32,
     /// Changes the random sample positions. The same seed gives the same bake.
     pub seed: u32,

@@ -1,5 +1,8 @@
 # GPU baker performance
 
+See the [CPU baker plan](cpu-baker-plan.md) for the current implementation and
+comparison harness. CPU ray results below refer to the reference baker.
+
 **Reuse the device across assets.** Keep a `GpuBaker` in the host application
 or chain CLI jobs with [`--next`](implementation.md#bake-the-trees). A batch
 shares the device and pipelines. Each job gets its own source, recipe,

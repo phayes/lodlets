@@ -162,7 +162,7 @@ impl Source {
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub fit: Fit,
-    /// Strata per axis. Each cell receives 3 × samples² rays.
+    /// Strata per axis. Each cell has 3 × samples² coverage samples.
     pub samples: u32,
     pub seed: u32,
     /// Whether to make every voxel opaque and leave out some of the thin ones, chosen at random.
@@ -260,16 +260,19 @@ impl Prepared {
         grid_over(self.placed.bounds, edge)
     }
     pub fn bake(&self, edges: &[f32], settings: Settings) -> Result<Voxels> {
+        let levels = self.levels(edges, settings)?;
+        Ok(Voxels::new(self.source_key(edges, settings), levels)?)
+    }
+    pub(crate) fn levels(&self, edges: &[f32], settings: Settings) -> Result<Vec<Level>> {
         // Sample the original triangles at every size. Only the grids depend on each other.
-        let levels = aligned_grids(self.placed.bounds, edges)?
+        aligned_grids(self.placed.bounds, edges)?
             .into_iter()
             .map(|grid| self.cpu_level(grid, settings))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Voxels::new(self.source_key(edges, settings), levels)?)
+            .collect()
     }
     pub fn source_key(&self, edges: &[f32], s: Settings) -> [u8; 16] {
         let mut key = XxHash3_128::new();
-        key.write(b"bevy_voxlets/bake/4");
+        key.write(b"bevy_voxlets/bake/5");
         key.write(&self.hash);
         for word in [s.fit as u32, s.samples, s.seed, s.solid.into()]
             .into_iter()

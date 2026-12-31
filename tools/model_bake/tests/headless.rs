@@ -1,0 +1,130 @@
+//! Run the actual batch command on a generated alpha-masked, instanced card.
+#[allow(dead_code)]
+#[path = "../../../crates/lodlets/tests/glb/mod.rs"]
+mod glb;
+
+use lodlets::ModelFile;
+use serde_json::json;
+use std::{fs, process::Command};
+
+fn cards() -> Vec<u8> {
+    let mut glb = glb::Glb::default();
+    let pos = glb.floats(&[[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]);
+    let uv = glb.floats(&[[0., 0.], [1., 0.], [1., 1.], [0., 1.]]);
+    let indices = glb.indices(&[0, 1, 2, 0, 2, 3]);
+    let pixels = glb.png(2, &[[0, 255, 0, 255], [255, 0, 0, 0]]);
+    glb.finish(json!({
+        "scene":0,"scenes":[{"nodes":[0,1]}],"nodes":[{"mesh":0},{"mesh":0,"translation":[0,0,0.5]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":pos,"TEXCOORD_0":uv},"indices":indices,"material":0}]}],
+        "images":[{"bufferView":pixels,"mimeType":"image/png"}],"textures":[{"source":0}],
+        "materials":[{"alphaMode":"MASK","doubleSided":true,"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]
+    }))
+}
+
+#[test]
+fn batch_without_a_graphics_device() {
+    let root = std::env::temp_dir().join(format!("lodlets-headless-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("leaf.glb");
+    fs::write(&path, cards()).unwrap();
+    let run = |backend: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lodlets"));
+        cmd.env("WGPU_BACKEND", "empty")
+            .env("RAYON_NUM_THREADS", "2")
+            .arg("bake")
+            .arg(&path);
+        if !backend.is_empty() {
+            cmd.args(["--backend", backend, "--force"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for (recipe, meshes, fields) in [
+        ("defaults: { lod: [meshlets] }", 1, 0),
+        ("defaults: { lod: [voxlets], solid: false }", 0, 1),
+        (
+            "defaults: { preset: foliage, lod: [meshlets, voxlets, tree], compact: true, solid: false }\nshared: { tree: { finest: 0.25, compact: true, solid: false } }",
+            1,
+            2,
+        ),
+    ] {
+        fs::write(
+            path.with_extension("lodrecipe.yml"),
+            format!("voxlets: {{ edges: [0.125, 0.25, 0.5] }}\n{recipe}\n"),
+        )
+        .unwrap();
+        for backend in [
+            "",
+            "cpu",
+            "cpu-parallel",
+            #[cfg(feature = "native-meshopt")]
+            "native",
+        ] {
+            run(backend);
+            let file = ModelFile::read(path.with_extension("lodlets")).unwrap();
+            assert_eq!(file.lods().len(), meshes);
+            assert_eq!(file.voxels().iter().flatten().count(), fields);
+            for set in file.voxels().iter().flatten() {
+                assert_eq!(set.source_hash(), file.fingerprint());
+                assert!(set.levels().iter().any(|l| l.entry.occupied > 0));
+                if fields == 2 {
+                    assert!(set.levels()[0].packed());
+                }
+            }
+            if meshes > 0 {
+                assert_eq!(file.images()[0].as_ref().unwrap().rgba[7], 0);
+            }
+        }
+        assert!(run("").contains("up to date"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a GPU"]
+fn hybrid_bakes_the_fields_on_the_device() {
+    let root = std::env::temp_dir().join(format!("lodlets-hybrid-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("leaf.glb");
+    fs::write(&path, cards()).unwrap();
+    fs::write(
+        path.with_extension("lodrecipe.yml"),
+        "voxlets: { edges: [0.125, 0.25] }\ndefaults: { lod: [meshlets, voxlets], solid: false }",
+    )
+    .unwrap();
+    let run = |backend: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_lodlets"))
+            .arg("bake")
+            .arg(&path)
+            .args(["--backend", backend, "--force"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        ModelFile::read(path.with_extension("lodlets")).unwrap()
+    };
+    let cpu = run("cpu-parallel");
+    let hybrid = run("hybrid");
+    assert_eq!(hybrid.lods(), cpu.lods());
+    assert_eq!(hybrid.vertices(), cpu.vertices());
+    let levels = |m: &ModelFile| {
+        m.voxels()[0]
+            .as_ref()
+            .unwrap()
+            .levels()
+            .iter()
+            .map(|l| l.entry.occupied)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(levels(&cpu), levels(&hybrid));
+    fs::remove_dir_all(root).unwrap();
+}

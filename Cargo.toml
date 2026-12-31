@@ -17,7 +17,8 @@ half = "2"
 nibe_gpu = { git = "https://github.com/phayes/nibe", rev = "009b065f9f10c391352f0e7509dd65437d15e072" }
 twox-hash = { version = "2", default-features = false, features = ["std", "xxhash3_128"] }
 wgpu = { version = "=31.0.0", default-features = false, features = ["std", "metal", "dx12", "vulkan", "wgsl"] }
-pecania = { git = "https://github.com/phayes/pecania", branch = "master", default-features = false }
+# Consumers must resolve the same wgpu revision even without our lockfile.
+pecania = { git = "https://github.com/phayes/pecania", rev = "ba415a34b1bfed0e78be34a6948998702c39fcb2", default-features = false }
 pollster = "0.4"
 
 [profile.dev]
