@@ -18,6 +18,7 @@ struct Timer {
     queries: w::QuerySet,
     resolve: w::Buffer,
     boundary: w::ComputePipeline,
+    deferred: std::sync::OnceLock<w::ComputePipeline>,
     fence: w::Buffer,
 }
 #[derive(Default)]
@@ -98,8 +99,30 @@ impl FrameBudget {
         depth: &w::TextureView,
     ) {
         if let Some(timer) = &self.timer {
-            timer.stamp(device, encoder, depth, 0);
+            timer.stamp(device, encoder, depth, 0, &timer.boundary);
         }
+    }
+
+    /// Start an interval at an unsigned integer G-buffer, for passes that only read depth.
+    pub fn begin_deferred(
+        &self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        gbuffer: &w::TextureView,
+    ) {
+        if let Some(timer) = &self.timer {
+            timer.stamp(device, encoder, gbuffer, 0, timer.deferred(device));
+        }
+    }
+
+    /// Wait on the G-buffer write before stamping the end of the interval on the GPU.
+    pub fn end_deferred(
+        &mut self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        gbuffer: &w::TextureView,
+    ) {
+        self.finish(device, encoder, gbuffer, |timer| timer.deferred(device));
     }
 
     /// End the interval and queue a 32-byte asynchronous readback.
@@ -109,10 +132,20 @@ impl FrameBudget {
         encoder: &mut w::CommandEncoder,
         depth: &w::TextureView,
     ) {
+        self.finish(device, encoder, depth, |timer| &timer.boundary);
+    }
+
+    fn finish(
+        &mut self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        view: &w::TextureView,
+        boundary: impl FnOnce(&Timer) -> &w::ComputePipeline,
+    ) {
         let (Some(timer), Some(frame)) = (&self.timer, self.pending.back_mut()) else {
             return;
         };
-        timer.stamp(device, encoder, depth, 2);
+        timer.stamp(device, encoder, view, 2, boundary(timer));
         encoder.resolve_query_set(&timer.queries, 0..4, &timer.resolve, 0);
         frame
             .pending
@@ -154,32 +187,42 @@ impl Timer {
             usage: w::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        Self {
+            queries,
+            resolve,
+            boundary: Self::boundary(d, "texture_depth_2d", ""),
+            deferred: Default::default(),
+            fence,
+        }
+    }
+    fn deferred(&self, d: &w::Device) -> &w::ComputePipeline {
+        self.deferred
+            .get_or_init(|| Self::boundary(d, "texture_2d<u32>", ".x"))
+    }
+    fn boundary(d: &w::Device, kind: &str, channel: &str) -> w::ComputePipeline {
+        let label = Some("LODlets timing boundary");
         let module = d.create_shader_module(w::ShaderModuleDescriptor {
             label,
             source: w::ShaderSource::Wgsl(
-                r#"
-            @group(0) @binding(0) var depth:texture_depth_2d;
+                format!(
+                    r#"
+            @group(0) @binding(0) var attachment_tex:{kind};
             @group(0) @binding(1) var<storage,read_write> marker:u32;
             @compute @workgroup_size(1)
-            fn mark(){marker+=bitcast<u32>(textureLoad(depth,vec2i(0),0));}
-        "#
+            fn mark(){{marker+=bitcast<u32>(textureLoad(attachment_tex,vec2i(0),0){channel});}}
+            "#
+                )
                 .into(),
             ),
         });
-        let boundary = d.create_compute_pipeline(&w::ComputePipelineDescriptor {
+        d.create_compute_pipeline(&w::ComputePipelineDescriptor {
             label,
             layout: None,
             module: &module,
             entry_point: Some("mark"),
             compilation_options: Default::default(),
             cache: None,
-        });
-        Self {
-            queries,
-            resolve,
-            boundary,
-            fence,
-        }
+        })
     }
     fn stamp(
         &self,
@@ -187,10 +230,11 @@ impl Timer {
         encoder: &mut w::CommandEncoder,
         depth: &w::TextureView,
         index: u32,
+        pipeline: &w::ComputePipeline,
     ) {
         let group = device.create_bind_group(&w::BindGroupDescriptor {
             label: Some("LODlets timestamp inputs"),
-            layout: &self.boundary.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 w::BindGroupEntry {
                     binding: 0,
@@ -210,7 +254,7 @@ impl Timer {
                 end_of_pass_write_index: Some(index + 1),
             }),
         });
-        pass.set_pipeline(&self.boundary);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }

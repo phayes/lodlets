@@ -335,4 +335,7 @@ pub(super) fn draw_models(
     }
     stats.update_memory(renderer);
     models.budget.end(device, encoder, textures_depth);
+    if stats.timing.target_ms.is_some() {
+        models.timed_views.insert(view.retained_view_entity);
+    }
 }

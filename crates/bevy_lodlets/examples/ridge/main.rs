@@ -79,6 +79,12 @@ struct Args {
     /// Cover the whole valley with more than 4,000 trees instead of 155.
     #[arg(long)]
     wooded: bool,
+    /// Trace the sky through static densities, including triangle-only parts.
+    #[arg(long)]
+    sky_occlusion: bool,
+    /// Fraction of ambient light affected by the sky, from 0 to 1.
+    #[arg(long, default_value_t = 0.68)]
+    sky_strength: f32,
     /// Where to start: a position on the trail from 0 to 1, overlook, pines or far.
     /// Pass several, separated by commas, to capture them one after the other.
     #[arg(long, value_delimiter = ',', default_value = "0.61")]
@@ -237,6 +243,10 @@ impl Walk {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    ensure!(
+        (0. ..=1.).contains(&args.sky_strength),
+        "sky strength must be between zero and one"
+    );
     let preset = Survey::new(args.ppm, args.elevation, args.azimuth)?;
     let headless = args.capture.is_some() || args.bake_only;
 
@@ -266,6 +276,10 @@ fn main() -> Result<()> {
         pine: library.tree("pine", "PISY5.glb", Vec3::new(0.062, 0.21, 0.062))?,
         scenery: library.scenery()?,
     };
+    let copies = args
+        .sky_occlusion
+        .then(|| library.lighting(&models, args.bake_only))
+        .transpose()?;
     drop(library);
     println!("Models ready in {:.2} s", start.elapsed().as_secs_f32());
     if args.bake_only {
@@ -280,6 +294,23 @@ fn main() -> Result<()> {
         true => woods::layout(),
         false => stand::layout(),
     };
+    if let Some([linden, pine, scenery]) = copies {
+        let mut scene = lodlets_wgpu::lighting::LightScene::default();
+        for (is_pine, copy) in [(false, linden), (true, pine)] {
+            scene.add(
+                copy,
+                trees
+                    .iter()
+                    .filter(|t| t.pine == is_pine)
+                    .map(|t| t.transform().to_matrix()),
+            )?;
+        }
+        scene.add(scenery, [Mat4::IDENTITY])?;
+        let mut light = bevy_lodlets::LodLighting::new(scene.into());
+        light.sky = args.sky_strength;
+        light.measure = headless;
+        world.entity_mut(camera).insert(light);
+    }
     plant(world, models, &trees);
     let mut walk = Walk {
         camera,
@@ -656,6 +687,7 @@ fn capture(
         }
 
         let (mut times, mut steps, mut updates) = (vec![], vec![], vec![]);
+        let mut light_ms = vec![];
         for _ in 0..32 {
             // Forget the frames before this one.
             timer.forget_steps();
@@ -663,9 +695,27 @@ fn capture(
             app.update();
             updates.push(update.elapsed().as_secs_f64() * 1000.);
             times.push(timer.time(device, period)?);
+            if let Some(ms) = app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<bevy_lodlets::LodLightStats>()
+                .milliseconds
+            {
+                light_ms.push(ms);
+            }
             steps.push(timer.steps(device, period)?);
         }
         measure::frame_times(&mut times, &mut updates);
+        if !light_ms.is_empty() {
+            light_ms.sort_by(f32::total_cmp);
+            let n = light_ms.len();
+            println!(
+                "Voxel lighting ms (median, p95, max) {:.3} {:.3} {:.3}",
+                light_ms[n / 2],
+                light_ms[n * 95 / 100],
+                light_ms[n - 1]
+            );
+        }
         let now = stats(&app);
         ensure!(now.missed == 0, "lists overflowed");
         println!(
@@ -681,7 +731,7 @@ fn capture(
         let mut file = std::fs::File::create(folder.join("flight.csv"))?;
         writeln!(
             file,
-            "frame,whole_ms,model_ms,step,bytes,lists,triangles,voxel_boxes,missed"
+            "frame,whole_ms,model_ms,step,bytes,lists,triangles,voxel_boxes,missed,light_ms_delayed,light_rebuilds,gathering"
         )?;
         let (a, b) = (overlook(), pines());
         let size = app.world().resource::<Walk>().size;
@@ -705,13 +755,17 @@ fn capture(
             )?;
             let ms = timer.time(device, period)?;
             let s = stats(&app);
+            let ls = app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<bevy_lodlets::LodLightStats>();
             ensure!(
                 s.missed == 0 && s.failed == 0,
                 "missing geometry at frame {frame}"
             );
             writeln!(
                 file,
-                "{frame},{ms:.4},{},{},{},{},{},{},{}",
+                "{frame},{ms:.4},{},{},{},{},{},{},{},{},{},{}",
                 s.timing
                     .measured_ms
                     .map_or(String::new(), |m| m.to_string()),
@@ -720,7 +774,10 @@ fn capture(
                 s.list_bytes,
                 s.camera_triangles,
                 s.camera_voxels,
-                s.missed
+                s.missed,
+                ls.milliseconds.map_or(String::new(), |t| t.to_string()),
+                ls.rebuilt,
+                ls.gathering
             )?;
         }
     }

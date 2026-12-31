@@ -63,6 +63,10 @@ shadows. Cell width and memory changes take effect when you release the slider.
 Presets keep your memory limit. Press **H** to hide or show the
 panel and the other on-screen information.
 
+Add `--sky-occlusion` to try [sky visibility under the canopy](docs/sky-occlusion.md).
+It uses a separate density copy of the scenery and trees. No lighting data
+is required for the usual demo.
+
 ## Use your own models
 
 Open [LODlets Studio](docs/models.md#lodlets-studio) to inspect parts, edit a bake recipe

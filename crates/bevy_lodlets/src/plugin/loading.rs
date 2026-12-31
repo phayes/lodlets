@@ -88,6 +88,7 @@ pub(super) fn load(
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
     let models = &mut *models;
+    models.timed_views.clear();
     let budget = scene.settings.budget;
     let pixels = views
         .iter()

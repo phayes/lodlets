@@ -21,3 +21,8 @@ pub fn shader_packages() -> impl Iterator<Item = &'static wesl_core::StaticPacka
 
 /// Binding-free handoff functions for hosts that embed WESL directly.
 pub const HANDOFF: &str = include_str!("../shaders/handoff.wesl");
+
+/// Standalone WGSL. Bind the light grid's uniform and density storage at group 0,
+/// bindings 0 and 1. Pass a unit direction and a cone diameter per unit distance
+/// of zero for a ray. The result includes transmission and distance to half light.
+pub const LIGHT_GRID: &str = include_str!("../shaders/light_grid.wgsl");

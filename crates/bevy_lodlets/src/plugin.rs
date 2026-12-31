@@ -68,6 +68,8 @@ mod components;
 mod diagnostics;
 mod extract;
 mod lighting;
+mod sky;
+pub use sky::{LodLightStats, LodLighting};
 mod loading;
 mod render;
 mod views;
@@ -158,6 +160,7 @@ struct Models {
     looks: Vec<Status>,
     renderer: Renderer,
     budget: draw::FrameBudget,
+    timed_views: HashSet<RetainedViewEntity>,
     kept: Kept,
     chunks: Option<draw::Chunks>,
     /// Cameras with a preparation error. Log once until preparation succeeds again.
@@ -171,6 +174,7 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<LodQuality>()
         .add_systems(PostUpdate, diagnostics::check_cameras)
         .add_plugins((
+            ExtractComponentPlugin::<LodLighting>::default(),
             ExtractComponentPlugin::<CameraQuality>::default(),
             ExtractComponentPlugin::<SkipHiddenMeshlets>::default(),
             ExtractComponentPlugin::<ShowRepresentations>::default(),
@@ -186,6 +190,7 @@ pub(crate) fn install(app: &mut App) {
 
 fn install_render(app: &mut SubApp) {
     materials::install_render(app);
+    sky::install(app);
     app.init_resource::<Scene>()
         .init_resource::<Models>()
         .init_resource::<LodModelStats>()

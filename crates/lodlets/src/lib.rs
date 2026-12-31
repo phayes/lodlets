@@ -14,6 +14,7 @@ pub mod ids;
 #[cfg(feature = "import")]
 mod import;
 mod layout;
+pub mod lighting;
 pub mod model;
 mod packed;
 mod palette;

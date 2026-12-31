@@ -6,6 +6,7 @@ pub mod buffer;
 pub mod draw;
 pub mod far;
 mod gpu;
+pub mod lighting;
 mod meshlets;
 pub mod readback;
 mod shaders;

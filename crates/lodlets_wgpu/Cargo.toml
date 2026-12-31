@@ -26,6 +26,7 @@ wesl = { version = "=0.6.0", features = ["naga-ext"] }
 workgroup = "0.1"
 
 [dev-dependencies]
+voxlets_reference = { path = "../../tools/reference" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 twox-hash.workspace = true

@@ -9,6 +9,7 @@ use bevy::{
 };
 use bevy_lodlets::LodModelAsset;
 use lodlets::cpu::CpuBaker;
+use lodlets::lighting::LightCopy;
 use lodlets::{
     Image, Material, Mesh, ModelConfig, ModelFile, ModelPlan, Placement, SourceModel, Surface,
     Vertex, Wrap, file_identity,
@@ -122,6 +123,90 @@ impl Library {
         let identity = hash.finish_128().to_le_bytes();
         let config = ModelConfig::from_yaml(SCENERY)?;
         self.get("scenery", &identity, &config, || Ok(model))
+    }
+
+    /// Whole-model densities. The separate rock sample is for comparing sizes only.
+    pub fn lighting(&self, models: &super::Models, report: bool) -> Result<[Arc<LightCopy>; 3]> {
+        let mut copies = vec![];
+        for (name, asset, edge, src, recipe) in [
+            ("linden", &models.linden, 0.25f32, Some("TICO5.glb"), TREES),
+            ("pine", &models.pine, 0.25, Some("PISY5.glb"), TREES),
+            ("scenery", &models.scenery, 0.8, None, SCENERY),
+            ("rock-fine", &models.scenery, 0.25, None, SCENERY),
+            ("rock", &models.scenery, 0.8, None, SCENERY),
+        ] {
+            let rock = name.starts_with("rock");
+            if rock && !report {
+                continue;
+            }
+            let mut hash = XxHash3_128::new();
+            hash.write(&asset.file().context("expected file source")?.fingerprint());
+            hash.write(name.as_bytes());
+            hash.write(&edge.to_le_bytes());
+            hash.write(b"sky/3/4/v1");
+            let key = hash.finish_128().to_le_bytes();
+            let path = self.folder.join(name).with_extension("light");
+            let cached = std::fs::read(&path)
+                .ok()
+                .and_then(|d| LightCopy::decode(&d, key).ok())
+                .filter(|_| !rock || self.folder.join("rock-sample.lodlets").exists());
+            let field = if let Some(cached) = cached {
+                cached
+            } else {
+                let config = ModelConfig::from_yaml(recipe)?;
+                let mut m = if let Some(file) = src {
+                    SourceModel::load(&self.trees.join(file), &config)?
+                } else {
+                    scenery()
+                };
+                if rock {
+                    let rock = m
+                        .scene
+                        .placements
+                        .iter()
+                        .find(|p| p.node_part.as_deref() == Some("Rock"))
+                        .context("missing rock patch")?
+                        .clone();
+                    m.scene.placements = vec![rock];
+                    let start = Instant::now();
+                    let plan = ModelPlan::new(&m.scene, &config)?;
+                    CpuBaker::default()
+                        .bake(&m, &plan, &config, key)?
+                        .save(&self.folder.join("rock-sample.lodlets"))?;
+                    println!(
+                        "Reference rock patch baked in {:.4} s",
+                        start.elapsed().as_secs_f32()
+                    );
+                }
+                let start = Instant::now();
+                let field = LightCopy::bake(&m, &config, edge, 3)
+                    .with_context(|| format!("bake {name} light copy"))?;
+                std::fs::write(&path, field.encode(key)?)?;
+                println!(
+                    "Baked {name} light in {:.4} s",
+                    start.elapsed().as_secs_f32()
+                );
+                field
+            };
+            println!(
+                "{name} light {} bytes vs {} bytes drawn, cells {:?}",
+                path.metadata()?.len(),
+                self.folder
+                    .join(if rock { "rock-sample" } else { name })
+                    .with_extension("lodlets")
+                    .metadata()?
+                    .len(),
+                field
+                    .fields()
+                    .iter()
+                    .map(|f| f.samples().len())
+                    .collect::<Vec<_>>()
+            );
+            if !rock {
+                copies.push(Arc::new(field));
+            }
+        }
+        Ok(copies.try_into().unwrap())
     }
 
     /// Opens a saved model if it was baked from this `identity` with these settings. Otherwise

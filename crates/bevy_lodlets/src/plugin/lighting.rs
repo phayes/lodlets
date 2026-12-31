@@ -57,7 +57,7 @@ struct Pass {
 }
 
 #[derive(Resource, Default)]
-struct Leaves(HashMap<MeshPipelineKey, Pass>);
+pub(super) struct Leaves(HashMap<MeshPipelineKey, Pass>);
 
 fn prepare(
     cameras: Query<&ExtractedView, (With<DeferredPrepass>, Without<SkipDeferredLighting>)>,
@@ -146,7 +146,7 @@ type Camera<'a> = (
 );
 
 /// The default lighting pass discards the ID depth texture, so read and preserve it first.
-fn illuminate(
+pub(super) fn illuminate(
     view: ViewQuery<Camera>,
     lighting: Lighting,
     scene: Res<super::Scene>,
