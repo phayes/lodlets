@@ -20,6 +20,8 @@ const NORMAL_MAP: u32 = 4;
 const COAT_MAP: u32 = 512;
 const COAT_ROUGHNESS_MAP: u32 = 1024;
 const UNLIT: u32 = 2048;
+const BC5_NORMAL: u32 = 4096;
+const FINISH_MAP: u32 = 8192;
 /// Defer potentially hidden meshlets until the second visibility check.
 pub const SKIP_HIDDEN: u32 = 8;
 /// The depth buffer already includes draws from this frame.
@@ -118,6 +120,8 @@ pub struct Surface<'a> {
     pub unlit: bool,
     pub clearcoat_map: Option<&'a w::TextureView>,
     pub clearcoat_roughness_map: Option<&'a w::TextureView>,
+    /// Roughness in green and metallic in blue.
+    pub finish_map: Option<&'a w::TextureView>,
     /// Used for all maps.
     pub sampler: w::Sampler,
 }
@@ -208,6 +212,7 @@ pub struct PartSource {
 }
 
 /// One mesh and its bindings.
+#[derive(Clone)]
 pub struct DrawMesh {
     /// Starting values shared by all batches of this mesh.
     pub(crate) batch: Batch,
@@ -221,9 +226,19 @@ pub struct DrawMesh {
     pub(crate) draw: w::BindGroup,
     /// Bind group 1 of a [`PipelineMaterial`](crate::meshlets::draw::PipelineMaterial).
     pub(crate) shape: w::BindGroup,
+    refresh: Option<Arc<Refresh>>,
+}
+
+struct Refresh {
+    own: Own,
+    lists: w::Buffer,
+    vertices: w::Buffer,
+    placements: w::Buffer,
+    sampler: w::Sampler,
 }
 
 /// Placed meshes that are ready to draw.
+#[derive(Clone)]
 pub struct Meshes {
     pub sections: Vec<Section>,
     pub list: Vec<DrawMesh>,
@@ -264,11 +279,17 @@ impl Meshes {
             words: pipelines.formats.words,
             ..Zeroable::zeroed()
         };
-        let textures = [&pipelines.blank; 4];
+        let textures = [&pipelines.blank; 5];
         let sampler = device.create_sampler(&Default::default());
         let textures = (textures, &sampler);
         let own = [buffers.meshlets, buffers.triangles].map(w::Buffer::as_entire_binding);
-        let bound = DrawMesh::bind(device, pipelines, (buffers, own), extra, textures);
+        let bound = DrawMesh::bind(
+            device,
+            pipelines,
+            ([buffers.lists, buffers.vertices], own),
+            extra,
+            textures,
+        );
         let mesh = DrawMesh {
             batch,
             kind: Kind::TESTED,
@@ -277,6 +298,7 @@ impl Meshes {
             tables: 0,
             draw: bound.0,
             shape: bound.1,
+            refresh: None,
         };
         let tables = [
             buffers.groups,
@@ -431,6 +453,13 @@ impl DrawMesh {
             flags: set(surface.double_sided, TWO_SIDED)
                 | set(surface.color_map.is_some(), COLOR_MAP)
                 | set(surface.normal_map.is_some(), NORMAL_MAP)
+                | set(
+                    surface
+                        .normal_map
+                        .is_some_and(|v| v.texture().format() == w::TextureFormat::Bc5RgUnorm),
+                    BC5_NORMAL,
+                )
+                | set(surface.finish_map.is_some(), FINISH_MAP)
                 | set(surface.clearcoat_map.is_some(), COAT_MAP)
                 | set(
                     surface.clearcoat_roughness_map.is_some(),
@@ -461,10 +490,11 @@ impl DrawMesh {
             surface.normal_map,
             surface.clearcoat_map,
             surface.clearcoat_roughness_map,
+            surface.finish_map,
         ];
         let textures = textures.map(|map| map.unwrap_or(&pipelines.blank));
         let textures = (textures, &surface.sampler);
-        let buffers = (&mesh.buffers, own.bindings());
+        let buffers = ([mesh.buffers.lists, mesh.buffers.vertices], own.bindings());
         let (draw, shape) = Self::bind(device, pipelines, buffers, placements, textures);
         Ok(DrawMesh {
             batch,
@@ -474,17 +504,45 @@ impl DrawMesh {
             tables: own.set,
             draw,
             shape,
+            refresh: Some(Arc::new(Refresh {
+                own: own.clone(),
+                lists: mesh.buffers.lists.clone(),
+                vertices: mesh.buffers.vertices.clone(),
+                placements: placements.clone(),
+                sampler: surface.sampler.clone(),
+            })),
         })
     }
 
+    /// Update texture bindings, keeping the existing geometry and placement tables.
+    pub(crate) fn rebind(
+        &mut self,
+        device: &w::Device,
+        pipelines: &Pipelines,
+        views: [Option<&w::TextureView>; 5],
+    ) {
+        let Some(r) = &self.refresh else {
+            return;
+        };
+        let maps = views.map(|v| v.unwrap_or(&pipelines.blank));
+        self.draw = Self::bind(
+            device,
+            pipelines,
+            ([&r.lists, &r.vertices], r.own.bindings()),
+            &r.placements,
+            (maps, &r.sampler),
+        )
+        .0;
+    }
+
     /// Returns [`Self::draw`] and [`Self::shape`]. Pass the mesh's own meshlets and triangles, the
-    /// buffer for drawing's binding 0, then the colour, normal, clearcoat strength and clearcoat roughness maps.
+    /// buffer for drawing's binding 0, then the colour, normal, clearcoat strength and clearcoat roughness maps and the metallic-roughness map.
     fn bind(
         device: &w::Device,
         pipelines: &Pipelines,
-        (buffers, [meshlets, triangles]): (&MeshBuffers, [w::BindingResource; 2]),
+        ([lists, vertices], [meshlets, triangles]): ([&w::Buffer; 2], [w::BindingResource; 2]),
         first: &w::Buffer,
-        ([colors, normals, coat, roughness], sampler): ([&w::TextureView; 4], &w::Sampler),
+        ([colors, normals, coat, roughness, finish], sampler): ([&w::TextureView; 5], &w::Sampler),
     ) -> (w::BindGroup, w::BindGroup) {
         let entry = |(binding, resource)| w::BindGroupEntry { binding, resource };
         let bind = |layout: &w::BindGroupLayout, entries: &[w::BindGroupEntry]| {
@@ -496,9 +554,9 @@ impl DrawMesh {
         };
         let shape = [
             (1, meshlets),
-            (2, buffers.lists.as_entire_binding()),
+            (2, lists.as_entire_binding()),
             (3, triangles),
-            (4, buffers.vertices.as_entire_binding()),
+            (4, vertices.as_entire_binding()),
         ]
         .map(entry);
 
@@ -509,6 +567,7 @@ impl DrawMesh {
             (7, w::BindingResource::Sampler(sampler)),
             (8, w::BindingResource::TextureView(coat)),
             (9, w::BindingResource::TextureView(roughness)),
+            (10, w::BindingResource::TextureView(finish)),
         ];
         let all: Vec<_> = shape.iter().cloned().chain(others.map(entry)).collect();
         (bind(&pipelines.mesh, &all), bind(&pipelines.shape, &shape))

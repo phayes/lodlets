@@ -584,7 +584,7 @@ fn both_workflows_give_the_same_model() {
     let again = baker.read(&restored, [7; 16]).unwrap();
     assert_eq!(again.voxels(), a.voxels());
     assert_eq!(again.images(), a.images());
-    let pixels = [0, 1].map(|i| &a.images()[i].as_ref().unwrap().rgba[..]);
+    let pixels = [0, 1].map(|i| a.images()[i].as_ref().unwrap().bytes(0).unwrap());
     assert_eq!(pixels, [LEAF.as_flattened(), FINISH.as_flattened()]);
 }
 
@@ -905,10 +905,19 @@ defaults: { lod: [meshlets, voxlets], opaque: false }";
         );
     }
 
-    // Each voxel level has a section of its own at the end, coarsest first.
+    // The coarse voxel grid and both resident texture levels precede the finer grid.
     let levels = file.voxels()[0].as_ref().unwrap().levels();
     assert_eq!(levels.len(), 2);
-    for (section, level) in good[last - 1..].iter().zip(levels.iter().rev()) {
+    let tail = &good[last - 3..];
+    assert_eq!(
+        tail.iter().map(|s| s.0[0]).collect::<Vec<_>>(),
+        [10, 11, 11, 10]
+    );
+    let image = file.images()[0].as_ref().unwrap();
+    for (section, mip) in tail[1..3].iter().zip([1, 0]) {
+        assert_eq!(section.1, image.bytes(mip).unwrap());
+    }
+    for (section, level) in [&tail[0], &tail[3]].into_iter().zip(levels.iter().rev()) {
         assert_eq!(section.0[0], 10);
         let words = level.words().unwrap();
         assert_eq!(section.1, bytemuck::cast_slice::<u32, u8>(words));
@@ -1100,12 +1109,16 @@ fn other_texture_formats_are_converted_to_save_them() {
     ];
     assert_eq!(images.len(), 3);
     for (image, expected) in images.iter().zip(expected) {
-        assert_eq!((image.width, image.height), (2, 1));
-        for (x, y) in image.rgba.iter().zip(expected.as_flattened()) {
-            assert!(x.abs_diff(*y) <= 1, "{:?} and {expected:?}", image.rgba);
+        assert_eq!(image.info().size(0), [2, 1]);
+        let rgba = image.bytes(0).unwrap();
+        for (x, y) in rgba.iter().zip(expected.as_flattened()) {
+            assert!(x.abs_diff(*y) <= 1, "{rgba:?} and {expected:?}");
         }
     }
-    assert_eq!([0, 1, 2].map(|i| images[i].srgb), [true, true, false]);
+    assert_eq!(
+        [0, 1, 2].map(|i| images[i].info().srgb),
+        [true, true, false]
+    );
 }
 
 #[test]

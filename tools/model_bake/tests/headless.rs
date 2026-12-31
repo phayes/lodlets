@@ -77,7 +77,7 @@ fn batch_without_a_graphics_device() {
                 }
             }
             if meshes > 0 {
-                assert_eq!(file.images()[0].as_ref().unwrap().rgba[7], 0);
+                assert_eq!(file.images()[0].as_ref().unwrap().bytes(0).unwrap()[7], 0);
             }
         }
         assert!(run("").contains("up to date"));

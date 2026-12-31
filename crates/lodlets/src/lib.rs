@@ -26,6 +26,7 @@ pub mod slices;
 #[cfg(feature = "import")]
 mod tangents;
 mod textures;
+pub use textures::mips::{bake_textures, runtime_textures};
 pub mod tiles;
 mod vertex;
 pub mod view;
@@ -37,7 +38,10 @@ pub use config::{
     Lod, MaterialSettings, MeshletSettings, ModelConfig, PartPolicy, PartPreset, Policy,
     SharedVoxels, Use, VoxletSettings,
 };
-pub use file::{LevelEntry, ModelFile, StoredLevel, StoredVoxels, ranges};
+pub use file::{
+    LevelEntry, ModelFile, StoredLevel, StoredTexture, StoredVoxels, TextureFormat, TextureInfo,
+    ranges,
+};
 #[cfg(feature = "import")]
 pub use fingerprint::file_identity;
 pub use ids::{GroupId, ObjectId, ViewId};

@@ -15,7 +15,7 @@ pub struct Report {
     /// One flag per meshlet batch, true for shadow maps.
     meshlets: Vec<bool>,
     voxels: Tally,
-    /// Voxels that the camera will want soon.
+    /// Levels requested by the camera.
     soon: Vec<Want>,
 }
 
@@ -41,7 +41,7 @@ impl Report {
     /// Records a copy of meshlet and voxel counts for CPU readback. Returns `None`
     /// if the combined counts exceed the device's buffer size limit.
     ///
-    /// `soon` lists voxels that the camera doesn't draw yet, but should have ready.
+    /// `soon` includes texture levels and voxels the camera will need soon.
     pub fn record(
         device: &w::Device,
         encoder: &mut w::CommandEncoder,

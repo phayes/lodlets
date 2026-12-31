@@ -12,7 +12,7 @@ pub fn bake(
 ) -> Result<ModelFile> {
     let uploaded = baker.importer().upload(model)?.finish()?;
     let gpu = baker.bake(&uploaded, plan, config)?;
-    baker.read(&gpu, fingerprint)
+    baker.read_for_storage(&gpu, fingerprint)
 }
 
 /// Keep the original mesh data on the CPU. Send only the parts using voxels to the GPU.

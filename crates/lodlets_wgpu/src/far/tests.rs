@@ -44,7 +44,7 @@ fn open_gpu(optional: w::Features) -> Result<(w::Device, w::Queue)> {
     ))?;
     eprintln!("{:?}", adapter.get_info());
     let descriptor = w::DeviceDescriptor {
-        required_features: adapter.features() & optional,
+        required_features: adapter.features() & (optional | w::Features::TEXTURE_COMPRESSION_BC),
         ..Default::default()
     };
     Ok(pollster::block_on(adapter.request_device(&descriptor))?)

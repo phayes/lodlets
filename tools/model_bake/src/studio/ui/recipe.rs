@@ -278,6 +278,15 @@ fn materials(ui: &mut Ui, scene: &lodlets::ModelScene, name: &mut String, next: 
                 ui.weak(format!("{} matched", counts[i]));
             });
             ui.horizontal_wrapped(|ui| {
+                ui.label("Texture limit");
+                ui.add(
+                    DragValue::new(&mut rule.max_texture)
+                        .range(1..=16384)
+                        .suffix(" px"),
+                );
+                ui.checkbox(&mut rule.compress, "BC compression");
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Priority");
                 ui.add(
                     DragValue::new(&mut rule.priority)

@@ -88,6 +88,7 @@ pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let settings = *check.app.world().resource::<LodDrawSettings>();
     let mut own = check.app.world_mut().resource_mut::<LodDrawSettings>();
     own.sampling = LodSampling::Instance;
+    textures(check, baker)?;
     memory(check, baker)?;
     shadows(check, baker)?;
     replaced(check, baker)?;
@@ -115,7 +116,7 @@ fn memory(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     };
     // Count the extra copy of each model's coarsest voxels kept for far meshes.
     let copies = field.levels[2].buffer.size() + 2 * coarsest;
-    let least = settled(check)?.voxel_bytes + all + 2 * coarsest + copies;
+    let least = settled(check)?.resident_bytes + all + 2 * coarsest + copies;
     let file = save(baker, &model)?;
     let full = check.add(model);
     let both = add(check, &file)?;
@@ -153,7 +154,7 @@ fn memory(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         }
         let alone = film(check, &only, &POSE, HandoffMode::Auto)?;
         ensure!(alone == coarse, "{distance}: a part with only voxels");
-        let used = check.stats().voxel_bytes;
+        let used = check.stats().resident_bytes;
         ensure!(used == least, "{distance}: {used} bytes instead of {least}");
 
         limit(check, LodStreaming::default().memory_bytes);
@@ -221,12 +222,12 @@ fn replaced(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     // Keep only the coarsest voxels, so that each model always uses the same memory.
     limit(check, 0);
     check.app.update();
-    let start = check.stats().voxel_bytes;
+    let start = check.stats().resident_bytes;
     let mut expected = vec![];
     for file in &files {
         let asset = add(check, file)?;
         let entity = spawn(check, &asset, HandoffMode::Auto);
-        expected.push((still(check)?, check.stats().voxel_bytes - start));
+        expected.push((still(check)?, check.stats().resident_bytes - start));
         check.app.world_mut().despawn(entity);
         joined::remove(check, &asset);
     }
@@ -263,7 +264,7 @@ fn replaced(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         }
         ensure!(kept > 0, "{next}: the new model was ready at once");
         ensure!(still(check)? == expected[next].0);
-        let used = check.stats().voxel_bytes - start;
+        let used = check.stats().resident_bytes - start;
         ensure!(used == expected[next].1, "{next}: the old voxels stayed");
     }
     check.app.world_mut().despawn(entity);
@@ -367,7 +368,7 @@ fn removed(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         }
         let stats = check.stats();
         ensure!(
-            stats.voxel_bytes > start.voxel_bytes
+            stats.resident_bytes > start.resident_bytes
                 && (stats.streaming.jobs > 0) != (mode == Mode::Open),
             "{mode:?}: {stats:?}"
         );
@@ -379,10 +380,79 @@ fn removed(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         })?;
         let stats = check.stats();
         ensure!(
-            stats.voxel_bytes == start.voxel_bytes,
+            stats.resident_bytes == start.resident_bytes,
             "{mode:?}: {stats:?}"
         );
     }
     println!("Removed models free their voxels, even while those are loading.");
+    Ok(())
+}
+/// Each material refresh must show either the coarse or detailed texture.
+/// Use one refinement so there are exactly two valid rendered images.
+fn textures(check: &mut Check, baker: &ModelBaker) -> Result<()> {
+    settled(check)?;
+    let mut card = Subject::plain(Rectangle::new(0.9, 0.9).into(), true);
+    card.material.color_texture = Some(0);
+    card.images.push(painted(256, true, |x, y| {
+        if (x ^ y) & 1 == 0 {
+            [255, 10, 10, 255]
+        } else {
+            [5, 255, 255, 255]
+        }
+    }));
+    let model = card.bake(baker)?;
+    let file = save(baker, &model)?;
+    let asset = add(check, &file)?;
+    let full = check.add(model);
+    check.look(&away(shots().remove(1), 0.9));
+    let entity = spawn(check, &full, HandoffMode::Mesh);
+    let reference = still(check)?;
+    check.app.world_mut().despawn(entity);
+    let entity = spawn(check, &asset, HandoffMode::Mesh);
+    let coarse = still(check)?;
+    ensure!(
+        covered(&coarse) > 1000 && coarse != reference,
+        "expected a visible difference between mip levels"
+    );
+    let start = check.stats().streaming.loaded;
+    limit(check, u64::MAX);
+    let mut refined = false;
+    for _ in 0..120 {
+        check.app.update();
+        let image = check.read()?;
+        ensure!(
+            image == coarse || image == reference,
+            "texture refinement briefly drew the wrong material"
+        );
+        if image == reference {
+            refined = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    ensure!(
+        refined && check.stats().streaming.loaded == start + 1,
+        "the material didn't bind its larger texture"
+    );
+    limit(check, 0);
+    let mut dropped = false;
+    for _ in 0..24 {
+        check.app.update();
+        let image = check.read()?;
+        ensure!(
+            image == coarse || image == reference,
+            "texture eviction briefly drew the wrong material"
+        );
+        if image == coarse {
+            dropped = true;
+            break;
+        }
+    }
+    ensure!(
+        dropped,
+        "the material kept the finer texture after eviction"
+    );
+    check.app.world_mut().despawn(entity);
+    println!("Texture refinement and eviction kept valid Bevy material bindings throughout.");
     Ok(())
 }

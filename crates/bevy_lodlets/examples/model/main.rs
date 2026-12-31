@@ -59,6 +59,9 @@ const QUALITY: [(&str, LodQuality); 4] = [
 struct Args {
     /// Load a baked `.lodlets` file. The default example bakes a bush and a rock.
     model: Option<PathBuf>,
+    /// Open the file by range and stream finer levels as the camera approaches.
+    #[arg(long, requires = "model")]
+    stream: bool,
     /// Generate, bake and draw a tree while keeping its triangles on the GPU.
     #[arg(long, conflicts_with = "model")]
     grow: bool,
@@ -202,9 +205,23 @@ fn make(
     queue: &wgpu::Queue,
 ) -> Result<(LodModelAsset, Bounds)> {
     if let Some(path) = &args.model {
-        let file = Context::with_context(ModelFile::read(path), || {
-            format!("reading {}", path.display())
-        })?;
+        let now = Instant::now();
+        let read = if args.stream {
+            let source = std::sync::Arc::new(lodlets::ranges::FileRanges::open(path)?);
+            bevy::tasks::block_on(ModelFile::open(source))
+        } else {
+            ModelFile::read(path)
+        };
+        let file = Context::with_context(read, || format!("reading {}", path.display()))?;
+        println!(
+            "File opened in {:.2} ms, {} bytes of texture data at full detail",
+            now.elapsed().as_secs_f64() * 1e3,
+            file.images()
+                .iter()
+                .flatten()
+                .map(|t| t.gpu_bytes(0))
+                .sum::<u64>()
+        );
         let (low, high) = Context::context(file.bounds(), "the model is empty")?;
         return Ok((file.into(), Bounds(low, high)));
     }
@@ -324,6 +341,11 @@ fn spawn(world: &mut World, model: LodModelAsset, bounds: Bounds) {
     }
     camera.insert((
         bevy_lodlets::lodlets_camera(),
+        // Keep small models in front of the near plane when zooming in.
+        Projection::Perspective(PerspectiveProjection {
+            near: (size.max_element() * 0.01).clamp(1e-6, 0.1),
+            ..default()
+        }),
         Hdr,
         TemporalAntiAliasing::default(),
         bounds.view(1.5),
@@ -482,6 +504,35 @@ fn capture(mut app: App, args: &Args, dir: &Path) -> Result<()> {
             );
         }
         ensure!(stats(&app).far_failed == 0, "a far mesh couldn't be made");
+        // Wait for requests from the new camera and for their material bindings.
+        // A budget can leave detail missing even after the upload queue settles.
+        let mut quiet = 0;
+        while quiet < 6
+            || !app
+                .world()
+                .resource::<bevy::diagnostic::FrameCount>()
+                .0
+                .is_multiple_of(8)
+        {
+            app.update();
+            timer.time(device, period)?;
+            let now = stats(&app);
+            ensure!(
+                now.failed == 0
+                    && now.streaming.damaged == 0
+                    && start.elapsed() < Duration::from_secs(120),
+                "model detail failed to settle {now:?}"
+            );
+            quiet = if now.streaming.jobs == 0 {
+                quiet + 1
+            } else {
+                0
+            };
+        }
+        // Reset the temporal history at the same phase of Bevy's eight-sample jitter.
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(TemporalAntiAliasing::default());
         if args.far.is_some() {
             println!("Waited {:.0} ms", 1e3 * start.elapsed().as_secs_f64());
         }

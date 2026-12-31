@@ -6,6 +6,7 @@ use glam::{UVec2, Vec4};
 
 const HAS_COLOR: u32 = 1;
 const HAS_NORMAL: u32 = 2;
+const TWO_CHANNELS: u32 = 8;
 const SMOOTH: u32 = 4;
 /// Width and height of a workgroup's tile in pixels.
 const TILE: u32 = 8;
@@ -161,6 +162,9 @@ impl Shared {
             size = size.max(own);
             levels[k] = level;
             flags |= flag;
+            if flag == HAS_NORMAL && view.texture().format() == w::TextureFormat::Bc5RgUnorm {
+                flags |= TWO_CHANNELS;
+            }
             maps[k] = view.clone();
         }
         Ok(Conversion {

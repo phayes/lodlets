@@ -4,6 +4,8 @@ import pecania::meshlets::cull::MeshletView;
 public const TWO_SIDED: u32 = 1u;
 public const COLOR_MAP: u32 = 2u;
 public const NORMAL_MAP: u32 = 4u;
+public const BC5_NORMAL: u32 = 4096u;
+public const FINISH_MAP: u32 = 8192u;
 // Defer meshlets hidden behind other surfaces.
 public const SKIP_HIDDEN: u32 = 8u;
 // The camera depth buffer already contains this frame's depths.

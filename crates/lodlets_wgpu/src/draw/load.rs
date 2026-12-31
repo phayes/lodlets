@@ -26,7 +26,7 @@ impl Source {
     }
 }
 
-/// Prepares models that share one memory budget for voxels. Threads can share it.
+/// Prepares models that share one memory budget for voxels and textures. Threads can share it.
 pub struct Loader {
     formats: Formats,
     programs: Programs,
@@ -62,15 +62,15 @@ impl Loader {
         self.pipelines.get()
     }
 
-    /// GPU bytes for loaded and incoming voxels, excluding unused space in shared buffers.
-    pub fn voxel_bytes(&self) -> u64 {
+    /// GPU bytes for loaded and incoming voxels and textures, excluding unused space in shared buffers.
+    pub fn resident_bytes(&self) -> u64 {
         self.streamer.bytes()
     }
 
     /// Starts loading a model. This can take a while, so call it from a background thread.
     /// Always pass the same device.
     ///
-    /// A model from a file starts with its coarsest voxels. [`Self::update`] loads the others
+    /// A model from a file starts with its coarsest voxels and resident texture levels. [`Self::update`] loads the others
     /// when a camera needs them.
     ///
     /// Returns an error if the model doesn't suit the device.
@@ -83,9 +83,13 @@ impl Loader {
             let (formats, programs) = (self.formats.clone(), self.programs.clone());
             Pipelines::new(device, formats, programs).into()
         });
+        let images = match source {
+            Source::File(f) => f.images(),
+            Source::Gpu(_) => &[],
+        };
         let prepare = |model: &GpuModel, voxels: &[Option<Voxels>]| {
             let shared = (device, queue);
-            let model = DrawModel::new(shared, pipelines, &self.streamer, (model, voxels));
+            let model = DrawModel::new(shared, pipelines, &self.streamer, images, (model, voxels));
             model.map(Arc::new)
         };
         let file = match source {
@@ -110,6 +114,7 @@ impl Loader {
                 tables: vec![],
                 voxels: vec![None; layout.parts.len()],
                 textures: vec![None; file.images().len()],
+                from_file: true,
                 layout: layout.clone(),
             };
             return Ok(Loading {
@@ -130,7 +135,7 @@ impl Loader {
         })
     }
 
-    /// Loads and drops voxels according to what the cameras want. Call this once per frame,
+    /// Loads and drops voxels and texture levels according to what the cameras want. Call this once per frame,
     /// after [`Renderer::collect`](super::Renderer::collect) and before preparing any camera.
     /// Pass the renderer's [`wants`](super::Renderer::wants).
     pub fn update(&self, device: &w::Device, wants: &mut Wants, settings: &Settings) -> Stats {

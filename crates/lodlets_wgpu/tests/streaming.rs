@@ -509,9 +509,100 @@ fn report_costs(bed: &Bed, startup: Duration, totals: &Totals) {
     let app = &bed.app;
     assert_eq!(totals.meshlets.missed, 0);
     println!(
-        "setup {startup:?}, {} list bytes, {} voxel bytes, {} bytes uploaded in the final frame",
+        "setup {startup:?}, {} list bytes, {} resident bytes, {} bytes uploaded in the final frame",
         app.renderer.list_bytes(),
-        app.loader.voxel_bytes(),
+        app.loader.resident_bytes(),
         app.counts.uploaded,
     );
+}
+
+/// A cutout with only triangle LODs exercises texture requests without voxel traffic.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn texture_levels_stream_and_return_to_the_resident_tail() {
+    use lodlets::{ModelConfig, ModelPlan, TextureFormat, cpu::CpuBaker};
+    let (device, queue) = open();
+    let mut tree = tree::tree();
+    // Each tiny card needs just a few texels. Magnify a patch so the top
+    // levels are actually sampled at this camera distance.
+    for mesh in tree.meshes.iter_mut().filter(|mesh| mesh.material == 1) {
+        for v in &mut mesh.vertices {
+            v.uv = (v.uv - 0.5) * 0.05 + 0.5;
+        }
+    }
+    let leaf = &mut tree.images[0];
+    let texel = |x: usize, y: usize| {
+        let at = 4 * ((y / 8) * 64 + x / 8);
+        let mut rgba: [u8; 4] = leaf.rgba[at..at + 4].try_into().unwrap();
+        rgba[0] = if ((x / 3) ^ (y / 3)) & 1 == 0 {
+            240
+        } else {
+            30
+        };
+        rgba
+    };
+    let pixels: Vec<u8> = (0..512 * 512)
+        .flat_map(|i| texel(i % 512, i / 512))
+        .collect();
+    leaf.width = 512;
+    leaf.height = 512;
+    leaf.rgba = pixels;
+    let config =
+        ModelConfig::from_yaml("parts: { Wood: { lod: [meshlets] }, Leaf: { lod: [meshlets] } }")
+            .unwrap();
+    let plan = ModelPlan::new(&tree.scene, &config).unwrap();
+    let baked = CpuBaker::default()
+        .bake(&tree, &plan, &config, [9; 16])
+        .unwrap();
+    let texture = baked.images()[0].as_ref().unwrap();
+    assert_eq!(texture.info().format, TextureFormat::Bc7);
+    let bytes = baked.to_bytes().unwrap();
+    if !device
+        .features()
+        .contains(w::Features::TEXTURE_COMPRESSION_BC)
+    {
+        let error = ModelBaker::new(&device, &queue)
+            .unwrap()
+            .upload(&baked)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("TEXTURE_COMPRESSION_BC"));
+        return;
+    }
+    let baker = ModelBaker::new(&device, &queue).unwrap();
+    let uploaded = baker.upload(&baked).unwrap().finish().unwrap();
+    let again = baker.read(&uploaded, [9; 16]).unwrap();
+    assert_eq!(baked.images(), again.images());
+    let saved = baker.read_for_storage(&uploaded, [9; 16]).unwrap();
+    assert_eq!(baked.images(), saved.images());
+    let (mut bed, file) = Bed::with((device, queue), bytes, true);
+    let fixed = bed.app.loader.resident_bytes();
+    assert_eq!(fixed, texture.gpu_bytes(2));
+    bed.app.streaming.paused = true;
+    bed.frame();
+    bed.frame();
+    let coarse = bed.image();
+    assert!(leaves(&coarse) > 10000);
+    let initial = file.reads()[0];
+    bed.app.streaming.paused = false;
+    bed.app.streaming.jobs = 1;
+    let full = bed.settle();
+    assert_eq!(full.loaded, 2);
+    assert_eq!(file.reads()[0], initial + 2);
+    assert_eq!(full.loaded_bytes + fixed, texture.gpu_bytes(0));
+    assert_eq!(
+        bed.app.loader.resident_bytes(),
+        fixed + texture.gpu_bytes(0)
+    );
+    let detailed = bed.image();
+    assert!(detailed != coarse);
+    assert!(leaves(&detailed) > 10000);
+    bed.app.streaming.memory_bytes = fixed;
+    bed.frame();
+    assert_eq!(bed.app.streamed.dropped, 2);
+    assert_eq!(bed.app.loader.resident_bytes(), fixed);
+    assert!(bed.image() == coarse);
+    bed.app.streaming.memory_bytes = u64::MAX;
+    assert_eq!(bed.settle().loaded, 4);
+    assert!(bed.image() == detailed);
 }

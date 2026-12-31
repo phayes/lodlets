@@ -116,12 +116,15 @@ impl Looks {
     }
 }
 
+/// Last model and texture generation handed to Bevy for this owner.
+type SharedImages = (Arc<Own>, Option<(u64, u64)>);
+
 /// Render world state of model materials.
 #[derive(Resource)]
 struct Materials {
     fading: FadingMaterials,
     /// Textures handed to Bevy, by the address of their owner.
-    shared: HashMap<usize, Arc<Own>>,
+    shared: HashMap<usize, SharedImages>,
     /// The last result for each set of materials in use.
     last: HashMap<MaterialSet, Arc<Looks>>,
     /// Failures already in the log.
@@ -264,8 +267,8 @@ fn prepare(
 }
 
 impl Picture {
-    fn image(&self, device: &w::Device, model: &DrawModel) -> Option<GpuImage> {
-        let view = model.textures[self.texture].as_ref()?;
+    fn image(&self, device: &w::Device, views: &[Option<w::TextureView>]) -> Option<GpuImage> {
+        let view = views[self.texture].as_ref()?;
         let texture = view.texture();
         Some(GpuImage {
             texture_descriptor: w::TextureDescriptor {
@@ -307,30 +310,37 @@ impl Materials {
         images: &mut RenderAssets<GpuImage>,
         device: &w::Device,
     ) {
-        self.shared.retain(|_, own| {
-            let used = models.ready_model(own).is_some();
-            if !used {
+        for (_, set) in scene.sets.iter() {
+            let place = Arc::as_ptr(&set.own).addr();
+            self.shared
+                .entry(place)
+                .or_insert_with(|| (set.own.clone(), None));
+        }
+        self.shared.retain(|_, (own, previous)| {
+            let Some(model) = models.ready_model(own) else {
                 for picture in &own.pictures {
                     images.remove(picture.handle.id());
                 }
-            }
-            used
-        });
-        for (_, set) in scene.sets.iter() {
-            let place = Arc::as_ptr(&set.own).addr();
-            if self.shared.contains_key(&place) {
-                continue;
-            }
-            let Some(model) = models.model(set) else {
-                continue;
+                return false;
             };
-            for picture in &set.own.pictures {
-                if let Some(image) = picture.image(device, model) {
+            if own.pictures.is_empty() {
+                return true;
+            }
+            let (revision, views) = model.textures();
+            let key = (model.id, revision);
+            if *previous == Some(key) {
+                return true;
+            }
+            for picture in &own.pictures {
+                if let Some(image) = picture.image(device, &views) {
                     images.insert(picture.handle.id(), image);
                 }
             }
-            self.shared.insert(place, set.own.clone());
-        }
+            if previous.replace(key).is_some() {
+                own.rebind.store(true, std::sync::atomic::Ordering::Release);
+            }
+            true
+        });
     }
 
     /// Logs a failure once. Pass what the model `lacks` for these materials, if anything.

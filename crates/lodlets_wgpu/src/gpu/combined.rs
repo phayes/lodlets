@@ -46,6 +46,8 @@ pub struct GpuModel {
     pub voxels: Vec<Option<GpuVoxels>>,
     /// Texture views indexed by material texture slots. Unused slots contain `None`.
     pub textures: Vec<Option<w::TextureView>>,
+    /// Uploaded files already have their adjusted roughness and filtered normals.
+    pub(crate) from_file: bool,
 }
 
 /// Bakes and uploads combined models. Reuse the baker to avoid recompiling shaders.
@@ -178,6 +180,7 @@ impl ModelBaker {
         Ok(GpuModel {
             tables: shared.tables(&layout, &lods)?,
             textures: textures.map(|(t, used)| used.then(|| t.clone())).collect(),
+            from_file: false,
             layout,
             lods,
             voxels,
@@ -191,6 +194,16 @@ impl ModelBaker {
     ///
     /// Returns an error if images exceed file limits or GPU conversion or readback fails.
     pub fn read(&self, model: &GpuModel, fingerprint: [u8; 16]) -> Result<ModelFile> {
+        self.read_model(model, fingerprint, false)
+    }
+
+    /// Read a completed bake and prepare its textures for storage, including compression
+    /// when `lodlets/bake-textures` is enabled. Use [`Self::read`] for runtime models.
+    /// Models uploaded from files keep their existing blocks and material factors.
+    pub fn read_for_storage(&self, model: &GpuModel, fingerprint: [u8; 16]) -> Result<ModelFile> {
+        self.read_model(model, fingerprint, !model.from_file)
+    }
+    fn read_model(&self, model: &GpuModel, fingerprint: [u8; 16], bake: bool) -> Result<ModelFile> {
         let shared = &self.importer.0;
         let device = &shared.device;
         let layout = &model.layout;
@@ -241,16 +254,27 @@ impl ModelBaker {
                     .encode_meshlets(&shared.queue, lists, count)?;
             encoded.push([table, stream].map(|b| Readback::record(device, &mut encoder, &b)));
         }
-        let pictures = model.textures.iter().enumerate().map(|(i, view)| {
-            let view = view.as_ref();
-            view.map(|v| {
-                shared
-                    .shrink
-                    .read(shared, &mut encoder, v, layout.is_color(i))
-            })
-            .transpose()
-        });
-        let pictures = pictures.collect::<Result<Vec<_>>>()?;
+        let mut levels = vec![];
+        let mut pictures = vec![];
+        for (i, view) in model.textures.iter().enumerate() {
+            let mut image = None;
+            let mut chain = None;
+            if let Some(view) = view {
+                let srgb = layout.is_color(i);
+                if !bake {
+                    chain = blocks::Copy::record(device, &mut encoder, view.texture(), srgb)?;
+                }
+                if chain.is_none() {
+                    ensure!(
+                        view.texture().format() != w::TextureFormat::Bc5RgUnorm,
+                        "save a model with baked BC5 maps using ModelBaker::read"
+                    );
+                    image = Some(shared.shrink.read(shared, &mut encoder, view, srgb)?);
+                }
+            }
+            pictures.push(image);
+            levels.push(chain);
+        }
         let voxels = model.voxels.iter().map(|v| {
             let v = v.as_ref();
             v.map(|v| v.record_copy(device, &mut encoder))
@@ -288,14 +312,27 @@ impl ModelBaker {
             let voxels = copy.map(|copy| copy.wait(fingerprint)).transpose()?;
             Ok(voxels.map(|v| StoredVoxels::new(&v, part.policy.compact)))
         });
+        let mut layout = layout.clone();
+        let images = images.collect::<Result<_>>()?;
+        let textures = if bake {
+            lodlets::bake_textures(&mut layout, images)?
+        } else {
+            let mut textures = lodlets::runtime_textures(images)?;
+            for (i, chain) in levels.into_iter().enumerate() {
+                if let Some(chain) = chain {
+                    textures[i] = Some(chain.wait(layout.is_color(i) && !layout.is_masked(i))?);
+                }
+            }
+            textures
+        };
         ModelFile::new(
             fingerprint,
-            layout.clone(),
+            layout,
             vertices.collect::<Result<_>>()?,
             colors.collect::<Result<_>>()?,
             lods.collect::<Result<_>>()?,
             voxels.collect::<Result<_>>()?,
-            images.collect::<Result<_>>()?,
+            textures,
         )
     }
 
@@ -306,9 +343,13 @@ impl ModelBaker {
     /// This doesn't wait for the GPU, but copying a large model can take several
     /// milliseconds. Call it from a background thread to avoid a pause while drawing.
     ///
-    /// Returns an error if some voxels haven't been read from the file, or were saved with
+    /// Returns an error if textures or voxels are incomplete, or if the voxels were saved with
     /// [`Policy::compact`](lodlets::Policy::compact).
     pub fn upload(&self, file: &ModelFile) -> Result<ModelUpload> {
+        ensure!(
+            file.images().iter().flatten().all(|t| t.first() == 0),
+            "some texture levels haven't been loaded. Use Loader for streaming"
+        );
         let voxels = file.voxels().iter().map(|voxels| {
             let Some(voxels) = voxels else {
                 return Ok(None);
@@ -366,10 +407,16 @@ impl Importer {
         let submission = batches.submit()?;
 
         // Preserve empty slots so material texture indices stay valid.
-        let images = file.images().iter().flatten();
-        let mut views = shared.shrink.upload(shared, images)?.into_iter();
-        let textures = file.images().iter();
-        let textures = textures.map(|i| i.as_ref().and_then(|_| views.next()));
+        let textures = file
+            .images()
+            .iter()
+            .map(|image| {
+                image
+                    .as_ref()
+                    .map(|i| blocks::upload(shared, i))
+                    .transpose()
+            })
+            .collect::<Result<_>>()?;
         Ok(ModelUpload {
             device: device.clone(),
             submission,
@@ -377,7 +424,8 @@ impl Importer {
             model: Some(GpuModel {
                 tables: shared.tables(layout, &lods)?,
                 layout: layout.clone(),
-                textures: textures.collect(),
+                textures,
+                from_file: true,
                 voxels,
                 lods,
             }),

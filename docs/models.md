@@ -791,10 +791,49 @@ make leaves stop casting shadows. Only `LOW` raises it.
 Settings of a part, a `LodModel` or a `LodFarGroup` multiply these. A part whose rule has
 `switch_scale: 2` changes sooner than others at every quality.
 
-## Limit the memory for voxels
+## Bake triangle textures
 
-A model from a `.lodlets` file appears with its coarsest voxels, and finer ones load once a
-camera or a shadow needs them. `LodModelSettings` limits how much memory they use:
+`lodlets bake` writes the complete mip chain. Desktop GPUs can sample the blocks directly.
+The baker uses BC7 for colours and material data, and BC5 for the X and Y of a tangent-space
+normal. Shaders recover its positive Z component. Colours use sRGB and data maps use linear
+values. A 4096 × 4096 image with all its levels needs about 21.3 MiB in either block format.
+
+Set a limit per material in Studio or the recipe. The exact name wins, then the first
+matching pattern. Put `"*"` last to include unnamed materials.
+
+```yaml
+materials:
+  Leaves: { max_texture: 1024, compress: false }
+  "*": { max_texture: 2048 }
+```
+
+- `max_texture` limits the longest side for triangle drawing. It defaults to 16384.
+  `voxlets.max_texture` separately limits the images used to bake voxels.
+- `compress` defaults to true. The baker resizes compressed images to whole 4 × 4 blocks
+  and aligns the smaller levels used at startup. A side below four pixels keeps the image
+  uncompressed. Use `compress: false` for RGBA8 or to support devices without BC sampling.
+- A leaf's alpha test includes the material's opacity. Different cutoffs get separate mip
+  chains so the baker can adjust opacity for each. At very small sizes a mip may have too
+  few pixels to preserve a silhouette. A one-pixel card can only pass or fail.
+- Averaging unit normals measures how much bump detail vanishes. The baker normalizes
+  each level and increases its roughness to account for that variation. It creates a
+  roughness map if needed. Voxels sample the original images before compression.
+- Smooth materials use 4× anisotropic filtering. Set `LODLETS_ANISOTROPY` to 1, 2, 4, 8 or
+  16 before loading models to compare settings. Nearest sampling stays at 1.
+- Runtime GPU baking can keep uncompressed textures. `ModelBaker::read` preserves
+  complete, copyable mip chains. For a desktop bake use `ModelBaker::read_for_storage`
+  or `CpuBaker` with the `lodlets/bake-textures` feature. Loading needs no encoder.
+
+See the [texture checks](texture-results.md) for coverage, memory and load times.
+Rebake files written with PNG textures. Studio shows texture memory at full detail. File
+sizes also depend on the lossless compression of each section.
+
+## Limit streaming memory
+
+Seekable files open with the coarsest voxels and the small texture levels, normally
+128 pixels or less. The cameras choose texture detail by the largest projected copy of
+the model. Cameras and shadow maps choose voxel detail. They share the limits in
+`LodModelSettings`.
 
 ```rust
 use bevy::prelude::*;
@@ -808,14 +847,19 @@ fn limit(mut settings: ResMut<LodModelSettings>) {
 }
 ```
 
-- **With too little memory, voxels look coarser.** Nothing disappears, and parts still change
+- **With too little memory, textures and voxels look coarser.** Nothing disappears, and parts still change
   from triangles to voxels at the same distance.
-- **The coarsest voxels always stay loaded,** even over the limit. So do models baked on the
+- **The smallest textures and coarsest voxels stay loaded,** even over the limit. So do models baked on the
   GPU while the app runs, because they have no file to load from again.
-- **Triangles and textures don't stream.** They load with the model and aren't part of the
-  limit.
+- **Triangle geometry** loads with the model and is outside this budget.
+- **The default is 256 MiB.** Pinned data counts against that budget too. Three full
+  4096 × 4096 RGBA8 textures with their mip chains can leave almost no room for other
+  models to refine. Use a seekable source, limit texture sizes or raise the limit.
+- **`resident_bytes`** counts GPU data and reservations, including the small texture
+  retained while its replacement is in use. A resize can temporarily hold both allocations
+  while previously submitted frames finish. Files loaded in full keep all texture levels.
 - **To see whether the limit is too low,** look at `LodModelStats::streaming` in the render
-  world. `coarse_parts` counts the parts that are drawn with coarser voxels than wanted. It
+  world. `coarse_parts` counts the parts and textures drawn with less detail than wanted. It
   should return to zero soon after the camera stops.
 
 ## What to expect

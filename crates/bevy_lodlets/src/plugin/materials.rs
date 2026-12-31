@@ -147,6 +147,8 @@ pub(super) struct Own {
     /// In the order of the model's materials. Materials that no meshlets use are missing.
     materials: Vec<Option<UntypedHandle>>,
     pictures: Vec<Picture>,
+    /// The render world has supplied new views for the next preparation.
+    rebind: std::sync::atomic::AtomicBool,
 }
 
 /// A model texture that a Bevy material refers to. No [`Image`] asset exists for it.
@@ -403,6 +405,16 @@ fn make(
     let Some(mut materials) = materials else {
         return;
     };
+    for own in made.0.values() {
+        if own.rebind.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            for handle in own.materials.iter().flatten() {
+                // A mutable borrow queues Bevy's ordinary material modification event.
+                if let Some(material) = materials.get_mut(handle.id().typed::<StandardMaterial>()) {
+                    let _ = material.into_inner();
+                }
+            }
+        }
+    }
     for model in &models {
         let id = model.asset.id();
         let Some(asset) = assets.get(id).filter(|_| !made.0.contains_key(&id)) else {
@@ -448,6 +460,7 @@ impl Own {
                     .any(|m| m.diffuse_transmission > 0. && !m.unlit),
             materials: own.collect(),
             pictures,
+            rebind: Default::default(),
         }
     }
 }

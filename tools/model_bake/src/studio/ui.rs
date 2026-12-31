@@ -221,8 +221,16 @@ fn status(ui: &mut Ui, studio: &mut Studio, stats: &bevy_lodlets::LodModelStats)
             if let Some(b) = &doc.baked {
                 let prefix = if doc.source.is_some() { "·   " } else { "" };
                 ui.weak(format!(
-                    "{prefix}{} meshlets   ·   {} voxels",
-                    b.meshlets, b.voxels
+                    "{prefix}{} meshlets   ·   {} voxels   ·   {:.2} MiB textures",
+                    b.meshlets,
+                    b.voxels,
+                    b.file()
+                        .images()
+                        .iter()
+                        .flatten()
+                        .map(|t| t.gpu_bytes(0))
+                        .sum::<u64>() as f64
+                        / 1048576.
                 ))
                 .on_hover_text("Stored totals across all baked levels");
             }

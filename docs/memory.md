@@ -1,7 +1,7 @@
 # Voxel memory
 
 Voxels load from files as cameras need them, within a limit that you can set. See
-[limit the memory for voxels](models.md#limit-the-memory-for-voxels). There are two ways to make
+[limit streaming memory](models.md#limit-streaming-memory). There are two ways to make
 them need less memory:
 
 - [Opaque voxels](models.md#2-write-the-settings), which are the default. Don't set `opaque: false` for

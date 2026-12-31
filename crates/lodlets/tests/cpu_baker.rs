@@ -439,3 +439,247 @@ fn mapped_voxel_finishes_survive_a_compact_file() {
         assert_eq!(entry.metallic, p[0].metallic);
     }
 }
+
+#[test]
+fn bumps_become_roughness_after_filtering() {
+    let mut model = grid(1);
+    let m = &mut model.scene.materials[0];
+    m.name = Some("Bark".into());
+    m.roughness = 0.2;
+    m.normal_texture = Some(0);
+    model.images.push(Image {
+        width: 8,
+        height: 8,
+        srgb: false,
+        rgba: [236, 128, 195, 255, 19, 128, 195, 255].repeat(32),
+    });
+    let mut config = ModelConfig::default();
+    config.materials.insert(
+        "Bark".into(),
+        MaterialSettings {
+            compress: false,
+            ..Default::default()
+        },
+    );
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    let file = CpuBaker::Rust
+        .bake(&model, &plan, &config, [1; 16])
+        .unwrap();
+    let material = &file.layout().scene.materials[0];
+    let normal = file.images()[material.normal_texture.unwrap()]
+        .as_ref()
+        .unwrap();
+    let rough = file.images()[material.metallic_roughness_texture.unwrap()]
+        .as_ref()
+        .unwrap();
+    assert_eq!(normal.info().format, TextureFormat::Rgba8);
+    assert_eq!(rough.info().format, TextureFormat::Rgba8);
+    assert_eq!(material.roughness, 1.);
+    assert!(rough.bytes(0).unwrap()[1].abs_diff(51) <= 1);
+    for k in 1..4 {
+        let n = normal.bytes(k).unwrap();
+        assert!(n[0].abs_diff(128) < 2 && n[2] > 253);
+        assert!(rough.bytes(k).unwrap()[1] > 200);
+        assert_eq!(rough.bytes(k).unwrap()[2], 255);
+    }
+}
+
+#[cfg(feature = "bake-textures")]
+#[test]
+fn desktop_blocks_are_individually_readable() {
+    let mut model = grid(1);
+    let m = &mut model.scene.materials[0];
+    m.name = Some("Leaves".into());
+    m.cutoff = Some(0.43);
+    m.color_texture = Some(0);
+    m.normal_texture = Some(1);
+    let (width, height) = (713, 391);
+    model.images = vec![
+        Image {
+            width,
+            height,
+            srgb: true,
+            rgba: [100, 200, 60, 128].repeat((width * height) as usize),
+        },
+        Image {
+            width,
+            height,
+            srgb: false,
+            rgba: [128, 128, 255, 255].repeat((width * height) as usize),
+        },
+    ];
+    let mut config = ModelConfig::default();
+    config.materials.insert(
+        "Leaves".into(),
+        MaterialSettings {
+            max_texture: 512,
+            ..Default::default()
+        },
+    );
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    let file = CpuBaker::Rust
+        .bake(&model, &plan, &config, [1; 16])
+        .unwrap();
+    let mut bytes = file.to_bytes().unwrap();
+    let open = |bytes: Vec<u8>| {
+        pollster::block_on(ModelFile::open(std::sync::Arc::new(ranges::MemoryRanges(
+            bytes.into(),
+        ))))
+        .unwrap()
+    };
+    let loaded = open(bytes.clone());
+    assert!(loaded.to_bytes().is_err());
+    assert_eq!(
+        ModelFile::from_bytes(&bytes).unwrap().images(),
+        file.images()
+    );
+    for (slot, kind) in [TextureFormat::Bc7, TextureFormat::Bc5, TextureFormat::Bc7]
+        .into_iter()
+        .enumerate()
+    {
+        let texture = loaded.images()[slot].as_ref().unwrap();
+        let info = texture.info();
+        assert_eq!(info.format, kind);
+        assert_eq!(info.srgb, slot == 0);
+        assert_eq!(info.width, 512);
+        assert_eq!(info.height % 4, 0);
+        assert_eq!(texture.first(), 2);
+        assert!(texture.gpu_bytes(0) * 100 < 26 * 4 * u64::from(info.width * info.height) * 4 / 3);
+        for level in 0..info.levels() {
+            assert_eq!(texture.bytes(level).is_none(), level < 2);
+            let data = pollster::block_on(texture.read(level)).unwrap();
+            assert_eq!(data.len() as u64, info.bytes(level));
+            assert_eq!(
+                &*data,
+                file.images()[slot].as_ref().unwrap().bytes(level).unwrap()
+            );
+        }
+    }
+    // A bad last mip must affect only its own deferred read.
+    *bytes.last_mut().unwrap() ^= 1;
+    let damaged = open(bytes);
+    assert!(pollster::block_on(damaged.images()[2].as_ref().unwrap().read(0)).is_err());
+}
+
+#[test]
+fn cutoffs_get_separate_chains() {
+    let mut model = grid(1);
+    let mut config = ModelConfig::default();
+    config.materials.insert(
+        "Leaf".into(),
+        MaterialSettings {
+            compress: false,
+            ..Default::default()
+        },
+    );
+    let m = &mut model.scene.materials[0];
+    m.name = Some("Leaf".into());
+    m.color_texture = Some(0);
+    m.cutoff = Some(0.33);
+    let mut second = m.clone();
+    second.cutoff = Some(0.72);
+    model.scene.materials.push(second);
+    let mut mesh = grid(1).meshes.remove(0);
+    mesh.material = 1;
+    model.meshes.push(mesh);
+    model.scene.surfaces.push(Surface {
+        material: 1,
+        ..model.scene.surfaces[0].clone()
+    });
+    model.scene.placements.push(Placement {
+        surface: 1,
+        node: 1,
+        ..model.scene.placements[0].clone()
+    });
+    let size = 128;
+    model.images.push(Image {
+        width: size,
+        height: size,
+        srgb: true,
+        rgba: (0..size * size)
+            .flat_map(|i| {
+                let uv = glam::Vec2::new((i % size) as f32, (i / size) as f32) + 0.5;
+                [89, 169, 32, if (uv - 64.).length() < 48. { 255 } else { 0 }]
+            })
+            .collect(),
+    });
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    let file = CpuBaker::Rust
+        .bake(&model, &plan, &config, [1; 16])
+        .unwrap();
+    let maps = &file.layout().scene.materials;
+    assert_ne!(maps[0].color_texture, maps[1].color_texture);
+    let [a, b] = [0, 1].map(|i| file.images()[i].as_ref().unwrap());
+    assert_eq!(a.bytes(0), b.bytes(0));
+    if cfg!(feature = "bake-textures") {
+        assert_ne!(a.bytes(2), b.bytes(2));
+        for (t, cut) in [(a, 0.33), (b, 0.72)] {
+            // Measure the alpha test over the bilinearly filtered card, including
+            // fractional texel positions. The shader samples between texels.
+            let coverage = |level| {
+                let bytes = t.bytes(level).unwrap();
+                let [w, h] = t.info().size(level);
+                let alpha =
+                    |x: u32, y: u32| bytes[4 * ((y % h) * w + x % w) as usize + 3] as f32 / 255.;
+                let mut passes = 0;
+                for j in 0..h * 8 {
+                    let y = j / 8;
+                    let v = ((j % 8) as f32 + 0.5) / 8.;
+                    for i in 0..w * 8 {
+                        let x = i / 8;
+                        let u = ((i % 8) as f32 + 0.5) / 8.;
+                        let row = |y| alpha(x, y) * (1. - u) + alpha(x + 1, y) * u;
+                        passes += u32::from(row(y) * (1. - v) + row(y + 1) * v >= cut);
+                    }
+                }
+                passes as f32 / (w * h * 64) as f32
+            };
+            for k in 1..=3 {
+                assert!(
+                    (coverage(k) - coverage(0)).abs() < 0.02,
+                    "level {k} cutoff {cut}, got {}",
+                    coverage(k)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_occlusion_and_finish_share_the_filtered_texture() {
+    let mut model = grid(1);
+    let m = &mut model.scene.materials[0];
+    m.normal_texture = Some(0);
+    m.occlusion_texture = Some(1);
+    m.metallic_roughness_texture = Some(1);
+    m.roughness = 0.5;
+    model.images = [[128, 128, 255, 255], [55, 160, 223, 255]]
+        .map(|p| Image {
+            width: 8,
+            height: 8,
+            srgb: false,
+            rgba: p.repeat(64),
+        })
+        .to_vec();
+    let mut config = ModelConfig::default();
+    config.materials.insert(
+        "*".into(),
+        MaterialSettings {
+            compress: false,
+            ..Default::default()
+        },
+    );
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    let file = CpuBaker::Rust
+        .bake(&model, &plan, &config, [1; 16])
+        .unwrap();
+    let m = &file.layout().scene.materials[0];
+    assert_eq!(file.images().len(), 2);
+    assert_eq!(m.occlusion_texture, m.metallic_roughness_texture);
+    let t = file.images()[m.occlusion_texture.unwrap()]
+        .as_ref()
+        .unwrap();
+    for mip in 0..t.info().levels() {
+        assert_eq!(&t.bytes(mip).unwrap()[..4], &[55, 80, 223, 255]);
+    }
+}

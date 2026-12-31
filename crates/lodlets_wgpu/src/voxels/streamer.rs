@@ -7,6 +7,7 @@
 //!    this for you.
 //! 4. Call [`Streamer::update`] once per frame, before drawing.
 use crate::buffer::binding_limit;
+use crate::draw::textures::Chain;
 use crate::voxels::{
     Error,
     draw::{Field, Memory, ModelVoxels, Pipelines, Reserved, VoxelSource, Voxels, Want},
@@ -26,7 +27,7 @@ use std::{
 };
 use wgpu as w;
 
-/// Reports after which voxels that nobody wants anymore are dropped.
+/// Reports after which levels that nobody wants anymore are dropped.
 const KEEP: u64 = 120;
 /// Frames without being drawn after which a view no longer wants anything.
 const IDLE: u32 = 30;
@@ -35,7 +36,7 @@ const RETRY: Duration = Duration::from_millis(250);
 /// How often the wait can double.
 const DOUBLINGS: u32 = 6;
 
-/// Loads one size of voxels. It mostly waits for the file, and then unpacks the data.
+/// Loads one level. It mostly waits for the file, and then unpacks the data.
 pub type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Runs a [`Job`] in the background.
@@ -44,23 +45,23 @@ pub type Spawn = Arc<dyn Fn(Job) + Send + Sync>;
 /// Memory and upload budgets for [`Loader::update`](crate::draw::Loader::update).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// GPU memory for all voxels, in bytes. The default is 256 MiB.
+    /// GPU memory for voxels and textures, in bytes. The default is 256 MiB.
     ///
-    /// The coarsest voxels of each model always stay loaded, even if they need more than this.
+    /// The coarsest voxels and textures of each model always stay loaded, even if they need more than this.
     /// So do models that were baked on the GPU.
     ///
     /// This budget excludes unused space in shared GPU buffers. Growing a buffer typically
     /// leaves about 25% extra space. Small allocations and unloading voxels can leave more.
     pub memory_bytes: u64,
-    /// Bytes to hand to the GPU per frame. The default is 16 MiB. Voxels of one size are never
+    /// Bytes to hand to the GPU per frame. The default is 16 MiB. Levels are never
     /// split up, so a frame can exceed this with a single large one. Zero stops all uploads.
     pub upload_bytes: u64,
-    /// How many sizes of voxels to load at the same time, at least one. The default is 32.
+    /// How many levels to load at the same time, at least one. The default is 32.
     pub jobs: usize,
-    /// Memory for voxels on their way to the GPU, in bytes. Voxels that need more than this are
+    /// Memory for levels on their way to the GPU, in bytes. Levels that need more than this are
     /// never loaded. The default is 128 MiB.
     pub staging_bytes: u64,
-    /// Memory for data read from files, in bytes. Voxels that need more than this are never
+    /// Memory for data read from files, in bytes. Levels that need more than this are never
     /// loaded. The default is 128 MiB.
     pub compressed_bytes: u64,
     /// Start no new loads. Those already running still finish.
@@ -83,28 +84,28 @@ impl Default for Settings {
 /// Current streaming activity and totals since the loader was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Parts awaiting finer voxels, including those requested before they appear.
+    /// Parts awaiting more detail, including those requested before they appear.
     pub coarse_parts: usize,
     /// Loads running now, including those waiting for their upload.
     pub jobs: usize,
-    /// Bytes of voxels on their way to the GPU.
+    /// Bytes of data on their way to the GPU.
     pub staging_bytes: u64,
     /// Bytes of files being read or unpacked.
     pub compressed_bytes: u64,
-    /// How many times voxels of one size were loaded.
+    /// How many times levels were loaded.
     pub loaded: u64,
     pub loaded_bytes: u64,
-    /// How many times voxels of one size were dropped.
+    /// How many times levels were dropped.
     pub dropped: u64,
-    /// Loads that were stopped because nobody wanted the voxels anymore.
+    /// Loads that were stopped because nobody wanted the level anymore.
     pub cancelled: u64,
     /// Reads that failed. They are tried again after a while.
     pub failed: u64,
-    /// Sizes of voxels with damaged data. They are never loaded again.
+    /// Levels with damaged data. They are never loaded again.
     pub damaged: u64,
 }
 
-/// The voxels that each view wants.
+/// The levels that each view wants.
 #[derive(Debug, Default)]
 pub struct Wants {
     /// What each view wants, and for how many frames in a row it hasn't been drawn.
@@ -164,7 +165,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Loads and drops the voxels of any number of models that share a memory budget. Threads can
+/// Loads and drops the levels of any number of models that share a memory budget. Threads can
 /// share it.
 pub struct Streamer {
     state: Mutex<State>,
@@ -192,8 +193,14 @@ struct Model {
     parts: Vec<Option<Part>>,
 }
 
+#[derive(Clone)]
+enum Stored {
+    Voxels(StoredVoxels),
+    Texture(Chain),
+}
+
 struct Part {
-    stored: StoredVoxels,
+    stored: Stored,
     /// The coarsest level with voxels, which always stays loaded.
     pinned: usize,
     /// The finest level that isn't known to be damaged.
@@ -263,7 +270,7 @@ impl Streamer {
         }
     }
 
-    /// GPU bytes reserved for all models' voxels, including loads in progress. Excludes unused
+    /// GPU bytes reserved for all models, including loads in progress. Excludes unused
     /// space in shared buffers. See [`Settings::memory_bytes`].
     pub fn bytes(&self) -> u64 {
         self.fixed.bytes() + self.streamed.bytes()
@@ -299,7 +306,7 @@ impl Streamer {
                 retry: None,
                 warned: false,
                 job: None,
-                stored,
+                stored: Stored::Voxels(stored),
             })
         });
         let parts = parts.collect();
@@ -314,7 +321,39 @@ impl Streamer {
         Ok(shared)
     }
 
-    /// Loads and drops voxels according to what the views want. Call this once per frame, before
+    /// Add the texture slots after the voxel parts, in material index order.
+    pub(crate) fn textures(
+        &self,
+        model: u64,
+        bytes: u64,
+        chains: impl Iterator<Item = Option<Chain>>,
+    ) -> Reserved {
+        let parts = chains.map(|chain| {
+            let chain = chain?;
+            let pinned = chain.image.first();
+            Some(Part {
+                pinned,
+                intact: 0,
+                loaded: pinned,
+                target: pinned,
+                used: vec![0; pinned],
+                failures: 0,
+                retry: None,
+                warned: false,
+                job: None,
+                stored: Stored::Texture(chain),
+            })
+        });
+        lock(&self.state)
+            .models
+            .get_mut(&model)
+            .expect("new model")
+            .parts
+            .extend(parts);
+        self.fixed.reserve(bytes)
+    }
+
+    /// Loads and drops voxels and texture levels according to what the views want. Call this once per frame, before
     /// drawing anything, and submit work to the GPU afterwards.
     pub fn update(
         &self,
@@ -390,15 +429,20 @@ impl Streamer {
             }
 
             // Keep the order, instead of filling the gap with something less urgent.
-            let stored = part.stored.levels()[level].clone();
-            let (bytes, unread) = (u64::from(stored.entry.field_bytes), stored.unread());
+            let bytes = part.staging(level);
+            let cost = part.cost(level);
+            if bytes == 0 {
+                continue;
+            }
+            let unread = part.unread(level);
+            let stored = part.stored.clone();
             if jobs >= settings.jobs.max(1)
                 || staging + bytes > settings.staging_bytes
                 || compressed + unread > settings.compressed_bytes
             {
                 break;
             }
-            while self.streamed.bytes() + bytes > room {
+            while self.streamed.bytes() + cost > room {
                 // Frames can hold on to dropped voxels a little longer. Try again later.
                 if !state.drop_oldest() {
                     return;
@@ -413,7 +457,7 @@ impl Streamer {
             state.part(model, p).job = Some(Running {
                 id: state.next,
                 level,
-                memory: Some(self.streamed.reserve(bytes)),
+                memory: Some(self.streamed.reserve(cost)),
                 cancel: cancel.clone(),
                 ready: None,
             });
@@ -422,7 +466,12 @@ impl Streamer {
             staging += bytes;
             compressed += unread;
             let device = device.clone();
-            let load = async move { reply.send(load(&device, &stored).await) };
+            let load = async move {
+                reply.send(match stored {
+                    Stored::Voxels(stored) => load(&device, &stored.levels()[level]).await,
+                    Stored::Texture(chain) => chain.read(&device, level).await,
+                })
+            };
             (self.spawn)(Box::pin(Stoppable {
                 job: Some(Box::pin(load)),
                 cancel,
@@ -443,8 +492,8 @@ impl State {
     /// ones that unfinished frames still use.
     fn bytes(&self) -> u64 {
         let parts = self.parts().map(|(.., part)| {
-            let loaded: u64 = (part.loaded..part.pinned).map(|k| part.bytes(k)).sum();
-            loaded + part.job.as_ref().map_or(0, |job| part.bytes(job.level))
+            let loaded: u64 = (part.loaded..part.pinned).map(|k| part.cost(k)).sum();
+            loaded + part.job.as_ref().map_or(0, |job| part.cost(job.level))
         });
         parts.sum()
     }
@@ -475,14 +524,14 @@ impl State {
                 }
                 Err(Error::Io(error)) => {
                     let wait = RETRY * (1 << part.failures.min(DOUBLINGS));
-                    tracing::warn!("voxels couldn't be read, trying again in {wait:?}: {error}");
+                    tracing::warn!("detail couldn't be read, trying again in {wait:?}: {error}");
                     part.failures += 1;
                     part.retry = Some(Instant::now() + wait);
                     part.job = None;
                     self.stats.failed += 1;
                 }
                 Err(error) => {
-                    tracing::error!("some voxels can't be used, drawing coarser ones: {error}");
+                    tracing::error!("some detail can't be used, drawing coarser levels: {error}");
                     part.intact = level + 1;
                     part.job = None;
                     self.stats.damaged += 1;
@@ -508,17 +557,13 @@ impl State {
                 let want = wants.get(&(id, p)).copied();
 
                 // Everything finer than a level that can't be loaded is out of reach.
-                let levels = part.stored.levels()[..part.pinned].iter().enumerate();
-                let large = |level: &StoredLevel| {
-                    level.entry.bounds.is_some()
-                        && (u64::from(level.entry.field_bytes) > most
-                            || level.unread() > settings.compressed_bytes)
-                };
-                let blocked = levels.rev().find(|(_, level)| large(level));
-                let fits = blocked.map_or(0, |(k, _)| k + 1);
+                let blocked = (0..part.pinned).rev().find(|&level| {
+                    part.staging(level) > most || part.unread(level) > settings.compressed_bytes
+                });
+                let fits = blocked.map_or(0, |k| k + 1);
                 if want.is_some_and(|want| want < fits) && !part.warned {
                     tracing::warn!(
-                        "some voxels are never loaded, because they exceed the limits of the \
+                        "some levels are never loaded, because they exceed the limits of the \
                          streaming settings or the device"
                     );
                     part.warned = true;
@@ -561,7 +606,7 @@ impl State {
         }
     }
 
-    /// Hands loaded voxels to the GPU in the order in which they arrived.
+    /// Hands loaded levels to the GPU in the order in which they arrived.
     fn publish(&mut self, pipelines: &Pipelines, most: u64) {
         let ready = self.parts().filter_map(|(model, p, part)| {
             let (_, arrived) = part.job.as_ref()?.ready.as_ref()?;
@@ -589,9 +634,17 @@ impl State {
             };
             sent += bytes;
             buffer.unmap();
-            let packed = part.stored.levels()[job.level].packed();
-            let field = Field::new(pipelines, (&buffer, packed), memory);
-            part.loaded = replace(&voxels, p, job.level, Some(field));
+            part.loaded = match &part.stored {
+                Stored::Voxels(stored) => {
+                    let packed = stored.levels()[job.level].packed();
+                    let field = Field::new(pipelines, (&buffer, packed), memory);
+                    replace(&voxels, p, job.level, Some(field))
+                }
+                Stored::Texture(chain) => {
+                    chain.grow(job.level, &buffer, memory);
+                    job.level
+                }
+            };
             self.stats.loaded += 1;
             self.stats.loaded_bytes += bytes;
         }
@@ -603,7 +656,7 @@ impl State {
         let spare = self.parts().filter_map(|(model, p, part)| {
             // Drop the finest first. Empty levels use no memory.
             let mut levels = part.loaded..part.target;
-            let level = levels.find(|&k| part.stored.levels()[k].entry.bounds.is_some())?;
+            let level = levels.find(|&k| part.bytes(k) > 0)?;
             Some((self.clock - part.used[level], model, p, level))
         });
         spare.max_by_key(|own| own.0)
@@ -616,9 +669,13 @@ impl State {
         };
         let voxels = self.models[&model].voxels.upgrade();
         let part = self.part(model, p);
-        part.loaded = match voxels {
-            Some(voxels) => replace(&voxels, p, level, None),
-            None => part.pinned,
+        part.loaded = match (&part.stored, voxels) {
+            (Stored::Voxels(_), Some(voxels)) => replace(&voxels, p, level, None),
+            (Stored::Texture(chain), Some(_)) => {
+                chain.shrink(level);
+                level + 1
+            }
+            (_, None) => part.pinned,
         };
         self.stats.dropped += 1;
         true
@@ -639,25 +696,51 @@ fn replace(voxels: &StreamedVoxels, part: usize, level: usize, field: Option<Arc
 impl Part {
     /// Bytes that a level needs on the GPU. Zero for an empty one.
     fn bytes(&self, level: usize) -> u64 {
-        let entry = &self.stored.levels()[level].entry;
-        entry.bounds.map_or(0, |_| entry.field_bytes.into())
+        match &self.stored {
+            Stored::Voxels(stored) => {
+                let entry = &stored.levels()[level].entry;
+                entry.bounds.map_or(0, |_| entry.field_bytes.into())
+            }
+            Stored::Texture(chain) => chain.image.info().bytes(level),
+        }
+    }
+
+    fn staging(&self, level: usize) -> u64 {
+        match &self.stored {
+            Stored::Texture(chain) => chain.staging(level),
+            _ => self.bytes(level),
+        }
+    }
+
+    fn unread(&self, level: usize) -> u64 {
+        match &self.stored {
+            Stored::Voxels(stored) => stored.levels()[level].unread(),
+            Stored::Texture(chain) => chain.image.unread(level),
+        }
+    }
+
+    /// A larger allocation includes its own copy of the pinned texture tail.
+    fn cost(&self, level: usize) -> u64 {
+        match &self.stored {
+            Stored::Texture(chain) if level + 1 == self.pinned => chain.image.gpu_bytes(level),
+            _ => self.bytes(level),
+        }
     }
 
     /// The bytes of every level that can be dropped, finest first.
     fn sizes(&self) -> Vec<u64> {
-        (0..self.pinned).map(|level| self.bytes(level)).collect()
+        (0..self.pinned).map(|level| self.cost(level)).collect()
     }
 
     /// Bytes on their way to the GPU, and bytes being read or unpacked.
     fn in_flight(&self) -> (u64, u64) {
         self.job.as_ref().map_or((0, 0), |job| {
-            let level = &self.stored.levels()[job.level];
             let unread = if job.ready.is_some() {
                 0
             } else {
-                level.unread()
+                self.unread(job.level)
             };
-            (level.entry.field_bytes.into(), unread)
+            (self.staging(job.level), unread)
         })
     }
 }

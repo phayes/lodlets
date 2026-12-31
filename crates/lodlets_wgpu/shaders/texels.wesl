@@ -14,6 +14,7 @@ struct Params {
 }
 const HAS_COLOR: u32 = 1u;
 const HAS_NORMAL: u32 = 2u;
+const TWO_CHANNELS: u32 = 8u;
 const SMOOTH: u32 = 4u;
 
 struct Texel { rgba: vec4f, normal: vec3f, pad: f32 }
@@ -62,7 +63,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     var normal = vec3f(0.);
     if (params.flags & HAS_NORMAL) != 0u {
-        let n = 2. * read(normals, id.xy, params.levels.y).xyz - 1.;
+        var n = 2. * read(normals, id.xy, params.levels.y).xyz - 1.;
+        if (params.flags & TWO_CHANNELS) != 0u {
+            n.z = sqrt(max(0., 1. - dot(n.xy, n.xy)));
+        }
         normal = n * vec3f(params.normal_scale, params.normal_scale, 1.);
     }
     texels[params.base + id.y * params.size.x + id.x] = Texel(rgba * params.color, normal, 0.);

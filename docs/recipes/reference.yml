@@ -75,3 +75,5 @@ keep_uvs: []
 materials:
   Window_Glow:
     priority: 1                   # Multiply coverage before choosing a voxel's finish
+    max_texture: 16384            # Largest dimension for this material's triangle textures
+    compress: true                # BC7 colours and data, BC5 normals

@@ -85,13 +85,13 @@ fn update(
     let text = format!(
         "{place}, {} × {} pixels\n\
          {} meshlets, {} parts as voxels, {} far meshes\n\
-         Voxels: {:.0} of {:.0} MiB, {} loading, {} parts coarser than wanted",
+         Resident {:.0} of {:.0} MiB, {} loading, {} parts coarser than wanted",
         walk.size.x,
         walk.size.y,
         stats.camera_meshlets,
         stats.camera_voxels,
         stats.far_draws,
-        mebibytes(stats.voxel_bytes),
+        mebibytes(stats.resident_bytes),
         mebibytes(settings.streaming.memory_bytes),
         stats.streaming.jobs,
         stats.streaming.coarse_parts,

@@ -63,11 +63,19 @@ pub struct DrawModel {
     pub(super) handoff: Handoff,
     /// Index of each mesh's material in the model.
     pub materials: Vec<usize>,
-    /// In the order of the model's images. Images that only voxels use are missing.
-    pub textures: Vec<Option<w::TextureView>>,
+    pub(super) appearance: Option<(Arc<super::textures::Appearance>, voxels::Reserved)>,
 }
 
 impl DrawModel {
+    /// Generation and a snapshot of all current views, in file order. The generation
+    /// changes when streamed mip levels change the views bound to materials.
+    pub fn textures(&self) -> (u64, Arc<Vec<Option<w::TextureView>>>) {
+        self.appearance
+            .as_ref()
+            .map(|(a, _)| a.views())
+            .unwrap_or_default()
+    }
+
     /// Material specialization data in the same order as [`Self::materials`].
     pub fn meshes(&self) -> &[super::DrawMesh] {
         &self.meshes.list
@@ -78,8 +86,9 @@ impl DrawModel {
     /// missing or the coarsest voxels can't be used.
     pub(super) fn new(
         (device, queue): (&w::Device, &w::Queue),
-        pipelines: &Pipelines,
+        pipelines: &Arc<Pipelines>,
         streamer: &Streamer,
+        images: &[Option<lodlets::StoredTexture>],
         (model, voxels): (&GpuModel, &[Option<Voxels>]),
     ) -> Result<Self> {
         let layout = &model.layout;
@@ -126,20 +135,34 @@ impl DrawModel {
         });
         let parts = parts.collect();
         let sources = (0..layout.meshes.len()).map(|mesh| source(device, model, mesh));
-        let (sources, materials): (Vec<_>, _) =
+        let (sources, materials): (Vec<_>, Vec<_>) =
             sources.collect::<Result<Vec<_>>>()?.into_iter().unzip();
         let meshes = Meshes::new((device, queue), &pipelines.meshlets, &sources, parts)?;
+
+        let meshes: Arc<_> = meshes.into();
+        let appearance = (!model.textures.is_empty()).then(|| {
+            let textures = super::textures::Appearance::new(
+                (device, queue),
+                pipelines,
+                model,
+                images,
+                &meshes,
+                &materials,
+            );
+            let bytes = textures.register(streamer, coarse.id(), images);
+            (textures, bytes)
+        });
 
         // Number each model even when several load at the same time.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            meshes: meshes.into(),
+            meshes,
             voxels,
             coarse,
             handoff,
             materials,
-            textures: model.textures.clone(),
+            appearance,
         })
     }
 
@@ -183,6 +206,7 @@ fn source<'a>(
         double_sided: material.double_sided,
         color_map: texture(material.color_texture)?,
         normal_map: texture(material.normal_texture)?,
+        finish_map: texture(material.metallic_roughness_texture)?,
         clearcoat: material.clearcoat,
         clearcoat_roughness: material.clearcoat_roughness,
         diffuse_transmission: material.diffuse_transmission,
@@ -212,6 +236,15 @@ pub fn sampler(device: &w::Device, (wrap, smooth): ([Wrap; 2], bool)) -> w::Samp
             w::FilterMode::Linear
         } else {
             w::FilterMode::Nearest
+        },
+        anisotropy_clamp: if smooth {
+            std::env::var("LODLETS_ANISOTROPY")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|n| matches!(n, 1 | 2 | 4 | 8 | 16))
+                .unwrap_or(4)
+        } else {
+            1
         },
         min_filter: w::FilterMode::Linear,
         mipmap_filter: w::MipmapFilterMode::Linear,

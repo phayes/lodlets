@@ -194,20 +194,20 @@ fn coarse_voxels_stand_in_until_the_finest_arrive() {
 
     let file = bed.file(false);
     let model = bed.add(&file);
-    // Opening the file took one read each for the front, the table and the coarsest voxels.
-    assert_eq!(file.reads(), [3, 0]);
+    // One read for the fixed header, then one for the index and coarsest data.
+    assert_eq!(file.reads(), [2, 0]);
     file.set(Mode::Hold);
     for _ in 0..200 {
         bed.frame(&model);
     }
     assert!(bed.image() == coarsest);
-    assert_eq!(file.reads(), [4, 1]);
+    assert_eq!(file.reads(), [3, 1]);
 
     file.set(Mode::Open);
     let stats = bed.settle(&model);
     assert!(bed.image() == all);
     assert_eq!((stats.loaded, stats.failed), (EDGES.len() as u64 - 1, 0));
-    assert_eq!(file.reads(), [3 + EDGES.len() - 1, 0]);
+    assert_eq!(file.reads(), [2 + EDGES.len() - 1, 0]);
     assert_eq!(bed.streamer.bytes(), sizes(&file).iter().sum::<u64>());
 }
 

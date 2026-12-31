@@ -2,7 +2,7 @@
 // vertex shader and `surface` in the pixel shader. Shadow maps use `shadow_corner`. To move
 // vertices, start with `rest` instead.
 import pecania::meshlets::draw::{NO_POSITION, NO_VERTEX};
-import package::layout::drawing::{COLOR_MAP, NORMAL_MAP, COAT_MAP, COAT_ROUGHNESS_MAP, UNLIT, PAINTED, Placed, TWO_SIDED};
+import package::layout::drawing::{COLOR_MAP, NORMAL_MAP, BC5_NORMAL, FINISH_MAP, COAT_MAP, COAT_ROUGHNESS_MAP, UNLIT, PAINTED, Placed, TWO_SIDED};
 import package::layout::fetch::{Source, batch, facing, source, position_at, normal_at, tangent_at, uv_at, vertex_color};
 import package::layout::movement::{into_mesh, offset_before, offset_now};
 import package::layout::mesh_view::{objects, previous, relinquished, view};
@@ -15,6 +15,7 @@ import package::surface::{MESHLET_PAINT, Surface, painted, screen};
 @group(1) @binding(7) var around: sampler;
 @group(1) @binding(8) var coat_strength: texture_2d<f32>;
 @group(1) @binding(9) var coat_roughness: texture_2d<f32>;
+@group(1) @binding(10) var finish: texture_2d<f32>;
 
 public struct Corner {
     // The pixel's position and depth in the pixel shader.
@@ -176,7 +177,14 @@ public fn surface(in: Corner, front: bool) -> Surface {
     let own = textureSampleBias(colors, around, in.uv, batch.sharpness);
     var color = select(batch.color, batch.color * own, (batch.flags & COLOR_MAP) != 0u);
     color = vec4f(min(color.xyz * in.color, vec3f(1.)), color.w);
-    let mapped = textureSampleBias(normals, around, in.uv, batch.sharpness).xyz * 2. - 1.;
+    var mapped = textureSampleBias(normals, around, in.uv, batch.sharpness).xyz * 2. - 1.;
+    if (batch.flags & BC5_NORMAL) != 0u {
+        mapped.z = sqrt(max(0., 1. - dot(mapped.xy, mapped.xy)));
+    }
+    var factors = vec2(batch.roughness, batch.metallic);
+    if (batch.flags & FINISH_MAP) != 0u {
+        factors *= textureSampleBias(finish, around, in.uv, batch.sharpness).gb;
+    }
 
     // Match Bevy by applying the normal map before normalizing the interpolated vectors.
     var n = in.normal;
@@ -194,7 +202,7 @@ public fn surface(in: Corner, front: bool) -> Surface {
     }
     let shown = select(color.xyz, painted(color.xyz, MESHLET_PAINT), (batch.flags & PAINTED) != 0u);
     return Surface(
-        shown, color.w, side(front) * normalize(n), batch.roughness, batch.metallic, batch.reflectance, 1.,
+        shown, color.w, side(front) * normalize(n), factors.x, factors.y, batch.reflectance, 1.,
         batch.glow, coat.x, coat.y, transmission.w, transmission.rgb, (batch.flags & UNLIT) != 0u,
     );
 }

@@ -125,7 +125,7 @@ pub struct LodModelSettings {
     /// uncapped. Allow about 256 bytes per model part for each camera and shadow map
     /// containing it.
     pub list_bytes: u64,
-    /// How voxels load from files, and how much memory they may use together.
+    /// How voxels and texture levels load from files, and how much memory they may use together.
     ///
     /// Cameras and shadows decide which voxels to load. Until those are there, and if they don't
     /// fit, coarser ones are drawn instead.

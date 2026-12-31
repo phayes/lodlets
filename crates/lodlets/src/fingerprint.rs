@@ -18,7 +18,7 @@ impl ModelConfig {
     pub fn fingerprint(&self, identity: &[u8]) -> Result<[u8; 16]> {
         let mut hash = XxHash3_128::new();
         // Version bake algorithms independently of the readable file format.
-        add(&mut hash, b"diffuse-transmission");
+        add(&mut hash, b"texture-mips");
         add(&mut hash, identity);
         // Rule order is part of the stored recipe, even when every key is exact.
         add(&mut hash, &serde_json::to_vec(self)?);
@@ -95,8 +95,13 @@ mod tests {
             |c| c.defaults.grow_to = Some(0.9),
             |c| c.defaults.color_weight = Some(0.),
             |c| {
-                c.materials
-                    .insert("Bark".into(), crate::MaterialSettings { priority: 3. });
+                c.materials.insert(
+                    "Bark".into(),
+                    crate::MaterialSettings {
+                        priority: 3.,
+                        ..Default::default()
+                    },
+                );
             },
             |c| c.keep_uvs.extend(["Bark".into()]),
             |c| c.voxlets.finest = Some(2.),

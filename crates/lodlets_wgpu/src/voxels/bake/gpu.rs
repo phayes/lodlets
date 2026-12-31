@@ -149,6 +149,7 @@ impl GpuBaker {
     pub fn device_options(adapter: &w::Adapter, ray_tracing: bool) -> w::DeviceDescriptor<'static> {
         let supported = adapter.limits();
         let mut options = w::DeviceDescriptor {
+            required_features: adapter.features() & w::Features::TEXTURE_COMPRESSION_BC,
             required_limits: w::Limits {
                 max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
                 max_buffer_size: supported.max_buffer_size,

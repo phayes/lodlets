@@ -53,7 +53,11 @@ as did every decompressed section outside the vertex buffers. The same checks
 passed for the first 384-triangle suspension ring isolated from the scabbard.
 
 At MAX quality and 1920 × 1080, the largest mean absolute RGB difference
-across eleven views was 0.0036 on the 0–255 scale. The two Ridge views had
+across eleven views was 0.0161 on the 0–255 scale. The original pawn capture
+clipped the model at the camera's near plane. The replacement used a uniform
+scale of 40 on the root node in both bakes and a distance of 0.45 in both
+renderers. It showed 220 pixels with a channel difference above eight. The
+other ten views had means at or below 0.0036. The two Ridge views had
 five and eighteen pixels respectively where any channel changed by more than
 eight. A small seam at the top of the scabbard ring was present in both
 versions. Each original ring had sixteen boundary edges there after welding

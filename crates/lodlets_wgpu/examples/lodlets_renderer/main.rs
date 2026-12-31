@@ -81,9 +81,9 @@ fn main() -> Result<()> {
             println!("{} trees after {frame} frames", trees.len());
             println!("{:?}\n{far:?}", totals.context("the GPU reported nothing")?);
             println!(
-                "{} list bytes, {} voxel bytes, {} bytes uploaded in the final frame",
+                "{} list bytes, {} resident bytes, {} bytes uploaded in the final frame",
                 app.renderer.list_bytes(),
-                app.loader.voxel_bytes(),
+                app.loader.resident_bytes(),
                 app.counts.uploaded
             );
             break;
@@ -108,11 +108,11 @@ async fn open() -> Result<(w::Device, w::Queue)> {
     let instance = w::Instance::new(options);
     let adapter = w::util::initialize_adapter_from_env_or_default(&instance, None).await?;
     println!("{}", adapter.get_info().name);
-    // The defaults are enough apart from the size of buffers. The features only save time.
+    // Request BC sampling for desktop files and use faster depth tests where available.
     let most = adapter.limits();
     let faster = w::Features::DEPTH_CLIP_CONTROL | w::Features::SHADER_EARLY_DEPTH_TEST;
     let options = w::DeviceDescriptor {
-        required_features: adapter.features() & faster,
+        required_features: adapter.features() & (faster | w::Features::TEXTURE_COMPRESSION_BC),
         required_limits: w::Limits {
             max_buffer_size: most.max_buffer_size,
             max_storage_buffer_binding_size: most.max_storage_buffer_binding_size,

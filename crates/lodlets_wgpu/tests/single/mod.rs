@@ -101,7 +101,7 @@ fn look(meshes: Arc<Meshes>, coarse: Arc<ModelVoxels>, kind: Use) -> Look {
         coarse,
         handoff,
         materials: vec![],
-        textures: vec![],
+        appearance: None,
     };
     Look {
         model: Arc::new(model),

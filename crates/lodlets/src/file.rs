@@ -4,6 +4,8 @@ mod entry;
 mod frames;
 pub mod ranges;
 mod stored;
+mod texture;
+pub use texture::{StoredTexture, TextureFormat, TextureInfo};
 
 pub use entry::LevelEntry;
 pub use pecania::meshlets;
@@ -12,21 +14,19 @@ pub use stored::{LevelBytes, StoredLevel, StoredVoxels};
 use crate::selection::validate_hierarchy;
 use crate::voxels::MAX_LEVELS;
 use crate::{
-    Image, ModelConfig, ModelLayout, ModelScene, PackedVertices, Part, Use, VertexColor,
-    VertexFormat,
+    ModelConfig, ModelLayout, ModelScene, PackedVertices, Part, Use, VertexColor, VertexFormat,
 };
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use container::{Content, Section, Table};
 use glam::Vec3;
-use image::ImageDecoder;
 use meshlets::{EncodedMeshlet, MeshletHierarchy};
 use ranges::RangeSource;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    io::{Cursor, Write},
+    io::Write,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -46,8 +46,8 @@ pub fn check_images(sizes: impl Iterator<Item = [u32; 2]>) -> Result<()> {
     let mut total = 0;
     for [width, height] in sizes {
         ensure!(
-            width.max(height) <= LARGEST_IMAGE,
-            "an image is wider or taller than {LARGEST_IMAGE} pixels"
+            width.min(height) > 0 && width.max(height) <= LARGEST_IMAGE,
+            "image dimensions must be 1 through {LARGEST_IMAGE} pixels"
         );
         total += 4 * u64::from(width) * u64::from(height);
     }
@@ -71,6 +71,7 @@ enum Kind {
     VoxelDescription,
     /// One voxel level of one part. See [`level_index`].
     Voxels,
+    /// One GPU-ready texture level, indexed by slot and mip number.
     Image,
     /// Only for meshlets with [`ModelLod::grow_to`](crate::ModelLod::grow_to) above zero.
     Grown,
@@ -154,6 +155,7 @@ impl FileLod {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Description {
+    textures: Vec<Option<TextureInfo>>,
     scene: ModelScene,
     parts: Vec<Part>,
     recipe: ModelConfig,
@@ -165,7 +167,7 @@ struct Description {
 /// meshlet lists. You can inspect, validate and save the model without a device.
 /// Drawing or unpacking meshlet lists is handled separately by `lodlets_wgpu`.
 ///
-/// [`ModelFile::open`] leaves the finer voxels in the file until they are needed.
+/// [`ModelFile::open`] leaves the finer voxels and larger mips in the file until they are needed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelFile {
     fingerprint: [u8; 16],
@@ -174,7 +176,7 @@ pub struct ModelFile {
     colors: BTreeMap<usize, Vec<VertexColor>>,
     lods: Vec<FileLod>,
     voxels: Vec<Option<StoredVoxels>>,
-    images: Vec<Option<Image>>,
+    images: Vec<Option<StoredTexture>>,
 }
 
 impl ModelFile {
@@ -190,7 +192,7 @@ impl ModelFile {
         colors: BTreeMap<usize, Vec<VertexColor>>,
         lods: Vec<FileLod>,
         voxels: Vec<Option<StoredVoxels>>,
-        images: Vec<Option<Image>>,
+        images: Vec<Option<StoredTexture>>,
     ) -> Result<Self> {
         let checked = ModelLayout::new(layout.scene, layout.parts, layout.recipe)?;
         ensure!(
@@ -210,7 +212,7 @@ impl ModelFile {
         colors: BTreeMap<usize, Vec<VertexColor>>,
         lods: Vec<FileLod>,
         voxels: Vec<Option<StoredVoxels>>,
-        images: Vec<Option<Image>>,
+        images: Vec<Option<StoredTexture>>,
     ) -> Result<Self> {
         ensure!(
             lods.len() == layout.lods.len()
@@ -282,17 +284,35 @@ impl ModelFile {
                 "a part's voxels don't match its settings"
             );
         }
-        check_images(images.iter().flatten().map(|i| [i.width, i.height]))?;
-        for (index, (image, used)) in images.iter().zip(layout.used_textures()).enumerate() {
+        check_images(
+            images
+                .iter()
+                .flatten()
+                .map(|i| [i.info().width, i.info().height]),
+        )?;
+        for (image, used) in images.iter().zip(layout.used_textures()) {
             ensure!(image.is_some() == used, "an image is missing or unused");
-            if let Some(image) = image {
+        }
+        for lod in &layout.lods {
+            let m = &layout.scene.materials[layout.scene.surfaces[lod.surface].material];
+            let info = |i: usize| images[i].as_ref().expect("used texture").info();
+            ensure!(
+                m.color_textures().all(|i| info(i).srgb)
+                    && m.value_textures().all(|i| !info(i).srgb),
+                "texture colour space does not match its material"
+            );
+            for slot in [
+                m.metallic_roughness_texture,
+                m.occlusion_texture,
+                m.clearcoat_texture,
+                m.clearcoat_roughness_texture,
+            ]
+            .into_iter()
+            .flatten()
+            {
                 ensure!(
-                    image.width != 0
-                        && image.height != 0
-                        && u64::from(image.width) * u64::from(image.height) * 4
-                            == image.rgba.len() as u64
-                        && image.srgb == layout.is_color(index),
-                    "a texture's pixels or colour space do not match its description"
+                    info(slot).format != TextureFormat::Bc5,
+                    "only normal maps can use BC5"
                 );
             }
         }
@@ -393,8 +413,8 @@ impl ModelFile {
         &self.voxels
     }
 
-    /// Images by material texture index. Unused slots contain `None`.
-    pub fn images(&self) -> &[Option<Image>] {
+    /// Textures by material index. Each mip holds ready-to-upload bytes. Unused slots contain `None`.
+    pub fn images(&self) -> &[Option<StoredTexture>] {
         &self.images
     }
 
@@ -433,8 +453,6 @@ impl ModelFile {
             sections.extend(kinds.map(|kind| (kind, i)));
             sections.extend((lod.grow_to > 0.).then_some((Grown, i)));
         }
-        let used = (0..).zip(layout.used_textures());
-        sections.extend(used.filter(|u| u.1).map(|(i, _)| (Kind::Image, i)));
         sections
     }
 
@@ -465,21 +483,60 @@ impl ModelFile {
         });
         let mut contents = fixed.collect::<Result<Vec<_>>>()?;
 
-        // Keep all coarsest levels together so the head can show the whole model.
-        let counts = level_counts(&self.voxels);
-        let head = contents.len() + required_levels(&counts);
-        for [part, level] in level_order(&counts) {
-            let voxels = self.voxels[part].as_ref().context("a part has no voxels")?;
-            let words = voxels.levels()[level].words();
-            let words = words.context("some of the voxels haven't been loaded")?;
+        let (required, order) = self.refinements()?;
+        let head = contents.len() + required;
+        for (kind, index) in order {
+            let bytes = match kind {
+                Kind::Image => {
+                    let image = self.images[(index >> 4) as usize].as_ref().unwrap();
+                    image
+                        .bytes((index & 15) as usize)
+                        .context("some texture levels have not been loaded")?
+                }
+                Kind::Voxels => {
+                    let (part, level) = split_level(index);
+                    let voxels = self.voxels[part].as_ref().unwrap();
+                    let words = voxels.levels()[level]
+                        .words()
+                        .context("some of the voxels haven't been loaded")?;
+                    bytemuck::cast_slice(words)
+                }
+                _ => unreachable!(),
+            };
             contents.push(Content {
-                kind: Kind::Voxels as u32,
-                index: level_index(part, level).context("the model has too many parts")?,
-                bytes: Cow::Borrowed(bytemuck::cast_slice(words)),
+                kind: kind as u32,
+                index,
+                bytes: Cow::Borrowed(bytes),
             });
         }
         container::write((MAGIC, self.fingerprint), contents, head, out)?;
         Ok(())
+    }
+
+    /// Start with a complete coarse view. Keep each refinement together across the model.
+    fn refinements(&self) -> Result<(usize, Vec<(Kind, u32)>)> {
+        let counts = level_counts(&self.voxels);
+        let required = required_levels(&counts);
+        let (small, levels) = texture::order(&self.images);
+        let mut mips = levels
+            .into_iter()
+            .map(|(slot, level)| (Kind::Image, texture::index(slot, level)));
+        let mut voxels = level_order(&counts)
+            .into_iter()
+            .map(|[part, level]| {
+                let index = level_index(part, level).context("the model has too many parts")?;
+                Ok((Kind::Voxels, index))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter();
+        let head = voxels
+            .by_ref()
+            .take(required)
+            .chain(mips.by_ref().take(small));
+        let mut list: Vec<_> = head.collect();
+        list.extend(voxels);
+        list.extend(mips);
+        Ok((required + small, list))
     }
 
     fn section(&self, kind: Kind, i: usize) -> Result<Cow<'_, [u8]>> {
@@ -488,6 +545,11 @@ impl ModelFile {
         }
         Ok(match kind {
             Kind::Description => serde_json::to_vec(&Description {
+                textures: self
+                    .images
+                    .iter()
+                    .map(|t| t.as_ref().map(StoredTexture::info))
+                    .collect(),
                 scene: self.layout.scene.clone(),
                 parts: self.layout.parts.clone(),
                 recipe: self.layout.recipe.clone(),
@@ -506,20 +568,7 @@ impl ModelFile {
             Kind::EncodedTable => rows(&self.lods[i].table),
             Kind::EncodedStream => rows(&self.lods[i].stream),
             Kind::Grown => rows(&self.lods[i].grown),
-            Kind::Voxels => unreachable!("written separately"),
-            Kind::Image => {
-                let image = self.images[i].as_ref().context("an image is missing")?;
-                let mut bytes = Cursor::new(vec![]);
-                image::write_buffer_with_format(
-                    &mut bytes,
-                    &image.rgba,
-                    image.width,
-                    image.height,
-                    image::ExtendedColorType::Rgba8,
-                    image::ImageFormat::Png,
-                )?;
-                bytes.into_inner().into()
-            }
+            Kind::Voxels | Kind::Image => unreachable!("written separately"),
         })
     }
 
@@ -541,8 +590,8 @@ impl ModelFile {
         Self::assemble(&table, bytes, None)
     }
 
-    /// Opens a `.lodlets` file and reads everything except its finer voxels.
-    /// Read a finer level on demand using [`StoredLevel::read`].
+    /// Opens a `.lodlets` file and reads everything except finer voxels and larger texture levels.
+    /// Read each on demand with [`StoredLevel::read`] or [`StoredTexture::read`].
     ///
     /// Checks the table and required sections up front. Deferred data is checked by
     /// [`LevelBytes::decode`]. A [`RangeSource`] need not report the file's total length,
@@ -571,6 +620,7 @@ impl ModelFile {
         // Read the description first to determine the exact order of the remaining sections.
         let description = next(Kind::Description, 0)?;
         let Description {
+            textures,
             scene,
             parts,
             recipe,
@@ -585,7 +635,11 @@ impl ModelFile {
             images: vec![None; layout.used_textures().len()],
             layout,
         };
-        let mut memory = MOST_PIXELS;
+        ensure!(
+            textures.len() == file.images.len(),
+            "wrong number of texture slots"
+        );
+        check_images(textures.iter().flatten().map(|t| [t.width, t.height]))?;
         let mut described = vec![];
         for (kind, i) in Self::sections(&file.layout).into_iter().skip(1) {
             let bytes = next(kind, i)?;
@@ -613,15 +667,23 @@ impl ModelFile {
                 Kind::EncodedTable => file.lods[at].table = rows(&bytes)?,
                 Kind::EncodedStream => file.lods[at].stream = rows(&bytes)?,
                 Kind::Grown => file.lods[at].grown = rows(&bytes)?,
-                Kind::Image => {
-                    let srgb = file.layout.is_color(at);
-                    file.images[at] = Some(picture(&bytes, srgb, &mut memory)?);
-                }
+                Kind::Image => unreachable!("read separately"),
             }
         }
 
-        // The rest are voxels. Find those of each part, then check that they are in order.
         let rest: Vec<&Section> = sections.collect();
+        let mips: HashMap<_, _> = rest
+            .iter()
+            .filter(|s| s.kind == Kind::Image as u32)
+            .map(|s| (s.index, **s))
+            .collect();
+        for (slot, info) in textures.into_iter().enumerate() {
+            if let Some(info) = info {
+                file.images[slot] = Some(StoredTexture::open(info, bytes, source, |level| {
+                    mips.get(&texture::index(slot, level)).copied()
+                })?);
+            }
+        }
         let own = rest.iter().filter(|s| s.kind == Kind::Voxels as u32);
         let own: HashMap<_, _> = own.map(|s| (s.index, **s)).collect();
         for (part, description) in described {
@@ -632,17 +694,14 @@ impl ModelFile {
                 })?;
             file.voxels[part] = Some(voxels);
         }
-        let counts = level_counts(&file.voxels);
-        let order = level_order(&counts).into_iter();
-        let order = order.map(|[part, level]| (Kind::Voxels as u32, level_index(part, level)));
+        let (needed, order) = file.refinements()?;
         ensure!(
-            rest.iter().map(|s| (s.kind, Some(s.index))).eq(order),
-            "the file has extra sections, or its voxels are in the wrong order"
+            rest.iter()
+                .map(|s| (s.kind, s.index))
+                .eq(order.into_iter().map(|(k, i)| (k as u32, i))),
+            "the file has extra sections, or its levels are in the wrong order"
         );
-        // Both readers require a streamable head. Sections are contiguous and
-        // the description is always first, followed by the other fixed data.
-        let fixed = table.sections.len() - rest.len();
-        let required = fixed + required_levels(&counts);
+        let required = table.sections.len() - rest.len() + needed;
         ensure!(
             table.sections[required - 1].range().end <= table.head,
             "the model header is missing a required section"
@@ -680,6 +739,10 @@ impl ModelFile {
     }
 }
 
+/// The part and level stored in a voxel section.
+fn split_level(index: u32) -> (usize, usize) {
+    (index as usize / MAX_LEVELS, index as usize % MAX_LEVELS)
+}
 /// The number of a voxel section. Returns `None` for part numbers that are too large.
 fn level_index(part: usize, level: usize) -> Option<u32> {
     let part = part.checked_mul(MAX_LEVELS)?;
@@ -720,37 +783,6 @@ fn rows<T: Pod>(bytes: &[u8]) -> Result<Vec<T>> {
         "a table ends partway through a row"
     );
     Ok(bytemuck::pod_collect_to_vec(bytes))
-}
-
-/// Decodes an RGBA8 PNG and deducts its uncompressed size from the remaining byte budget.
-fn picture(bytes: &[u8], srgb: bool, memory: &mut u64) -> Result<Image> {
-    // Check the final PNG chunk explicitly because the decoder accepts a truncated ending.
-    const END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
-    ensure!(bytes.ends_with(END), "an image is cut short");
-
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(LARGEST_IMAGE);
-    limits.max_image_height = Some(LARGEST_IMAGE);
-    // Allow four bytes per pixel for RGBA and another four for temporary storage.
-    limits.max_alloc = Some(8 * u64::from(LARGEST_IMAGE).pow(2));
-    reader.limits(limits);
-
-    // Verify the format and remaining budget before allocating pixel storage.
-    let decoder = reader.into_decoder()?;
-    ensure!(
-        decoder.color_type() == image::ColorType::Rgba8,
-        "an image has the wrong format"
-    );
-    let left = memory.checked_sub(decoder.total_bytes());
-    *memory = left.context(TOO_MANY_PIXELS)?;
-    let picture = image::DynamicImage::from_decoder(decoder)?;
-    Ok(Image {
-        width: picture.width(),
-        height: picture.height(),
-        rgba: picture.into_bytes(),
-        srgb,
-    })
 }
 
 #[cfg(test)]

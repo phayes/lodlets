@@ -916,7 +916,7 @@ async fn open() -> Result<(w::Device, w::Queue)> {
     let most = adapter.limits();
     let wanted = TIMESTAMPS | w::Features::DEPTH_CLIP_CONTROL;
     let options = w::DeviceDescriptor {
-        required_features: adapter.features() & wanted,
+        required_features: adapter.features() & (wanted | w::Features::TEXTURE_COMPRESSION_BC),
         required_limits: w::Limits {
             max_buffer_size: most.max_buffer_size,
             max_storage_buffer_binding_size: most.max_storage_buffer_binding_size,

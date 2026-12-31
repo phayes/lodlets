@@ -12,6 +12,7 @@ use std::{
 use wgpu::{self as w, BufferUsages as U, util::DeviceExt};
 
 mod bake;
+pub(crate) mod blocks;
 mod combined;
 mod lods;
 mod textures;

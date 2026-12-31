@@ -75,6 +75,7 @@ fn arrange(counts: &[[u64; 3]], most: u64) -> Vec<Spot> {
 }
 
 /// The part of the shared tables that belongs to one mesh.
+#[derive(Clone)]
 pub struct Own {
     /// Index in [`Tables::sets`].
     pub set: usize,

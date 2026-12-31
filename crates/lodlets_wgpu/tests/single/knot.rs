@@ -109,6 +109,7 @@ impl App {
             unlit: false,
             clearcoat_map: None,
             clearcoat_roughness_map: None,
+            finish_map: None,
             sampler: device.create_sampler(&Default::default()),
         };
         finish(&mut surface);

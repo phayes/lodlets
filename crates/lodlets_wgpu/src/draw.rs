@@ -1,7 +1,7 @@
 //! Draws models as meshlets, voxels and far meshes with any wgpu renderer.
 //!
 //! Load models with a [`Loader`]. Each frame, call [`Renderer::collect`] and then
-//! [`Loader::update`], which loads voxels, and update [`Renderer::groups`] once. For every
+//! [`Loader::update`], which loads missing detail, and update [`Renderer::groups`] once. For every
 //! camera, call [`Renderer::prepare`] and then [`Renderer::record`].
 use crate::buffer as gpu;
 use crate::meshlets::{draw, hidden, meshes, plan};
@@ -22,6 +22,7 @@ mod shift;
 #[path = "../tests/single/mod.rs"]
 mod single;
 mod table;
+pub(crate) mod textures;
 
 pub use crate::buffer::{Bindings, Canvas, Formats, Resources, Targets};
 pub use crate::meshlets::draw::{

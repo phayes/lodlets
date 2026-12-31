@@ -191,6 +191,8 @@ impl CpuBaker {
                 })
             })
             .collect();
+        let mut layout = layout;
+        let images = crate::bake_textures(&mut layout, images)?;
         ModelFile::new(fingerprint, layout, vertices, colors, lods, fields, images)
     }
 }

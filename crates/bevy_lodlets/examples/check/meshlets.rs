@@ -231,6 +231,7 @@ fn picture(image: &models::Image) -> Image {
     out.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
+        anisotropy_clamp: 4,
         ..ImageSamplerDescriptor::linear()
     });
     out.texture_descriptor.mip_level_count = image.width.ilog2() + 1;

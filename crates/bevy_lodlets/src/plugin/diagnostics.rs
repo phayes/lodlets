@@ -46,9 +46,9 @@ pub struct LodModelStats {
     pub rounds: usize,
     /// Bytes allocated for meshlet and voxel draw lists.
     pub list_bytes: u64,
-    /// Bytes reserved for voxels across all models.
-    pub voxel_bytes: u64,
-    /// Voxels being loaded from files, and totals since startup.
+    /// Bytes reserved for voxels and textures across all models.
+    pub resident_bytes: u64,
+    /// Levels being loaded from files, and totals since startup.
     pub streaming: LodStreamStats,
     /// Shadow views that reused cached layers this frame. Set [`LodDrawSettings::shadow_cache`]
     /// to [`ShadowCache::Off`] to disable reuse.

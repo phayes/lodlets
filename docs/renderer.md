@@ -120,7 +120,7 @@ amount in 6, 4 and 6 bits.
 
 Triangles and voxels expose `clearcoat`, `clearcoat_roughness` and `unlit` on `Surface`.
 For an unlit pixel, use `color` directly. The triangle shader samples the clearcoat maps at
-bindings 8 and 9 of group 1. A voxel hit returns the winning material's roughness, metal,
+bindings 8 and 9 of group 1. Binding 10 holds the roughness and metallic map. A voxel hit returns the winning material's roughness, metal,
 reflectance, linear glow, clearcoat, transmission and unlit values. The colour still blends all covered samples. The renderer binds the palette for
 the camera pass at binding 20. If you create a standalone `VoxelSource`, give it the palette
 that matches the colour words or pass `&[]` for a single matte finish. Far meshes interpolate
@@ -264,11 +264,23 @@ Make one `Loader` for your app, and call `start` with a model on a background th
 
 A model comes from a `.lodlets` file, or from `ModelBaker` if your app makes its own triangles.
 
-**A model from a file starts with its coarsest voxels.** Call `loader.update` once per frame to
+**A seekable file starts with coarse voxels and textures.** Call `loader.update` once per frame to
 load the finer ones that your cameras need. Pass it `renderer.wants`, where LODlets notes what
 those are, and a `Streaming` with your limits for GPU memory and uploads. Open files with
 `ModelFile::open`, because `ModelFile::from_bytes` keeps the whole file in memory. To load from an
 archive or a network, implement `lodlets::ranges::RangeSource`.
+
+Enable `wgpu::Features::TEXTURE_COMPRESSION_BC` when opening a supporting device.
+`GpuBaker::device_options` requests it when available. The loader rejects compressed
+models with a diagnostic if the feature is missing. For RGBA8, use the
+[material settings](models.md#bake-triangle-textures).
+
+The file stores one section per mip, including dimensions and format in the model
+description. Read an individual mip with `StoredTexture::read`. The renderer uploads
+the bytes without decoding images. To bind those views in your own materials, check
+`DrawModel::textures()` for a new generation. Replace the bindings together and retain
+the previous set until all of its draw calls are submitted. `Loader::resident_bytes`
+reports the combined memory reserved by the streams.
 
 ### Serve a model with HTTP ranges
 
@@ -293,8 +305,7 @@ On disk `FileRanges` uses the same offsets without seeking a shared file cursor.
 **File layout rule for new sections.** Keep the complete index at the front.
 Every section must be independently readable, checksummed and decodable.
 Place the minimum drawable data first and keep sections used together adjacent.
-For voxel levels, put the coarsest drawable levels of all parts first, then
-each refinement across the parts. A reader can combine neighbouring byte ranges
+Put the coarsest voxels and small textures first, then successive refinements across the parts and images. A reader can combine neighbouring byte ranges
 and verify each section separately.
 
 ## Draw a frame
@@ -313,7 +324,7 @@ and verify each section separately.
 6. **Light the picture**, and submit.
 7. **Collect** the numbers from earlier frames with `renderer.collect`. This also frees buffers
    of cameras that are gone.
-8. **Load and drop voxels** with `loader.update`, before you prepare the next frame.
+8. **Load and drop detail** with `loader.update`, before you prepare the next frame.
 
 Implement `Canvas::begin` to keep the existing attachments and set the viewport.
 View zero is the camera. Shadow maps follow in order. `Canvas::copy_depth`

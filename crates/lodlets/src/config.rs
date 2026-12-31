@@ -369,11 +369,19 @@ pub struct Policy {
 pub struct MaterialSettings {
     /// Positive multiplier for coverage when selecting a voxel's finish.
     pub priority: f32,
+    /// Maximum size of a triangle texture along its longest side.
+    pub max_texture: u32,
+    /// Compress triangle textures into BC7 and BC5 blocks when baking for desktop.
+    pub compress: bool,
 }
 
 impl Default for MaterialSettings {
     fn default() -> Self {
-        Self { priority: 1. }
+        Self {
+            priority: 1.,
+            max_texture: 16384,
+            compress: true,
+        }
     }
 }
 
@@ -462,8 +470,9 @@ impl ModelConfig {
     }
 
     /// Finds the exact material name or the first matching pattern in recipe order.
+    /// Unnamed materials match `*`.
     pub fn material_rule(&self, name: Option<&str>) -> Option<(&str, &MaterialSettings)> {
-        let name = name?;
+        let name = name.unwrap_or_default();
         self.materials
             .get_key_value(name)
             .or_else(|| {
@@ -547,6 +556,10 @@ impl ModelConfig {
         self.defaults.validate("defaults")?;
         for (name, rule) in &self.materials {
             ensure!(!name.trim().is_empty(), "a material rule has an empty name");
+            ensure!(
+                (1..=16384).contains(&rule.max_texture),
+                "materials.{name}.max_texture must be 1 to 16384"
+            );
             ensure!(
                 crate::voxels::bake::Vote::valid_priority(rule.priority),
                 "materials.{name}.priority must be positive and in range for a coverage vote"

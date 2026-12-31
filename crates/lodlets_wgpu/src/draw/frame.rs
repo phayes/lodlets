@@ -198,7 +198,7 @@ pub struct Renderer {
     tables: Tables,
     /// Far meshes. Update them once per frame before drawing.
     pub groups: Groups,
-    /// The voxels that cameras want, for [`Loader::update`](super::Loader::update).
+    /// The levels that cameras want, for [`Loader::update`](super::Loader::update).
     pub wants: Wants,
     lists: Lists,
     uploads: HashMap<ViewId, Uploads>,
@@ -238,7 +238,7 @@ pub struct Frame {
     seen: (DMat4, Mat4),
     /// Whether any meshlets are drawn for the camera.
     has_meshlets: bool,
-    /// Voxels that the camera will want soon, until the frame is recorded.
+    /// Levels requested by the camera, until the frame is recorded.
     soon: Vec<Want>,
     counts: Counts,
     stages: Vec<(&'static str, Duration)>,
@@ -699,6 +699,41 @@ impl Renderer {
                 soon.extend(tile.soon(&eyes[0], models[look].coarse.as_ref(), voxel_size(object)));
             }
         }
+        // A shared texture needs the finest mip seen by any copy. Request the next
+        // mip before it fills the screen so trilinear filtering has both levels.
+        let mut sizes = vec![0f32; models.len()];
+        for object in objects.iter().filter(|o| o.seen.by(0)) {
+            let model = &models[object.look];
+            if model.appearance.is_none() {
+                continue;
+            }
+            let center = object.world.transform_point3(model.meshes.center);
+            let radius =
+                lodlets::view::stretch(glam::Mat3A::from_mat4(object.world)) * model.meshes.radius;
+            let pixels = eyes[0].pixels_per_unit(center - radius, center + radius) * radius * 4.;
+            sizes[object.look] = sizes[object.look].max(pixels);
+        }
+        for crowd in crowds.iter().filter(|c| c.seen.by(0)) {
+            let model = &models[crowd.look];
+            if model.appearance.is_none() {
+                continue;
+            }
+            let sphere = crowd.tile.common.sphere;
+            let center = sphere.truncate();
+            let scale = eyes[0].pixels_per_unit(center - sphere.w, center + sphere.w);
+            let pixels = scale * crowd.many.stretch[1] * model.meshes.radius * 4.;
+            sizes[crowd.look] = sizes[crowd.look].max(pixels);
+        }
+        for (model, pixels) in models.iter().zip(sizes) {
+            if let Some((a, _)) = &model.appearance {
+                a.wants(
+                    model.coarse.id(),
+                    model.coarse.parts(),
+                    pixels * (-settings.sharpness).exp2(),
+                    &mut soon,
+                );
+            }
+        }
         clock.lap("prepare: wanted soon");
 
         // New objects and cameras start with the current strength.
@@ -874,8 +909,13 @@ impl Renderer {
         let ownership = |object| (shares.of(object), base + shares.start(object));
         clock.lap("prepare: voxels");
         let far_model = models.len();
-        let meshes = models.iter().map(|model| &model.meshes);
-        let meshes: Vec<_> = meshes.chain(&choice.shared).cloned().collect();
+        let meshes = models.iter().map(|model| {
+            model
+                .appearance
+                .as_ref()
+                .map_or_else(|| model.meshes.clone(), |(a, _)| a.meshes())
+        });
+        let meshes: Vec<_> = meshes.chain(choice.shared.iter().cloned()).collect();
         materials.resize_with(meshes.len(), Vec::new);
 
         // Fade tiny triangle placements unless the model requests full detail.

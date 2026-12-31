@@ -1,4 +1,5 @@
 //! Combines a material's colour and normal maps for voxel baking.
+pub(crate) mod mips;
 use crate::voxels::bake::{Texel, Wrap};
 use crate::{Image, Material, SourceModel};
 use anyhow::{Context, Result, ensure};

@@ -903,7 +903,7 @@ fn reload(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let settings = format!("{EDGES}\ndefaults: {{ lod: [voxlets] }}");
     let file = rock(12, false).bake_with(baker, &settings)?;
     let file = baker.read(&file, [7; 16])?;
-    let before = check.stats().voxel_bytes;
+    let before = check.stats().resident_bytes;
     let asset = check.add(file.clone());
     check.look(&shots()[0]);
     let settings = far_group(PITCH, f32::INFINITY);
@@ -912,7 +912,7 @@ fn reload(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let models = spawn(check, &asset, &pose, &SEEDS[..1], Some(id));
     settle(check)?;
     check.stream()?;
-    let used = check.stats().voxel_bytes - before;
+    let used = check.stats().resident_bytes - before;
     let mut settings = LodModelSettings::default();
     settings.streaming.memory_bytes = before + used;
     check.app.insert_resource(settings);
@@ -925,7 +925,7 @@ fn reload(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         check.stream()?;
         let stats = check.stats();
         ensure!(
-            stats.voxel_bytes == before + used,
+            stats.resident_bytes == before + used,
             "the new model has fewer voxels {stats:?}"
         );
         ensure!(stats.far_ready == 1 && stats.far_draws == 1, "{stats:?}");

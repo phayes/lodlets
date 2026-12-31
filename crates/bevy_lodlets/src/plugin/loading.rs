@@ -70,7 +70,7 @@ impl State {
 }
 
 /// Collects GPU reports from earlier frames, then advances model loads, far mesh builds and
-/// voxel loads. Loaded voxels only change here, so all cameras in a frame draw the same ones.
+/// detail loads. Loaded levels only change here, so all cameras in a frame draw the same ones.
 pub(super) fn load(
     mut scene: ResMut<Scene>,
     mut models: ResMut<Models>,
@@ -167,7 +167,7 @@ pub(super) fn load(
 
     let (loader, wants) = (&models.shared.loader, &mut models.renderer.wants);
     next.streaming = loader.update(device.wgpu_device(), wants, &scene.settings.streaming);
-    next.voxel_bytes = loader.voxel_bytes();
+    next.resident_bytes = loader.resident_bytes();
     next.shadow_cache_bytes = models.renderer.shadow_bytes();
     next.hidden_bytes = models.renderer.hidden_bytes();
     next.list_bytes = models.renderer.list_bytes();
