@@ -133,7 +133,7 @@ pub struct Controller {
     /// Matching samples left for caches to settle after increasing detail.
     settling: u8,
     slow: Option<Slow>,
-    /// Coarsest step to fall back to when the extra allowance ends.
+    /// Step within the ordinary budget. Sharpen can temporarily render at a finer step.
     base_step: u8,
     /// Distance to the preset when the ramp began.
     ramp_steps: u8,
@@ -144,8 +144,7 @@ pub struct Controller {
 struct Slow {
     step: u8,
     work: f32,
-    cost: f32,
-    target: f32,
+    retry_ms: f32,
     at_floor: Option<f32>,
     floor_samples: u8,
     hold: u16,
@@ -175,46 +174,35 @@ impl Controller {
         };
         let sharpen = sharpen.filter(|s| s.extra.is_finite() && s.extra > 0. && s.ramp.is_finite());
         let target = sharpen.map_or(base, |s| (base * (1. + s.extra.min(1.))).min(f32::MAX));
-        let previous = self.timing.sharpen_step;
         let step = self.timing.step;
-        let fallback = if previous.is_some() {
-            step.max(self.base_step)
-        } else {
-            step
-        };
-        let restore = sharpen.is_none() && previous.is_some_and(|s| s != f32::from(fallback));
-        if self.base != Some(base) {
-            *self = Self {
-                base: Some(base),
-                base_step: fallback,
-                ramp_steps: fallback,
-                timing: Timing {
-                    target_ms: Some(target),
-                    step: fallback,
-                    sharpen_step: sharpen.map(|_| f32::from(fallback)),
-                    ..Timing::default()
-                },
-                ..Self::default()
+        let current = self.timing.sharpen_step.unwrap_or(f32::from(step));
+        let reset = self.base != Some(base);
+        let restore = sharpen.is_none() && current != f32::from(self.base_step);
+        if reset || restore {
+            if reset {
+                self.base = Some(base);
+                self.under = 0;
+                self.slow = None;
+            }
+            self.filtered = None;
+            self.over = 0;
+            self.settling = 0;
+            self.ramp_steps = self.base_step;
+            self.timing = Timing {
+                target_ms: Some(target),
+                step: self.base_step,
+                sharpen_step: sharpen.map(|_| f32::from(self.base_step)),
+                ..Timing::default()
             };
             return self.timing;
         }
         self.timing.target_ms = Some(target);
-        if restore {
-            self.timing.step = fallback;
-            self.timing.sharpen_step = None;
-            self.timing.measured_ms = None;
-            self.filtered = None;
-            self.settling = 0;
-            self.over = 0;
-            return self.timing;
-        }
-        let entering = sharpen.is_some() && previous.is_none();
+        let entering = sharpen.is_some() && self.timing.sharpen_step.is_none();
         if entering {
-            self.base_step = step;
             self.ramp_steps = step;
             self.timing.measured_ms = None;
         }
-        self.timing.sharpen_step = sharpen.map(|_| previous.unwrap_or(f32::from(step)));
+        self.timing.sharpen_step = sharpen.map(|_| current);
         let Some(sample) = sample.filter(|s| s.milliseconds.is_finite() && s.milliseconds > 0.)
         else {
             return self.timing;
@@ -239,12 +227,10 @@ impl Controller {
         } else {
             cost
         };
-        let current = self.timing.sharpen_step.unwrap_or(f32::from(step));
-        let load = predicted.max(ms);
-        let mut next = current;
+
         let settling = self.settling > 0;
         self.settling = self.settling.saturating_sub(1);
-        if predicted > target && ms > target && current < f32::from(Timing::STEPS) {
+        let next = if predicted > target && ms > target && current < f32::from(Timing::STEPS) {
             self.under = 0;
             self.over = self.over.saturating_add(1);
             // Allow a short overrun while refreshing shadow maps.
@@ -252,39 +238,23 @@ impl Controller {
             let wait = if predicted > target * urgent { 2 } else { 6 };
             if self.over >= wait || ratio > 2. {
                 let jump = (((predicted / target) - 1.) * 12.).ceil().clamp(1., 12.) as u8;
-                next =
-                    f32::from(self.back_off(current.floor() as u8, work, predicted, target, jump));
+                f32::from(self.back_off(current.floor() as u8, work, predicted, target, jump))
+            } else {
+                current
             }
         } else {
             self.over = 0;
+            let load = predicted.max(ms);
             let floor = self.retry_floor(step, work, target, load);
-            if let Some(sharpen) = sharpen
-                && !entering
-            {
+            let ordinary = self.recovery_step(step, floor, load, base);
+            let ramp = sharpen.filter(|_| !entering).map_or(current, |s| {
                 let room = ((1. - load / target) * 5.).clamp(0., 1.);
-                let speed = f32::from(self.ramp_steps.max(step));
-                next = current - sharpen.ramp.clamp(0., 1.) * speed * room;
-            }
-            if load < base * 0.98 {
-                self.under = self.under.saturating_add(1);
-                let (wait, gain) = if load < base * 0.5 {
-                    (3, 4)
-                } else if load < base * 0.8 {
-                    (4, 2)
-                } else {
-                    (4, 1)
-                };
-                if self.under >= wait {
-                    self.under = 0;
-                    self.base_step = self.base_step.saturating_sub(gain).max(floor);
-                    next = next.min(f32::from(step.saturating_sub(gain)));
-                }
-                self.base_step = self.base_step.min(step);
-            } else {
-                self.under = 0;
-            }
-            next = next.max(f32::from(floor).min(current));
-        }
+                current - s.ramp.clamp(0., 1.) * f32::from(self.ramp_steps.max(step)) * room
+            });
+            ramp.min(f32::from(ordinary))
+                .max(f32::from(floor))
+                .min(current)
+        };
         if next < current {
             self.settling = 4;
         } else if next > current {
@@ -300,6 +270,28 @@ impl Controller {
         self.timing
     }
 
+    fn recovery_step(&mut self, step: u8, floor: u8, load: f32, base: f32) -> u8 {
+        let (wait, gain) = if load < base * 0.5 {
+            (3, 4)
+        } else if load < base * 0.8 {
+            (4, 2)
+        } else if load < base * 0.98 {
+            (4, 1)
+        } else {
+            self.under = 0;
+            return step;
+        };
+        self.under = self.under.saturating_add(1);
+        let gain = if self.under >= wait {
+            self.under = 0;
+            gain
+        } else {
+            0
+        };
+        self.base_step = self.base_step.saturating_sub(gain).max(floor).min(step);
+        step.saturating_sub(gain)
+    }
+
     fn back_off(&mut self, step: u8, work: f32, cost: f32, target: f32, jump: u8) -> u8 {
         let retry = self.slow.as_ref().filter(|s| s.step == step);
         let hold = retry.map_or(24, |s| (s.hold * 4).min(384));
@@ -307,8 +299,7 @@ impl Controller {
         self.slow = Some(Slow {
             step,
             work,
-            cost,
-            target,
+            retry_ms: cost.min(target * 1.1),
             at_floor: None,
             floor_samples: 0,
             hold,
@@ -328,8 +319,7 @@ impl Controller {
         };
         if cheaper
             || step < slow.step
-            || target > slow.cost
-            || target > slow.target * 1.1
+            || target > slow.retry_ms
             || (work > 0. && work < slow.work * 0.85)
         {
             self.slow = None;
