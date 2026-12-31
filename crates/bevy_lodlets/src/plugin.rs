@@ -69,7 +69,7 @@ mod diagnostics;
 mod extract;
 mod lighting;
 mod sky;
-pub use sky::{LodLightStats, LodLighting};
+pub use sky::{LodLightStats, LodLighting, LodPointLight, LodSun};
 mod loading;
 mod render;
 mod views;
@@ -183,6 +183,7 @@ pub(crate) fn install(app: &mut App) {
         ));
     materials::install(app);
     lighting::install(app);
+    sky::install_sun(app);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         install_render(render);
     }

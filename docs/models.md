@@ -830,7 +830,8 @@ dense view can get coarser sooner, within the same minimum quality. Selection
 asks the streamer for the detail it actually intends to draw.
 
 The time target covers GPU work drawing LODlets models, including their
-shadows. Allow extra time for lighting, other assets, uploads and the rest
+shadows and any opted-in [voxel lighting passes](voxel-shadows.md) in those views.
+Allow extra time for Bevy lighting, other assets, uploads and the rest
 of the app. A camera with a high minimum quality or only a few baked levels
 can miss its target. Without the device feature `TIMESTAMP_QUERY` the
 renderer keeps the chosen quality and reports that time control is unavailable.

@@ -53,8 +53,10 @@ mip can be drawn.
 
 Until then the previous mip stays visible if it is still resident, otherwise
 the finest complete coarser one. An upload buffer is reused only after wgpu
-reports that its copy has finished. Eviction, asset replacement and a changed
-request cancel the work, and late results are discarded. A cancelled job stops
+reports that its copy has finished. A request can disappear for one report
+as the camera jitters. An existing read may finish across that gap if there
+is room after all current requests. A longer gap, memory pressure or asset
+replacement cancels the work. Late results are discarded. A cancelled job stops
 waiting for its read at once, so a stalled source cannot hold up other mips.
 Damaged data is not requested again until the asset is replaced. Failed reads
 are retried with increasing delays.

@@ -19,6 +19,7 @@ struct Timer {
     resolve: w::Buffer,
     boundary: w::ComputePipeline,
     deferred: std::sync::OnceLock<w::ComputePipeline>,
+    hdr: std::sync::OnceLock<w::ComputePipeline>,
     fence: w::Buffer,
 }
 #[derive(Default)]
@@ -125,6 +126,28 @@ impl FrameBudget {
         self.finish(device, encoder, gbuffer, |timer| timer.deferred(device));
     }
 
+    /// Start an interval at the current filterable HDR colour attachment.
+    pub fn begin_hdr(
+        &self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        color: &w::TextureView,
+    ) {
+        if let Some(timer) = &self.timer {
+            timer.stamp(device, encoder, color, 0, timer.hdr(device));
+        }
+    }
+
+    /// Stamp the interval after the HDR attachment is written.
+    pub fn end_hdr(
+        &mut self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        color: &w::TextureView,
+    ) {
+        self.finish(device, encoder, color, |timer| timer.hdr(device));
+    }
+
     /// End the interval and queue a 32-byte asynchronous readback.
     pub fn end(
         &mut self,
@@ -192,12 +215,17 @@ impl Timer {
             resolve,
             boundary: Self::boundary(d, "texture_depth_2d", ""),
             deferred: Default::default(),
+            hdr: Default::default(),
             fence,
         }
     }
     fn deferred(&self, d: &w::Device) -> &w::ComputePipeline {
         self.deferred
             .get_or_init(|| Self::boundary(d, "texture_2d<u32>", ".x"))
+    }
+    fn hdr(&self, d: &w::Device) -> &w::ComputePipeline {
+        self.hdr
+            .get_or_init(|| Self::boundary(d, "texture_2d<f32>", ".x"))
     }
     fn boundary(d: &w::Device, kind: &str, channel: &str) -> w::ComputePipeline {
         let label = Some("LODlets timing boundary");

@@ -45,8 +45,8 @@ pub use lodlets_wgpu::draw::{
 pub use plugin::{
     CameraQuality, FadingMaterialPlugin, LodColorPlugin, LodColorValues, LodFarGroup, LodFarMember,
     LodLightStats, LodLighting, LodModel, LodModelAsset, LodModelMaterials, LodModelSettings,
-    LodModelStats, LodMovement, LodQuality, LodWireframe, ShowRepresentations, SkipHiddenMeshlets,
-    lodlets_camera, surface_material,
+    LodModelStats, LodMovement, LodPointLight, LodQuality, LodSun, LodWireframe,
+    ShowRepresentations, SkipHiddenMeshlets, lodlets_camera, surface_material,
 };
 #[doc(hidden)]
 pub use plugin::{MatteMeshlets, StepTimes, ray_study};

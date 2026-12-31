@@ -65,7 +65,9 @@ panel and the other on-screen information.
 
 Add `--sky-occlusion` to try [sky visibility under the canopy](docs/sky-occlusion.md).
 It uses a separate density copy of the scenery and trees. No lighting data
-is required for the usual demo.
+is required for the usual demo. For [voxel shadows](docs/voxel-shadows.md),
+try `--wooded --night fire --view valley`, `--night town --view slope` or
+`--wooded --sunset half --view overlook`.
 
 ## Use your own models
 

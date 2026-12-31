@@ -13,7 +13,8 @@ renderer was busy. These are examples of how the settings behave. Repeat
 in a quiet window before deciding on defaults or judging small differences.
 
 Whole GPU frame in milliseconds, median / p95 for 16 grove or 32 Ridge
-frames. The target covers only the model draws and shadows.
+frames. These scenes only budget model draws and shadows. Enabling
+[voxel lighting](voxel-shadows.md) adds its GPU intervals to participating views.
 
 | Scene | Off | 16 ms | 10 ms | 6 ms |
 | --- | ---: | ---: | ---: | ---: |

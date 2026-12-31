@@ -77,6 +77,9 @@ samples with the entire flight. Avoid matching a timing to a specific image.
   per participating view plus about 1 MiB of probes. These are fixed costs
   outside the model streaming allowance. The time budget includes the passes.
   Enable `measure` for delayed, last-view `LodLightStats` in the render world.
+* The same `LodLighting` component can supply [voxel shadows](voxel-shadows.md)
+  for point lights and the distant sun. These share the static density grid.
+  Set `sky` to zero to skip sky sampling and the occlusion passes.
 
 ## First observations on M1 Max
 

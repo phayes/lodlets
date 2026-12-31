@@ -445,6 +445,46 @@ fn a_small_budget_gives_coarser_voxels() {
 
 #[test]
 #[ignore = "uses a native wgpu adapter"]
+fn alternating_detail_requests_finish_with_spare_room() {
+    let mut bed = Bed::new();
+    let file = bed.file(false);
+    let model = bed.add(&file);
+    let id = model.current().id();
+    let last = EDGES.len() - 1;
+    let mut tick = |level, room| {
+        bed.limits.memory_bytes = room;
+        bed.app.renderer.wants.replace(
+            ViewId([7, 0, 0]),
+            vec![Want {
+                model: id,
+                part: 0,
+                level,
+            }],
+        );
+        bed.update()
+    };
+
+    // A one-report gap must neither cancel an accepted job nor renew its lease.
+    file.set(Mode::Hold);
+    assert_eq!(tick(0, u64::MAX).jobs, 1);
+    assert_eq!(tick(last, u64::MAX).jobs, 1);
+    assert_eq!(tick(last, u64::MAX).jobs, 0);
+    assert_eq!(tick(0, u64::MAX).jobs, 1);
+    assert_eq!(tick(last, 0).jobs, 0);
+
+    file.set(Mode::Open);
+    let end = Instant::now() + Duration::from_secs(10);
+    while model.current().loaded_level(0) != 0 {
+        tick(0, u64::MAX);
+        let stats = tick(last, u64::MAX);
+        assert_eq!(stats.cancelled, 2);
+        assert!(Instant::now() < end, "{stats:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
 fn loads_stop_when_the_camera_leaves() {
     let mut bed = Bed::new();
     let file = bed.file(false);

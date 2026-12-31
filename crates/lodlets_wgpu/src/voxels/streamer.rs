@@ -797,6 +797,9 @@ impl State {
     ) -> Vec<(u64, usize, usize)> {
         let most = most.min(settings.staging_bytes);
         let clock = self.clock;
+        // A jittered view can request detail on alternate reports. Let an existing
+        // read finish across one gap, after every current request, using spare room.
+        const FINISH: u8 = 6;
         // Work from requests alone, so a full cache does not repeatedly change winners.
         // Larger projected errors win among camera pages. Shadow requests and speculative
         // detail for small models follow. Coarser replacements inherit the best priority.
@@ -844,8 +847,17 @@ impl State {
                     tracing::warn!("detail exceeds device or streaming limits");
                     part.warned = true;
                 }
-                for level in (target.max(finest)..part.pinned).rev() {
-                    let (class, priority) = if keep {
+                let requested = target.max(finest);
+                let mut first = requested;
+                if let Some(job) = &part.job
+                    && clock - part.used[job.level] <= 1
+                {
+                    first = first.min(job.level.max(finest));
+                }
+                for level in (first..part.pinned).rev() {
+                    let (class, priority) = if level < requested {
+                        (FINISH, 0)
+                    } else if keep {
                         (0, 0)
                     } else if level < want {
                         (5, usize::MAX - level)
@@ -864,7 +876,7 @@ impl State {
         candidates.sort_unstable();
         let mut order = Vec::new();
         let mut room = room;
-        for (_, _, model, p, std::cmp::Reverse(level)) in candidates {
+        for (class, _, model, p, std::cmp::Reverse(level)) in candidates {
             let parts = &self.models[&model].parts;
             let part = parts[p].as_ref().unwrap();
             let cost = part.cost(level);
@@ -886,8 +898,10 @@ impl State {
             room -= cost;
             let part = self.part(model, p);
             part.target = level;
-            part.used[level] = clock;
-            order.push((model, p, level));
+            if class != FINISH {
+                part.used[level] = clock;
+                order.push((model, p, level));
+            }
         }
         order
     }

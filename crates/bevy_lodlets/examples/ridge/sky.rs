@@ -34,7 +34,7 @@ fn sky(d: Vec3) -> Vec3 {
     let clouds = ((f - 0.51) * 4.).clamp(0., 1.) * (h * 5.).min(1.);
     blue.lerp(Vec3::new(0.985, 0.98, 0.95), clouds * 0.82)
 }
-pub fn add(w: &mut World, camera: Entity) {
+pub fn add(w: &mut World, camera: Entity, sunset: bool) {
     const SIDE: u32 = 192;
     let mut pixels = Vec::with_capacity((SIDE * SIDE * 6 * 4) as usize);
     for face in 0..6 {
@@ -50,7 +50,14 @@ pub fn add(w: &mut World, camera: Entity) {
                     4 => Vec3::new(u, -v, 1.),
                     _ => Vec3::new(-u, -v, -1.),
                 };
-                let c = sky(d.normalize());
+                let mut c = sky(d.normalize());
+                if sunset {
+                    let t = d.normalize().y.max(0.).sqrt();
+                    c = c.lerp(
+                        Vec3::new(1., 0.54, 0.24).lerp(Vec3::new(0.3, 0.32, 0.53), t),
+                        0.83,
+                    );
+                }
                 pixels.extend(c.extend(1.).to_array().map(|x| (x * 255.).round() as u8));
             }
         }

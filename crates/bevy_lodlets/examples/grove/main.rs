@@ -2,6 +2,8 @@
 #[path = "../common/measure.rs"]
 pub mod measure;
 mod probe;
+#[path = "../common/sunset.rs"]
+mod sunset;
 #[path = "../common/sway.rs"]
 mod sway;
 use anyhow::{Result, ensure};
@@ -100,6 +102,12 @@ struct Args {
     /// A landscape of fixed trees extending away from the camera.
     #[arg(long,conflicts_with_all=["gratings","study"])]
     forest: bool,
+    /// Compare the moving sun in a headless forest replay.
+    #[arg(long,value_enum,requires="forest",conflicts_with_all=["no_shadows","backlit"])]
+    sunset: Option<sunset::Mode>,
+    /// Geometry for the forest's independent lighting copy. Match the supplied tree.
+    #[arg(long, default_value = "assets/local/rami/TICO5.glb")]
+    light_source: PathBuf,
     /// Headless study only. 1 compares hits, 5 or 9 throw away pixels to measure the best possible saving.
     #[arg(long,requires="pairs",conflicts_with_all=["capture","gratings","occluded"])]
     study: Option<u32>,
@@ -208,6 +216,12 @@ fn main() -> Result<()> {
             && a.spacing > 0.
     );
     let headless = a.pairs > 0 || a.capture.is_some();
+    if a.sunset.is_some() {
+        ensure!(
+            headless && a.files.len() == 1,
+            "sunset expects one tree and --pairs or --capture"
+        );
+    }
     let mut app = App::new();
     let mut plugins = DefaultPlugins.set(RenderPlugin {
         synchronous_pipeline_compilation: headless,
@@ -267,7 +281,11 @@ fn main() -> Result<()> {
         settings.budget.memory_bytes = a.budget_mib.map(|m| m.saturating_mul(1 << 20));
     }
     w.insert_resource(a.quality);
-    w.insert_resource(ClearColor(Color::srgb(0.77, 0.86, 0.94)));
+    w.insert_resource(ClearColor(if a.sunset.is_some() {
+        Color::srgb(0.91, 0.58, 0.33)
+    } else {
+        Color::srgb(0.77, 0.86, 0.94)
+    }));
     w.insert_resource(DirectionalLightShadowMap { size: 1024 });
     w.resource_mut::<LodDrawSettings>().voxel_passes = a.passes;
     if a.redraw_shadows {
@@ -399,6 +417,7 @@ fn main() -> Result<()> {
         assets.push((handle, (lo + hi) * 0.5, extent));
     }
     let mut trees = vec![];
+    let mut casters = vec![];
     let plane = a.count.div_ceil(a.layers as usize);
     let cols = ((plane as f32 * 2.).sqrt().ceil() as usize).min(plane);
     let rows = plane.div_ceil(cols);
@@ -443,6 +462,9 @@ fn main() -> Result<()> {
             let place = Transform::from_xyz(x, 0., z)
                 .with_rotation(rotation)
                 .with_scale(Vec3::splat(0.85 + 0.15 * (i as f32 * 2.3).cos()));
+            if a.sunset.is_some_and(sunset::Mode::rays) {
+                casters.push(place.to_matrix());
+            }
             trees.push(w.spawn((model, place)).id());
         } else {
             let (joint, tip) = sway::spawn(w, placement);
@@ -458,6 +480,18 @@ fn main() -> Result<()> {
         app.run();
         return Ok(());
     }
+    let light_scene = if !casters.is_empty() {
+        let config = lodlets::ModelConfig::default();
+        let source = lodlets::SourceModel::load(&a.light_source, &config)?;
+        let mut scene = lodlets_wgpu::lighting::LightScene::default();
+        scene.add(
+            lodlets::lighting::LightCopy::bake(&source, &config, 0.25, 4)?.into(),
+            casters,
+        )?;
+        Some(std::sync::Arc::new(scene))
+    } else {
+        None
+    };
     let device = app.world().resource::<RenderDevice>().clone();
     if a.study == Some(1) {
         return probe::compare(&mut app, camera, device.wgpu_device());
@@ -471,6 +505,27 @@ fn main() -> Result<()> {
     let rounds = if a.pairs == 0 { 1 } else { 2 };
     for (r, samples) in results.iter_mut().enumerate().take(rounds) {
         let enabled = r + 1 == rounds;
+        if let Some(mode) = a.sunset {
+            let w = app.world_mut();
+            if let Some(scene) = light_scene.as_ref().filter(|_| enabled) {
+                let mut settings = LodLighting::new(scene.clone());
+                settings.sky = 0.;
+                settings.edge = 1.;
+                settings.measure = true;
+                w.entity_mut(camera).insert(settings);
+            }
+            sunset::install(
+                w,
+                camera,
+                if !enabled && mode.rays() {
+                    sunset::Mode::Near
+                } else {
+                    mode
+                },
+                256.,
+            );
+        }
+        let mut shadow_times = vec![];
         for &id in &trees {
             *app.world_mut().get_mut::<Visibility>(id).unwrap() = if enabled {
                 Visibility::Inherited
@@ -540,6 +595,9 @@ fn main() -> Result<()> {
             } else {
                 1.4 * (t * 0.23).sin()
             };
+            if a.sunset.is_some() {
+                sunset::step(app.world_mut(), camera, i as u32 + 20);
+            }
             let start = std::time::Instant::now();
             app.update();
             let elapsed = 1e3 * start.elapsed().as_secs_f64();
@@ -549,6 +607,13 @@ fn main() -> Result<()> {
                 cpu[r].push(elapsed);
                 samples.push(timer.time(device.wgpu_device(), period)?);
                 if enabled {
+                    if a.sunset.is_some_and(sunset::Mode::rays) {
+                        let light = app.sub_app(RenderApp).world().resource::<LodLightStats>();
+                        ensure!(light.sun_ready, "sun pipeline not ready");
+                        if let Some(ms) = light.sun_ms {
+                            shadow_times.push(ms);
+                        }
+                    }
                     steps.push(own);
                 }
                 // Time only frames that draw every crown in full detail.
@@ -563,6 +628,16 @@ fn main() -> Result<()> {
                     "frame {i} doesn't draw every crown in full detail: {stats:?}"
                 );
             }
+        }
+        if !shadow_times.is_empty() {
+            shadow_times.sort_by(f32::total_cmp);
+            let n = shadow_times.len();
+            println!(
+                "Sun ms (median, p95, max) {:.3} {:.3} {:.3}",
+                shadow_times[n / 2],
+                shadow_times[n * 95 / 100],
+                shadow_times[n - 1]
+            );
         }
         let stats = stats(&app);
         println!("{stats:?}");
@@ -579,6 +654,9 @@ fn main() -> Result<()> {
         if let Some(folder) = a.flight {
             std::fs::create_dir_all(&folder)?;
             for i in 0..72 {
+                if a.sunset.is_some() {
+                    sunset::step(app.world_mut(), camera, i + 68 + a.pairs as u32);
+                }
                 let t = i as f32 / 71.;
                 let c = Vec3::new(0., 22. - t * 7., 15. - 160. * t);
                 *app.world_mut().get_mut::<Transform>(camera).unwrap() =

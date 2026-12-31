@@ -1,5 +1,5 @@
-//! A walk through trees, shrubs, grass and rocks on a ridge. Everything is a `LodModel`, and
-//! voxels load from files while you move.
+//! A walk through trees, shrubs, grass and rocks on a ridge. Voxels load as you move.
+//! The night scenes include Bevy meshes alongside `LodModel` instances.
 //!
 //! Prepare the two trees with `docs/test-assets.md`. The first start bakes the models.
 //!
@@ -15,11 +15,14 @@ mod panel;
 mod sky;
 #[path = "../common/stand.rs"]
 pub mod stand;
+#[path = "../common/sunset.rs"]
+mod sunset;
 pub mod survey;
 #[path = "../common/terrain.rs"]
 pub mod terrain;
 #[path = "../common/trail.rs"]
 mod trail;
+mod valley;
 mod woods;
 
 use anyhow::{Result, bail, ensure};
@@ -61,7 +64,7 @@ const BLOCK: f32 = 32.;
 #[derive(Parser)]
 #[command(about = "A walk through the woods on a ridge")]
 struct Args {
-    /// Append a matched flight from the overlook to the pine stand and back to the capture.
+    /// Append a return flight to the pines or, at night, down into the valley.
     #[arg(long,requires="capture",value_parser=clap::value_parser!(u32).range(2..=3600))]
     flight: Option<u32>,
     /// Aim for this much GPU work on models across all views, in milliseconds.
@@ -82,10 +85,22 @@ struct Args {
     /// Trace the sky through static densities, including triangle-only parts.
     #[arg(long)]
     sky_occlusion: bool,
+    /// One fire in the valley or a town of a hundred lanterns.
+    #[arg(long, value_enum)]
+    night: Option<valley::Night>,
+    /// Keep the night scene and emissive sources, but omit their direct light.
+    #[arg(long, requires = "night")]
+    no_lamps: bool,
+    /// Compare full shadow maps, near maps only and full or half resolution voxel shadows.
+    #[arg(long, value_enum, conflicts_with = "night")]
+    sunset: Option<sunset::Mode>,
+    /// Maximum point shadows at a pixel. Zero shows direct light without shadows.
+    #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u32).range(0..=2))]
+    point_rays: u32,
     /// Fraction of ambient light affected by the sky, from 0 to 1.
     #[arg(long, default_value_t = 0.68)]
     sky_strength: f32,
-    /// Where to start: a position on the trail from 0 to 1, overlook, pines or far.
+    /// Start at 0 to 1 along the trail, overlook, pines, far, valley, slope or fire.
     /// Pass several, separated by commas, to capture them one after the other.
     #[arg(long, value_delimiter = ',', default_value = "0.61")]
     view: Vec<View>,
@@ -150,6 +165,9 @@ fn size(text: &str) -> Result<UVec2, String> {
 enum View {
     /// How far along the trail, from 0 to 1.
     Trail(f32),
+    Valley,
+    Slope,
+    Fire,
     /// Above the trail, looking across the slopes.
     Overlook,
     /// The first row of the pine stand.
@@ -163,12 +181,17 @@ impl FromStr for View {
 
     fn from_str(text: &str) -> Result<Self, String> {
         match text {
+            "valley" => Ok(Self::Valley),
+            "slope" => Ok(Self::Slope),
+            "fire" => Ok(Self::Fire),
             "overlook" => Ok(Self::Overlook),
             "pines" => Ok(Self::Pines),
             "far" => Ok(Self::Far),
             _ => match text.parse() {
                 Ok(at) if (0. ..=1.).contains(&at) => Ok(Self::Trail(at)),
-                _ => Err("use a number from 0 to 1, overlook, pines or far".into()),
+                _ => Err(
+                    "use a number from 0 to 1, overlook, pines, far, valley, slope or fire".into(),
+                ),
             },
         }
     }
@@ -179,6 +202,9 @@ impl View {
     fn name(self) -> String {
         match self {
             Self::Trail(at) => format!("trail-{at}"),
+            Self::Valley => "valley".into(),
+            Self::Slope => "slope".into(),
+            Self::Fire => "fire".into(),
             Self::Overlook => "overlook".into(),
             Self::Pines => "pines".into(),
             Self::Far => "far".into(),
@@ -226,6 +252,9 @@ impl Walk {
         self.survey = None;
         match view {
             View::Trail(at) => self.phase = at,
+            View::Valley => self.flight = Some(valley::approach(0.)),
+            View::Slope => self.flight = Some(valley::approach(0.64)),
+            View::Fire => self.flight = Some(valley::approach(1.)),
             View::Overlook => self.flight = Some(overlook()),
             View::Pines => self.flight = Some(pines()),
             View::Far => self.survey = Some(self.preset),
@@ -276,10 +305,10 @@ fn main() -> Result<()> {
         pine: library.tree("pine", "PISY5.glb", Vec3::new(0.062, 0.21, 0.062))?,
         scenery: library.scenery()?,
     };
-    let copies = args
-        .sky_occlusion
-        .then(|| library.lighting(&models, args.bake_only))
-        .transpose()?;
+    let copies =
+        (args.sky_occlusion || args.night.is_some() || args.sunset.is_some_and(sunset::Mode::rays))
+            .then(|| library.lighting(&models, args.bake_only))
+            .transpose()?;
     drop(library);
     println!("Models ready in {:.2} s", start.elapsed().as_secs_f32());
     if args.bake_only {
@@ -289,11 +318,14 @@ fn main() -> Result<()> {
     let world = app.world_mut();
     world.insert_resource(args.quality);
     let (camera, picture) = trail::camera(world, args.size);
-    sky::add(world, camera);
-    let trees = match args.wooded {
+    sky::add(world, camera, args.sunset.is_some());
+    let mut trees = match args.wooded {
         true => woods::layout(),
         false => stand::layout(),
     };
+    if let Some(mode) = args.night {
+        valley::clear(&mut trees, mode);
+    }
     if let Some([linden, pine, scenery]) = copies {
         let mut scene = lodlets_wgpu::lighting::LightScene::default();
         for (is_pine, copy) in [(false, linden), (true, pine)] {
@@ -306,10 +338,27 @@ fn main() -> Result<()> {
             )?;
         }
         scene.add(scenery, [Mat4::IDENTITY])?;
+        let points = if let Some(mode) = args.night {
+            valley::night(world, camera, mode, &mut scene)?
+        } else {
+            vec![]
+        };
         let mut light = bevy_lodlets::LodLighting::new(scene.into());
-        light.sky = args.sky_strength;
+        if !args.no_lamps {
+            light.points = points;
+        }
+        light.point_rays = args.point_rays;
+        light.sky = if args.sky_occlusion {
+            args.sky_strength
+        } else {
+            0.
+        };
         light.measure = headless;
         world.entity_mut(camera).insert(light);
+    }
+    if let Some(mode) = args.sunset {
+        sunset::install(world, camera, mode, 144.);
+        world.get_mut::<DistanceFog>(camera).unwrap().color = Color::srgba(0.94, 0.56, 0.32, 0.64);
     }
     plant(world, models, &trees);
     let mut walk = Walk {
@@ -329,14 +378,33 @@ fn main() -> Result<()> {
     walk.go(first);
     world.insert_resource(walk);
     app.add_systems(PostUpdate, follow.before(TransformSystems::Propagate));
+    if args.sunset.is_some() {
+        app.add_systems(Update, move_sun);
+    }
+    if args.night.is_some() {
+        app.add_systems(Update, valley::flicker);
+    }
 
     if let Some(folder) = &args.capture {
-        return capture(app, &args.view, folder, args.sample_at, args.flight);
+        return capture(
+            app,
+            &args.view,
+            folder,
+            args.sample_at,
+            args.flight,
+            args.night.is_some(),
+        );
     }
     show(app.world_mut(), picture, args.size);
     let exit = app.add_systems(Update, (switch, travel).chain()).run();
     ensure!(exit.is_success(), "the example stopped because of an error");
     Ok(())
+}
+
+fn move_sun(world: &mut World) {
+    let camera = world.resource::<Walk>().camera;
+    let frame = world.resource::<bevy::diagnostic::FrameCount>().0;
+    sunset::step(world, camera, frame);
 }
 
 /// Fits the picture into the window. Leaves black bars if their shapes differ.
@@ -622,6 +690,7 @@ fn capture(
     folder: &Path,
     sample_at: Option<u32>,
     flight: Option<u32>,
+    night: bool,
 ) -> Result<()> {
     std::fs::create_dir_all(folder)?;
     let device = app.world().resource::<RenderDevice>().clone();
@@ -688,6 +757,8 @@ fn capture(
 
         let (mut times, mut steps, mut updates) = (vec![], vec![], vec![]);
         let mut light_ms = vec![];
+        let mut direct_ms = vec![];
+        let mut sun_ms = vec![];
         for _ in 0..32 {
             // Forget the frames before this one.
             timer.forget_steps();
@@ -703,6 +774,35 @@ fn capture(
             {
                 light_ms.push(ms);
             }
+            if let Some(ms) = app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<bevy_lodlets::LodLightStats>()
+                .direct_ms
+            {
+                direct_ms.push(ms);
+            }
+            let ls = app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<bevy_lodlets::LodLightStats>();
+            if let Some(ms) = ls.sun_ms {
+                sun_ms.push(ms);
+            }
+            if app
+                .world()
+                .get::<bevy_lodlets::LodLighting>(camera)
+                .is_some_and(|l| !l.points.is_empty())
+            {
+                ensure!(ls.point_ready, "the point light shader is not ready");
+            }
+            if app
+                .world()
+                .get::<bevy_lodlets::LodLighting>(camera)
+                .is_some_and(|l| l.sun.is_some())
+            {
+                ensure!(ls.sun_ready, "the sun shader is not ready");
+            }
             steps.push(timer.steps(device, period)?);
         }
         measure::frame_times(&mut times, &mut updates);
@@ -714,6 +814,32 @@ fn capture(
                 light_ms[n / 2],
                 light_ms[n * 95 / 100],
                 light_ms[n - 1]
+            );
+        }
+        if !sun_ms.is_empty() {
+            sun_ms.sort_by(f32::total_cmp);
+            let n = sun_ms.len();
+            println!(
+                "Sun ms (median, p95, max) {:.3} {:.3} {:.3}",
+                sun_ms[n / 2],
+                sun_ms[n * 95 / 100],
+                sun_ms[n - 1]
+            );
+        }
+        if !direct_ms.is_empty() {
+            direct_ms.sort_by(f32::total_cmp);
+            let n = direct_ms.len();
+            let ls = app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<bevy_lodlets::LodLightStats>();
+            println!(
+                "Direct lighting ms (median, p95, max) {:.3} {:.3} {:.3} pixels {} rays {}",
+                direct_ms[n / 2],
+                direct_ms[n * 95 / 100],
+                direct_ms[n - 1],
+                ls.point_pixels,
+                ls.point_rays
             );
         }
         let now = stats(&app);
@@ -740,11 +866,15 @@ fn capture(
             let mix = 0.5 - 0.5 * (std::f32::consts::TAU * t).cos();
             let mut walk = app.world_mut().resource_mut::<Walk>();
             walk.survey = None;
-            walk.flight = Some(Transform {
-                translation: a.translation.lerp(b.translation, mix)
-                    + Vec3::Y * mix * (1. - mix) * 16.,
-                rotation: a.rotation.slerp(b.rotation, mix),
-                ..default()
+            walk.flight = Some(if night {
+                valley::approach(mix)
+            } else {
+                Transform {
+                    translation: a.translation.lerp(b.translation, mix)
+                        + Vec3::Y * mix * (1. - mix) * 16.,
+                    rotation: a.rotation.slerp(b.rotation, mix),
+                    ..default()
+                }
             });
             timer.forget_steps();
             timer.capture(

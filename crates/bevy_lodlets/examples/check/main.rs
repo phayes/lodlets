@@ -198,7 +198,7 @@ impl<S: tracing::Subscriber> Layer<S> for Errors {
 
 /// Whether to run a part of the checks. Set `CHECK_PARTS` to a comma-separated list to run
 /// only some: `surfaces`, `voxels`, `looks`, `leaves`, `custom`, `joined`, `streamed`, `small`, `far`,
-/// `quality`, `hidden`, `moves`, `colors` and `reload`.
+/// `quality`, `hidden`, `moves`, `colors`, `lighting` and `reload`.
 fn wanted(part: &str) -> bool {
     let parts = std::env::var("CHECK_PARTS");
     parts.map_or(true, |parts| parts.split(',').any(|own| own == part))
@@ -305,6 +305,9 @@ fn main() -> Result<()> {
         }
         .build(),
     ));
+    if wanted("lighting") {
+        check_lighting(&mut app, camera, &probe)?;
+    }
     meshlets::verify(&mut app, camera, &probe)
 }
 
@@ -319,4 +322,131 @@ fn owns(i: u32, tag: u32, phase: u32) -> bool {
         .wrapping_add(phase.wrapping_mul(25033)))
         & 65535;
     rank < (tag >> 16)
+}
+
+// The receiver is a Bevy mesh. The slab between it and the lights is
+// contributed only to the tracing grid, so it cannot cast a map shadow.
+fn check_lighting(app: &mut App, camera: Entity, probe: &Probe) -> Result<()> {
+    use bevy_lodlets::{LodLightStats, LodLighting, LodPointLight, LodSun};
+    use lodlets::{
+        lighting::{Field, LightCopy, Sample},
+        voxels::Grid,
+    };
+    use lodlets_wgpu::lighting::LightScene;
+    let w = app.world_mut();
+    let mesh = w.resource_mut::<Assets<Mesh>>().add(Rectangle::new(2., 2.));
+    let mat = w
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            perceptual_roughness: 1.,
+            ..default()
+        });
+    let receiver = w
+        .spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY))
+        .id();
+    let device = w.resource::<RenderDevice>().clone();
+    let grid = Grid {
+        lower: Vec3::new(-3., -3., 1.),
+        dims: UVec3::new(24, 24, 4),
+        edge: 0.25,
+    };
+    let cells = (0..grid.cells())
+        .map(|index| Sample { index, depth: 8. })
+        .collect();
+    let mut scene = LightScene::default();
+    scene.add(
+        LightCopy::new(vec![Field::new(grid, cells)?])?.into(),
+        [Mat4::IDENTITY],
+    )?;
+    let mut cfg = LodLighting::new(scene.into());
+    cfg.sky = 0.;
+    cfg.edge = 0.25;
+    let read = |app: &mut App| -> Result<f32> {
+        for _ in 0..6 {
+            app.update();
+        }
+        let errors = Errors::take();
+        ensure!(errors.is_empty(), "lighting errors: {errors:?}");
+        let frame = probe.lit(device.wgpu_device())?;
+        Ok(frame[((SIDE + 1) * (SIDE / 2)) as usize][0])
+    };
+    let base = read(app)?;
+    cfg.points.push(LodPointLight {
+        position: Vec3::Z * 3.,
+        power: Vec3::splat(90.),
+        radius: 6.,
+    });
+    cfg.point_rays = 0;
+    app.world_mut().entity_mut(camera).insert(cfg.clone());
+    let lit = read(app)?;
+    cfg.point_rays = 1;
+    app.world_mut().entity_mut(camera).insert(cfg.clone());
+    let blocked = read(app)?;
+    ensure!(
+        lit > base + 1. && (blocked - base).abs() < 0.05,
+        "lamp through slab: {base} {lit} {blocked}"
+    );
+    // Only the brighter lamp should be shadowed with a one-ray limit.
+    let bright = cfg.points[0];
+    cfg.points[0].power *= 0.25;
+    cfg.points.push(bright);
+    app.world_mut().entity_mut(camera).insert(cfg.clone());
+    let one = read(app)?;
+    cfg.point_rays = 2;
+    app.world_mut().entity_mut(camera).insert(cfg.clone());
+    let two = read(app)?;
+    ensure!(
+        (one - base - 0.25 * (lit - base)).abs() < 0.05 && (two - base).abs() < 0.05,
+        "two lamps behind slab: {base} {lit} {one} {two}"
+    );
+    // A blocker beyond the lamp should have no effect.
+    cfg.points.truncate(1);
+    cfg.points[0].position = Vec3::Z * 0.75;
+    cfg.points[0].power = Vec3::ONE;
+    app.world_mut().entity_mut(camera).insert(cfg.clone());
+    ensure!(read(app)? > base + 1., "lamp in front of slab was blocked");
+    // At five metres the receiver is fully fogged and the lamp disappears.
+    app.world_mut().entity_mut(camera).insert(DistanceFog {
+        color: Color::BLACK,
+        falloff: FogFalloff::Linear { start: 1., end: 2. },
+        ..default()
+    });
+    let through_fog = read(app)?;
+    ensure!(
+        through_fog < 0.01,
+        "light through opaque fog: {through_fog}"
+    );
+    app.world_mut().entity_mut(camera).remove::<DistanceFog>();
+    cfg.points.clear();
+    for half_resolution in [true, false, true] {
+        cfg.sun = Some(LodSun {
+            direction: Vec3::new(0.5, 0.5, 1.).normalize(),
+            near: 2.5,
+            far: 12.,
+            half_resolution,
+        });
+        app.world_mut().entity_mut(camera).insert(cfg.clone());
+        let shade = read(app)?;
+        let stats = app.sub_app(RenderApp).world().resource::<LodLightStats>();
+        ensure!(
+            stats.sun_ready && shade >= -0.01 && shade < base * 0.8,
+            "sun through slab: {base} {shade} {stats:?}"
+        );
+        println!(
+            "Bevy receiver: base {base}, lamp {lit}, blocked {blocked}, ray sun {shade} (half {half_resolution})"
+        );
+    }
+    cfg.sun.as_mut().unwrap().near = 9.;
+    app.world_mut().entity_mut(camera).insert(cfg);
+    ensure!(
+        (read(app)? - base).abs() < 0.01,
+        "receivers in front of the transition must keep their mapped sunlight"
+    );
+    app.world_mut().entity_mut(camera).remove::<LodLighting>();
+    ensure!(
+        (read(app)? - base).abs() < 0.01,
+        "removing camera lighting must restore the image"
+    );
+    app.world_mut().despawn(receiver);
+    Ok(())
 }

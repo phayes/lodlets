@@ -65,8 +65,10 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 - **`lodlets_camera()` enables the depth, normal, motion vector and deferred prepasses and disables MSAA.**
   An active 3D camera missing those settings logs a warning when models are present. Temporal anti-aliasing (TAA) is optional.
   It smooths the grain of voxels and of parts that are changing to voxels.
-- **Directional lights can cast shadows** of models. Point and spot lights can't yet
-  ([issue 6](https://github.com/phayes/lodlets/issues/6)).
+- **Directional lights can cast shadows** of models. Bevy's own point and spot lights
+  still lack model shadow maps ([issue 6](https://github.com/phayes/lodlets/issues/6)).
+  On a deferred HDR camera, try [point lights and far sun shadows](voxel-shadows.md)
+  from an independent density grid. The same grid supports [sky occlusion](sky-occlusion.md).
 - **Each copy gets its own random pattern,** so that overlapping voxels don't hide each other
   exactly. It comes from the entity. For the same image every time, set `LodModel::seed` to a
   different number for each copy.
