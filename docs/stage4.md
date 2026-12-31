@@ -14,7 +14,7 @@ some other directions. Preserve the underlying observations until we
 know which cells need a directional fit.
 
 Stage 4 review, 20 December 2026. Baseline `9837239` plus the
-[Bevy lab](../tools/stage4/README.md) in this revision. The measurements
+[Bevy lab](https://github.com/phayes/lodlets/blob/8f1c115/tools/stage4/README.md), which has since been removed. The measurements
 cover this device and these specimens. Stage 5 is still open.
 
 ## Options
@@ -48,7 +48,7 @@ The run produced **8,839 captures and 2,020 timed frames** on an Apple M1 Max
 using Metal, Bevy 0.20.1 and wgpu 30. A repeat check of 332 still frames
 matched byte for byte. The final checkout reproduced all 974 frames of
 the full linden sequence byte for byte, including the velocity channels.
-The [lab instructions](../tools/stage4/README.md)
+The [lab instructions](https://github.com/phayes/lodlets/blob/8f1c115/tools/stage4/README.md)
 describe the assets, commands, controls, raw buffers and local gallery.
 The public results below contain measurements only.
 

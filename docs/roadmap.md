@@ -157,7 +157,7 @@ a forest of overlapping trees?
 
 The [lit review](stage4.md) follows the [headless probe](gpu.md) and
 [recorded-image zoom](experiments.md#4-zoom-reversal-control). The
-[replay lab](../tools/stage4/README.md) includes all three candidates,
+[replay lab](https://github.com/phayes/lodlets/blob/8f1c115/tools/stage4/README.md), now removed, includes all three candidates,
 full-detail geometry, two switches, multiple budgets and card fixtures.
 
 - [x] Compare equal grids, equal byte ceilings and nearby GPU times.

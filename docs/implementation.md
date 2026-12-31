@@ -121,10 +121,12 @@ cargo run --release --locked --example grove -- \
 - `--config` reads settings from a YAML file, such as [foliage only](../tools/bake/foliage-only.yaml)
   or [whole tree](../tools/bake/whole-tree.yaml). Other options replace the ones in the file.
 
-It can also bake the [Procgena cards](../tools/stage4/README.md), which are flat leaves cut out by
-a texture. Set `--cutoff` to match the source material.
+It can also bake cards, which are flat leaves cut out by a texture. Make three test cards from a
+Procgena checkout, then bake one. Set `--cutoff` to match the source material. The script needs
+Python 3 with zstandard and a Pillow that reads BC7 textures.
 
 ```sh
+python3 tools/cards/prepare_cards.py ../procgena
 cargo run --release --locked -p voxlets_cli -- assets/local/cards/single.json \
   bakes/production/maple.lodlets --gpu --compare --edges 0.025,0.05,0.1 \
   --cutoff 0.5 --bilinear

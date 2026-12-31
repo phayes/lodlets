@@ -9,6 +9,8 @@ leaves the production renderer open.
 
 ## Run it
 
+The probe is no longer in the repository. Check out commit
+[`8f1c115`](https://github.com/phayes/lodlets/tree/8f1c115/tools/bevy_lab), the last one that has it.
 Use the [CPU experiments](experiments.md) first. Then run these commands
 from the repository root with a GPU adapter available. The last command adds
 the **Bevy GPU** tab to `bakes/experiments/index.html`.

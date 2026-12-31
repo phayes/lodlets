@@ -119,7 +119,7 @@ def gpu_dataset(root, code):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="?", default=Path("bakes/experiments"))
-    parser.add_argument("--gpu", type=Path, help="Optional output of tools/bevy_lab/probes.sh")
+    parser.add_argument("--gpu", type=Path, help="Optional output of the GPU probe in docs/gpu.md")
     args = parser.parse_args()
     db = {code: dataset(args.root / code, code) for code in ("TICO5", "PISY5")}
     if args.gpu:
