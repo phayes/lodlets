@@ -202,11 +202,12 @@ pub(super) fn night(
 
 pub(super) fn flicker(
     frame: Res<bevy::diagnostic::FrameCount>,
+    controls: Option<Res<compare::Controls>>,
     mut views: Query<&mut LodLighting>,
 ) {
     for mut v in &mut views {
         if v.points.len() == 1 {
-            let t = frame.0 as f32;
+            let t = controls.as_ref().map_or(frame.0, |c| c.frame) as f32;
             let p = &mut v.points[0];
             p.power = Vec3::new(1., 0.32, 0.085)
                 * (100. + 16. * (t * 0.315).sin() + 8. * (t * 0.93).cos());

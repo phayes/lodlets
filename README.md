@@ -53,12 +53,17 @@ cargo run --release --locked -p bevy_lodlets --example ridge
 cargo run --release --locked -p bevy_lodlets --example ridge -- --wooded --view overlook
 ```
 
-Press **Space** to pause the walk. Use **WASD** to fly and drag with the left
+Press **Space** to pause the walk, wind and moving lights. Use **WASD** to fly and drag with the left
 mouse button to look around. Press **F** for a distant view and **C** to see
 far meshes in pink. Press **R** to return to the trail.
 
 Use the **Quality** panel on the right. Press **H** to hide or show it.
 
+* Check **Sky occlusion** or **Voxel shadows** to compare lighting from the
+  same spot. The viewer prepares and caches separate lighting data on first use.
+  Try [sky occlusion](docs/sky-occlusion.md) under the pines with `--wooded --view pines`,
+  or [voxel shadows](docs/voxel-shadows.md) with `--wooded --night fire --view slope`
+  or `--wooded --sunset half --view overlook`.
 * Drag **GPU time, ms** or **Memory, MiB**, or click a number, type a value and
   press **Enter**. Changing a value enables that [budget](docs/budgets.md).
   Use the **On/Off** buttons to compare with the same values saved.
@@ -70,12 +75,6 @@ Use the **Quality** panel on the right. Press **H** to hide or show it.
 * Choose **Max** for the most detail, **Low** for speed, or **High** or **Medium**
   for a balance. Presets keep both budgets. Drag the sliders to adjust scenery
   and shadows. Cell width and memory changes apply when you release the mouse.
-
-Add `--sky-occlusion` to try [sky visibility under the canopy](docs/sky-occlusion.md).
-It uses a separate density copy of the scenery and trees. No lighting data
-is required for the usual demo. For [voxel shadows](docs/voxel-shadows.md),
-try `--wooded --night fire --view valley`, `--night town --view slope` or
-`--wooded --sunset half --view overlook`.
 
 ## Use your own models
 

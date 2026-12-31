@@ -8,7 +8,7 @@ use bevy_lodlets::{LodModelSettings, LodModelStats};
 use std::sync::{Arc, Mutex};
 
 const KEYS: &str = "\
-Space  Pause     Arrows  Along the trail     Drag, WASD, Q/E  Look and fly     Shift  Faster
+Space  Pause or resume     Arrows  Trail     Drag, WASD, Q/E  Look and fly     Shift  Faster
 R  Trail     O  Overlook     P  Pines     F  Far view     V  Leaves as voxels     1 2 3 4  Quality
 C  Meshlets in orange, voxels in blue, far meshes in pink     H  Hide     Esc  Exit";
 
@@ -113,8 +113,9 @@ fn update(
     } else {
         format!("Trail, {:.0}%", 100. * walk.position())
     };
+    let paused = if walk.paused { "    Paused" } else { "" };
     let text = format!(
-        "{place}, {} × {} pixels\n\
+        "{place}, {} x {} pixels{paused}\n\
          {} meshlets, {} parts as voxels, {} far meshes\n\
          Resident {:.0} MiB, {} loading, {} parts coarser than wanted\n\
          {gpu}\n{memory}",

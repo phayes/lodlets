@@ -36,7 +36,7 @@ bytemuck = { version = "1", optional = true }
 wgpu = { version = "=31.0.0", default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan"], optional = true }
 nibe_gpu = { git = "https://github.com/phayes/nibe", rev = "009b065f9f10c391352f0e7509dd65437d15e072", optional = true }
 libm = { version = "=0.2.16", default-features = false }
-rayon = { version = "=1.11.0", optional = true }
+rayon = { version = "1.12", optional = true }
 
 
 [dev-dependencies]

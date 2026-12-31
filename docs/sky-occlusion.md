@@ -9,6 +9,11 @@ glow transport or reflection pass. All of this is opt-in.
 [Prepare the trees](test-assets.md#rebuild-the-pair) first. Build before running any
 GPU command. Use a timeout and an output directory outside the checkout.
 
+For a live comparison, start Ridge with `--wooded --view pines --paused` and
+tick **Sky occlusion** in the **Quality** panel. The viewer prepares the
+`.light` files at startup. Use `--sky-occlusion` to start with the box checked
+or to enable the effect for a headless capture.
+
 ```sh
 cargo build --locked --release -p bevy_lodlets --example ridge
 cargo build --locked --release -p lodlets_wgpu --example sky_reference

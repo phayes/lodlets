@@ -38,7 +38,7 @@ use std::{
 /// Signature of a `.lodlets` file, padded to eight bytes.
 pub const MAGIC: &[u8; 8] = b"LODLETS\0";
 
-// Keep this at 1 until Patrick decides to start raising it. From then on, raise it
+// Keep this at 1 until the maintainer decides to raise it. From then on, raise it
 // with every change that older or newer readers would misread.
 /// Version stored immediately after [`MAGIC`]. Readers reject any other value.
 pub const FORMAT_VERSION: u32 = 1;

@@ -55,7 +55,7 @@ A small `lodlets_core` sits under `meshlets` and `voxlets`, for what both must d
 - Installation stays Git only. crates.io doesn't accept Git dependencies, and this needs the wgpu and Bevy forks, Nibe and Pecania.
 - **Procgena stops building when this merges.** It uses `voxlets_core` and our shader sources straight from `/opt/bevy_voxlets`.
 
-**Decided by Patrick**
+**Decided by the maintainer**
 
 - The name, and the split into `meshlets`, `voxlets`, `lodlets` and `bevy_lodlets`, with `lodlets_core` as a fifth crate.
 - The libraries are a toolkit with examples. `bevy_lodlets` hooks into Bevy's own material system.
@@ -257,7 +257,7 @@ The old path picks voxel levels on the CPU, so it knows what to load. Here the G
 - **Every image check also confirms how much was drawn** by the path under test, including nothing where that's intended, and that no list overflowed.
 - **Two reviews of every step:** I review the full diff myself, and a fresh Fable agent reviews it without seeing my findings. I check each finding, fix the real ones and list the rejected ones in the commit.
 - **Codex only for the hard parts,** because its credits are low. I expect to use it for step 1's pipeline and step 7's memory reuse, and to settle a serious disagreement. The final comment rewrite also uses Codex. If credits run out, I do that part with Fable and say so.
-- **Timings:** on the Mac only, in a quiet window agreed with the "Nibe worker" session. **The server isn't used** (Patrick, 2026-12-23). Everything this plan asks for on the RTX 3050, Vulkan or Direct3D 12 is recorded as owed and doesn't hold up a step.
+- **Timings:** on the Mac only, in a quiet window agreed with the "Nibe worker" session. **The server isn't used** (the maintainer, 2026-12-23). Everything this plan asks for on the RTX 3050, Vulkan or Direct3D 12 is recorded as owed and doesn't hold up a step.
 - **At the end:** bake both trees, the card and the rock with `lodlets bake`, and view them in Bevy and in the plain wgpu example. Grow and bake the test tree on the GPU. Stream Ridge with a small memory budget.
 
 ## Main risks

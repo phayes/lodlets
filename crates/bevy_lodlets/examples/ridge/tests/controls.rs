@@ -1,15 +1,17 @@
-//! Exercise Ridge's real budget controls without opening a window.
+//! Exercise Ridge's real panel and lighting without opening a window.
 use super::*;
 use bevy::{
     camera::RenderTarget,
     input::{ButtonState, mouse::MouseButtonInput},
     input_focus::InputFocus,
+    light::CascadeShadowConfig,
     picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
     render::view::screenshot::{Screenshot, save_to_disk},
     text::{EditableText, TextEdit},
     ui::{Checked, UiGlobalTransform},
     ui_widgets::{NumericValue, ValueChange},
 };
+use bevy_lodlets::{LodLighting, LodPointLight};
 
 #[test]
 #[ignore = "uses a native GPU adapter"]
@@ -18,8 +20,12 @@ fn live_controls() {
     let world = app.world_mut();
     // Bevy routes pointer focus through a primary entity, even for an image.
     let window = world.spawn(bevy::window::PrimaryWindow).id();
+    let args = Args::parse_from(["ridge", "--sky-strength", "0.42", "--point-rays", "1"]);
     let size = UVec2::new(1280, 720);
     let (camera, picture) = trail::camera(world, size);
+    let mut light = LodLighting::new(default());
+    light.sky = 0.;
+    world.entity_mut(camera).insert(light);
     let pose = pines();
     world.insert_resource(Walk {
         size,
@@ -27,6 +33,7 @@ fn live_controls() {
         flight: Some(pose),
         ..walk()
     });
+    world.insert_resource(compare::Controls::new(&args));
     let target =
         Image::new_target_texture(size.x, size.y, wgpu::TextureFormat::Rgba8UnormSrgb, None);
     let out = world.resource_mut::<Assets<Image>>().add(target);
@@ -34,7 +41,7 @@ fn live_controls() {
     world
         .entity_mut(display)
         .insert(RenderTarget::Image(out.clone().into()));
-    app.add_systems(Update, (switch, travel).chain())
+    app.add_systems(Update, (switch, travel, compare::tick).chain())
         .add_systems(PostUpdate, follow.before(TransformSystems::Propagate));
     let advance = |app: &mut App| {
         for _ in 0..6 {
@@ -45,6 +52,8 @@ fn live_controls() {
     let w = app.world_mut();
     let mut widgets = w.query::<(Entity, &AccessibleLabel)>();
     let [
+        sky,
+        shadow,
         ms,
         mib,
         time_button,
@@ -54,6 +63,8 @@ fn live_controls() {
         delay,
         ramp,
     ] = [
+        "Sky occlusion",
+        "Voxel shadows",
         "GPU time budget in milliseconds",
         "Shared memory budget in MiB",
         "Toggle GPU time budget",
@@ -103,6 +114,9 @@ fn live_controls() {
             app.update();
         }
     };
+    assert!(w.get::<Checked>(sky).is_none() && w.get::<Checked>(shadow).is_none());
+    click(&mut app, sky);
+    click(&mut app, shadow);
     let type_number = |app: &mut App, entity, value: &'static str| {
         click(app, entity);
         app.update();
@@ -159,6 +173,14 @@ fn live_controls() {
         (budget.target_ms, budget.memory_bytes),
         (Some(12.5), Some(192 << 20))
     );
+    assert!(w.get::<Checked>(sky).is_some() && w.get::<Checked>(shadow).is_some());
+    let l = w.get::<LodLighting>(camera).unwrap();
+    assert_eq!(l.sky, 0.42);
+    assert_eq!(l.sun.unwrap().near, 43.);
+    assert_eq!(
+        w.query::<&CascadeShadowConfig>().single(w).unwrap().bounds,
+        [43.]
+    );
     if let Some(path) = std::env::var_os("RIDGE_PANEL_CAPTURE") {
         w.spawn(Screenshot::image(out)).observe(save_to_disk(path));
         advance(&mut app);
@@ -204,5 +226,39 @@ fn live_controls() {
     assert_eq!(current(&app).target_ms, Some(16.));
     type_number(&mut app, mib, "0");
     assert_eq!(current(&app).memory_bytes, Some(1 << 20));
-    assert_eq!(*app.world().get::<Transform>(camera).unwrap(), pose);
+    click(&mut app, shadow);
+    advance(&mut app);
+    let w = app.world_mut();
+    let l = w.get::<LodLighting>(camera).unwrap();
+    assert!(l.sun.is_none());
+    assert_eq!(l.sky, 0.42);
+    assert_eq!(
+        w.query::<&CascadeShadowConfig>().single(w).unwrap().bounds,
+        [43., 144.]
+    );
+    click(&mut app, sky);
+    let mut light = app.world_mut().get_mut::<LodLighting>(camera).unwrap();
+    light.points.push(LodPointLight {
+        position: Vec3::Y,
+        power: Vec3::ONE,
+        radius: 12.,
+    });
+    light.point_rays = 1;
+    click(&mut app, shadow);
+    assert_eq!(
+        app.world().get::<LodLighting>(camera).unwrap().point_rays,
+        0
+    );
+    click(&mut app, shadow);
+    advance(&mut app);
+    let w = app.world_mut();
+    let l = w.get::<LodLighting>(camera).unwrap();
+    assert_eq!((l.sky, l.point_rays, l.points.len()), (0., 1, 1));
+    assert_eq!(*w.get::<Transform>(camera).unwrap(), pose);
+    assert!(w.get::<Checked>(sky).is_none());
+    assert!(w.get::<Checked>(shadow).is_some());
+    assert_eq!(w.resource::<compare::Controls>().frame, 0);
+    press(w, &[KeyCode::Space]);
+    advance(&mut app);
+    assert!(app.world().resource::<compare::Controls>().frame > 0);
 }

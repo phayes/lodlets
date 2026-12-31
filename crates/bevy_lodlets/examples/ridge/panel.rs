@@ -1,7 +1,7 @@
 //! Choose a preset to balance detail and speed, then fine-tune the scene and shadows.
 mod budgets;
 mod sharpen;
-use super::{Walk, hud::Panel};
+use super::{Walk, compare, hud::Panel};
 use bevy::{
     feathers::{
         FeathersPlugins,
@@ -153,6 +153,7 @@ pub fn install(app: &mut App) {
                 refresh,
                 budgets::refresh,
                 sharpen::refresh,
+                compare::refresh,
                 watch.before(super::switch),
             ),
         );
@@ -187,6 +188,10 @@ fn panel(values: budgets::Values, initial: bevy_lodlets::LodSharpen) -> impl Sce
             Children [
                 Node { column_gap: px(4) }
                 Children [ {presets} ]
+                --
+                @label_dim("Lighting")
+                --
+                @compare::row()
                 --
                 @label_dim("Budgets  ·  Drag or click to type")
                 --
@@ -315,6 +320,7 @@ type Control = Or<(
     With<Knob>,
     With<Preset>,
     With<budgets::Limit>,
+    With<compare::Effect>,
     With<sharpen::Toggle>,
 )>;
 

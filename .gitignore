@@ -1,9 +1,11 @@
 # Rust build output
 /target/
+/vendor/meshoptimizer-rs/target/
 
 # Local test models and bake output
 /assets/local/
 /bakes/
+/temp/
 
 # Machine-local files
 .DS_Store

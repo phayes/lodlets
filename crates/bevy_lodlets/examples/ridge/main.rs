@@ -7,6 +7,7 @@
 //! cargo run --release --locked --example ridge
 //! cargo run --release --locked --example ridge -- --wooded --view overlook
 //! ```
+mod compare;
 mod hud;
 #[path = "../common/measure.rs"]
 pub mod measure;
@@ -62,6 +63,9 @@ const LEAN: f32 = 0.012;
 
 /// Side of the squares of trees that share a far mesh, in metres.
 const BLOCK: f32 = 32.;
+
+/// Reach of the sun's shadows, in metres.
+const SUN_REACH: f32 = 144.;
 
 #[derive(Parser)]
 #[command(about = "A walk through the woods on a ridge")]
@@ -139,10 +143,10 @@ struct Args {
     /// Draw shrubs, grass and leaves as voxels at every distance.
     #[arg(long)]
     voxels: bool,
-    /// Stand still, without wind.
+    /// Start paused. In the viewer this also freezes the sun and campfire.
     #[arg(long)]
     paused: bool,
-    /// Hide the text.
+    /// Hide the controls and readout. Press H in the viewer to show them.
     #[arg(long)]
     no_hud: bool,
     /// Bake the models and exit.
@@ -310,10 +314,12 @@ fn main() -> Result<()> {
         pine: library.tree("pine", "PISY5.glb", Vec3::new(0.062, 0.21, 0.062))?,
         scenery: library.scenery()?,
     };
-    let copies =
-        (args.sky_occlusion || args.night.is_some() || args.sunset.is_some_and(sunset::Mode::rays))
-            .then(|| library.lighting(&models, args.bake_only))
-            .transpose()?;
+    let copies = (!headless
+        || args.sky_occlusion
+        || args.night.is_some()
+        || args.sunset.is_some_and(sunset::Mode::rays))
+    .then(|| library.lighting(&models, args.bake_only))
+    .transpose()?;
     drop(library);
     println!("Models ready in {:.2} s", start.elapsed().as_secs_f32());
     if args.bake_only {
@@ -362,7 +368,7 @@ fn main() -> Result<()> {
         world.entity_mut(camera).insert(light);
     }
     if let Some(mode) = args.sunset {
-        sunset::install(world, camera, mode, 144.);
+        sunset::install(world, camera, mode, SUN_REACH);
         world.get_mut::<DistanceFog>(camera).unwrap().color = Color::srgba(0.94, 0.56, 0.32, 0.64);
     }
     plant(world, models, &trees);
@@ -401,14 +407,26 @@ fn main() -> Result<()> {
         );
     }
     show(app.world_mut(), picture, args.size);
-    let exit = app.add_systems(Update, (switch, travel).chain()).run();
+    let exit = app
+        .insert_resource(compare::Controls::new(&args))
+        .add_systems(
+            Update,
+            (switch, travel, compare::tick)
+                .chain()
+                .before(move_sun)
+                .before(valley::flicker),
+        )
+        .run();
     ensure!(exit.is_success(), "the example stopped because of an error");
     Ok(())
 }
 
 fn move_sun(world: &mut World) {
     let camera = world.resource::<Walk>().camera;
-    let frame = world.resource::<bevy::diagnostic::FrameCount>().0;
+    let frame = world.get_resource::<compare::Controls>().map_or_else(
+        || world.resource::<bevy::diagnostic::FrameCount>().0,
+        |c| c.frame,
+    );
     sunset::step(world, camera, frame);
 }
 

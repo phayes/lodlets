@@ -8,9 +8,15 @@ query hardware.
 
 ## Try it in Ridge
 
-[Prepare the two RAMI trees](test-assets.md#rebuild-the-pair). With a GNU
-timeout and Bash, save the following comparisons outside the working tree.
-Omit the capture, sample and flight flags to explore interactively.
+[Prepare the two RAMI trees](test-assets.md#rebuild-the-pair). In the Ridge
+viewer, pause with **Space** and toggle **Voxel shadows** in the **Quality**
+panel. During the day or at sunset it switches the far shadows between voxels
+and shadow maps. The near map stays in place. With `--sunset near`, unchecking
+the box restores the near map alone. With the campfire or lanterns it switches
+their shadows while keeping the lights on.
+
+With GNU timeout and Bash, save the following comparisons outside the working
+tree. Headless captures still advance the sun and fire when `--paused`.
 
 ```bash
 cargo build --locked --release -p bevy_lodlets --example ridge --example grove --example check
@@ -40,8 +46,7 @@ gtimeout 350 target/release/examples/ridge --wooded --paused --no-hud --size 192
   multiple of eight for every variant with the same moving light.
 * `--sunset maps` draws the full range with two cascades. `near` keeps only the
   first 42 m. `half` and `full` extend it with ray shadows to 144 m in Ridge.
-  The sun moves independently of the wind and the camera. Align frame numbers
-  to compare the same angle.
+  Align capture frame numbers to compare the same sun angle.
 * Use the [single-part tree](world-chunks.md) for the larger forest. Match its
   source geometry with `--light-source`. The default is `assets/local/rami/TICO5.glb`.
   Grove samples optical depths from that source instead of the randomly
