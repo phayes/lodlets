@@ -864,11 +864,11 @@ plenty of room the lists retain their usual capacity. Under pressure, meshlets
 use more selection rounds and can fall back to drawing directly. The shadow
 cache and far meshes each get up to about an eighth of the available space.
 The rest goes to the shared model streamer after subtracting actual list,
-cache and table allocations. Expect coarser models just after turning quickly.
+cache, table and [lighting](budgets.md#lighting) allocations. Expect coarser models just after turning quickly.
 
 This is a working set target. It can't bound a driver's allocations. A model's
 base levels, models explicitly kept loaded, a large placement, voxel lists,
-and tables for all the instances can exceed it. Growing buffers, outstanding
+enabled lighting effects and tables for all the instances can exceed it. Growing buffers, outstanding
 draws, building far meshes and temporary copies can also raise peak use.
 Read `LodModelStats` in the render world for `timing`, `memory`, `pinned_bytes`,
 `peak_bytes`, streamed geometry and the round count. Check `timing.met()`

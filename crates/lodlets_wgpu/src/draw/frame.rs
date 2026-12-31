@@ -251,17 +251,23 @@ pub struct Frame {
     stages: Vec<(&'static str, Duration)>,
 }
 
+/// The largest index buffer for this much working memory, in bytes, or `None` for no limit.
+/// Selection lists get half as much each.
+fn list_cap(available: u64) -> Option<u64> {
+    // Smaller lists need so many rounds in a large scene that the GPU can stop responding.
+    const LEAST: u64 = 4 << 20;
+    // Leave room for four selection lists and the index buffer before
+    // reducing their capacities. Round down to avoid reallocating for
+    // small changes to the model set.
+    (available < 6 * (64 << 20)).then(|| 1 << (available / 6).max(LEAST).ilog2())
+}
+
 impl Renderer {
     /// Set the share of a memory target available after non-streamable models.
-    /// Lower limits use additional selection rounds, never truncated lists.
+    /// Lower limits use additional selection rounds, never truncated lists. Lists keep a
+    /// minimum size, so they can exceed a very small share.
     pub fn set_working_memory(&mut self, available: Option<u64>) {
-        // Leave room for four selection lists and the index buffer before
-        // reducing their capacities. Round down to avoid reallocating for
-        // small changes to the model set.
-        let cap = available.filter(|b| *b < 6 * (64 << 20)).map(|n| {
-            let requested = (n / 6).max(1 << 20);
-            1_u64 << requested.ilog2()
-        });
+        let cap = available.and_then(list_cap);
         self.allowance = available;
         self.lists.limit(cap);
         self.per_list = cap.map_or(0, |n| n / 2);
@@ -1484,5 +1490,19 @@ impl Frame {
     pub fn layers(&self) -> impl Iterator<Item = (usize, &Layer)> {
         let layers = self.layers[1..].iter().enumerate();
         layers.filter_map(|(i, layer)| Some((i, layer.as_ref()?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_shrink_with_working_memory_down_to_a_minimum() {
+        const MIB: u64 = 1 << 20;
+        let cap = |mib| list_cap(mib * MIB).map(|bytes| bytes / MIB);
+        assert_eq!([cap(384), cap(383), cap(191)], [None, Some(32), Some(16)]);
+        // Nothing is left when fixed allocations need the whole budget.
+        assert_eq!([cap(24), cap(6), cap(0)], [Some(4); 3]);
     }
 }

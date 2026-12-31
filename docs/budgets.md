@@ -13,7 +13,9 @@ Changing a number turns that budget on. Each **On/Off** button keeps the last
 value. Without command-line limits the fields start at 16 ms and 512 MiB,
 both off. **Streaming, MiB** only appears when the shared memory budget is off.
 The readout shows the measured GPU work and quality step when timing is active,
-and the estimated working set in MiB.
+and the estimated working set in MiB. **Lighting** is the part for
+[sky occlusion and voxel shadows](#lighting). **Room for detail** is the most that
+streamed models can use. If the working set can't fit, **over budget** says by how much.
 
 ## How does detail recover?
 
@@ -166,17 +168,47 @@ Keep enough room for full lists if speed matters.
 A list's payload counts visible entries and indices across selection rounds
 for the last camera. It excludes intermediate candidates. The same storage
 can be used for many rounds, so payload can exceed capacity. With a small
-allowance, shortening the lists increases the number of rounds. Index
+allowance, shortening the lists increases the number of rounds. The index list
+never gets less than 4 MiB and the selection lists 2 MiB each, even if that
+exceeds the target, because the GPU can stop responding with too many rounds. Index
 storage can run out, in which case the renderer draws directly. A single
 placement still has to fit. Occupied voxel boxes keep their full allocation.
 The check example compares the rendered result even with a one-byte target.
 
 The memory counter covers model buffers including streamed triangles,
-textures and voxels, lists, cached shadow maps, far meshes and other
+textures and voxels, lists, cached shadow maps, far meshes, lighting and other
 renderer tables. Peaks include loading. Driver storage and short-lived
 scratch are outside this estimate. The target is shared by cameras and
 replaces the separate streaming and far mesh allowances when set. The
 original settings remain available with memory control off.
+
+### Lighting
+
+[Sky occlusion](sky-occlusion.md) and [voxel shadows](voxel-shadows.md) share the memory
+budget with models. LODlets sets their memory aside before it decides how much model
+detail to load. Each camera with `LodLighting` has its own copy of everything below.
+
+| `LodModelStats::memory.lighting` | Needed for | 1080p | 4K |
+| --- | --- | ---: | ---: |
+| `grids` | Any effect. All of a camera's effects share one | 13.5 MiB | 13.5 MiB |
+| `sources` | Any effect | Depends on the scene | The same |
+| `probes` | Sky occlusion | 1.0 MiB | 1.0 MiB |
+| `scratch` | Sky occlusion | 31.6 MiB | 126.6 MiB |
+| `shadows` | Sun shadows at full resolution | 15.8 MiB | 63.3 MiB |
+| | Sun shadows at half resolution | 4.0 MiB | 15.8 MiB |
+
+- **Turning an effect off keeps its memory while there is room,** so that comparing
+  images doesn't allocate it again and again. `unused` says how much that is. Models can
+  use that space: once the total exceeds the budget, all unused lighting is freed. Without
+  a budget it stays until the camera or its `LodLighting` goes away.
+- **Images of another size are freed** when the viewport changes, even if they are unused.
+- **Lighting is never turned off to save memory.** If lighting, draw lists and the base
+  levels of models need more than the budget, the scene is still drawn, with less detail.
+  `memory.over(limit)` is the shortfall.
+- **Point lights need the grid** even with `point_rays` at zero.
+- **Not counted:** small buffers that are replaced in every frame, such as the lists of
+  point lights, and the few bytes for GPU timers. Compiled shaders and Bevy's own shadow
+  maps and render targets aren't counted either.
 
 ## Why skip ray reuse for now?
 

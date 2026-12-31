@@ -1,0 +1,355 @@
+//! Checks how lighting and models share the GPU memory budget and verifies that
+//! freeing unused lighting data leaves the test image unchanged.
+use super::*;
+use bevy_lodlets::{LodBudget, LodLightMemory, LodLighting, LodPointLight, LodSun};
+use lodlets::{
+    lighting::{Field, LightCopy, Sample},
+    voxels::Grid,
+};
+use lodlets_wgpu::lighting::LightScene;
+use std::sync::Arc;
+
+const MIB: u64 = 1 << 20;
+
+/// Width, height and thickness of the light blocker in grid cells.
+const SLAB: UVec3 = UVec3::new(24, 24, 4);
+
+/// Which combination of sky occlusion and sun shadows to test.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Effects {
+    sky: bool,
+    sun: bool,
+}
+
+const NEITHER: Effects = effects(false, false);
+const SKY: Effects = effects(true, false);
+const SUN: Effects = effects(false, true);
+const BOTH: Effects = effects(true, true);
+
+const fn effects(sky: bool, sun: bool) -> Effects {
+    Effects { sky, sun }
+}
+
+impl Effects {
+    /// Sets up the chosen effects for the test camera at (0, 0, 5).
+    fn lighting(self, scene: &Arc<LightScene>) -> LodLighting {
+        let mut lighting = LodLighting::new(scene.clone());
+        lighting.edge = 0.25;
+        lighting.sky = if self.sky { 1. } else { 0. };
+        lighting.sun = self.sun.then(|| LodSun {
+            direction: Vec3::new(0.5, 0.5, 1.),
+            near: 2.5,
+            far: 12.,
+            half_resolution: false,
+        });
+        lighting
+    }
+
+    /// Calculates the expected GPU memory use for one camera from the grid and image formats.
+    fn bytes(self, size: UVec2) -> LodLightMemory {
+        let pixels = u64::from(size.x) * u64::from(size.y);
+        let any = u64::from(self != NEITHER);
+        let [sky, sun] = [self.sky, self.sun].map(u64::from);
+        LodLightMemory {
+            // Each occupied cell stores a four-byte index and a four-byte depth.
+            sources: any * u64::from(SLAB.element_product()) * 8,
+            // The four grids use four bytes per cell plus 80 bytes total for their positions.
+            grids: any * (4 * 96 * 96 * 96 * 4 + 80),
+            probes: sky * 40 * 20 * 40 * 32,
+            scratch: sky * pixels * 16,
+            shadows: sun * pixels * 8,
+            unused: 0,
+        }
+    }
+}
+
+fn times(own: LodLightMemory, count: u64) -> LodLightMemory {
+    LodLightMemory {
+        sources: own.sources * count,
+        grids: own.grids * count,
+        probes: own.probes * count,
+        scratch: own.scratch * count,
+        shadows: own.shadows * count,
+        unused: own.unused * count,
+    }
+}
+
+/// Blocks light between the camera and the origin without drawing the slab itself.
+fn slab() -> Result<Arc<LightScene>> {
+    let grid = Grid {
+        lower: Vec3::new(-3., -3., 1.),
+        dims: SLAB,
+        edge: 0.25,
+    };
+    let cells = (0..grid.cells())
+        .map(|index| Sample { index, depth: 8. })
+        .collect();
+    let copy = LightCopy::new(vec![Field::new(grid, cells)?])?;
+    let mut scene = LightScene::default();
+    scene.add(copy.into(), [Mat4::IDENTITY])?;
+    Ok(scene.into())
+}
+
+fn limit(check: &mut Check, memory_bytes: Option<u64>) {
+    check.app.insert_resource(LodModelSettings {
+        budget: LodBudget {
+            memory_bytes,
+            ..default()
+        },
+        ..default()
+    });
+}
+
+fn run(check: &mut Check, frames: usize) -> Result<()> {
+    for _ in 0..frames {
+        check.app.update();
+    }
+    // Read back the image so the GPU finishes this batch before the next one starts.
+    check.read()?;
+    let errors = Errors::take();
+    ensure!(errors.is_empty(), "lighting errors: {errors:?}");
+    Ok(())
+}
+
+fn camera(check: &mut Check, size: UVec2) -> Entity {
+    let world = check.app.world_mut();
+    let format = w::TextureFormat::Rgba8UnormSrgb;
+    let image = Image::new_target_texture(size.x, size.y, format, None);
+    let image = world.resource_mut::<Assets<Image>>().add(image);
+    let bundle = (
+        Camera3d::default(),
+        Hdr,
+        Msaa::Off,
+        RenderTarget::Image(image.into()),
+        (
+            DepthPrepass,
+            DeferredPrepass,
+            MotionVectorPrepass,
+            NormalPrepass,
+        ),
+        Transform::from_xyz(0., 0., 5.),
+    );
+    world.spawn(bundle).id()
+}
+
+fn light(check: &mut Check, cameras: &[Entity], lighting: &LodLighting) {
+    for &camera in cameras {
+        let mut camera = check.app.world_mut().entity_mut(camera);
+        camera.insert(lighting.clone());
+    }
+}
+
+fn expect(check: &Check, title: &str, expected: LodLightMemory) -> Result<()> {
+    let stats = check.stats();
+    let own = stats.memory.lighting;
+    ensure!(own == expected, "{title}: {own:?}, not {expected:?}");
+    if let Some(limit) = stats.memory_limit {
+        let over = stats.memory.total().saturating_sub(limit);
+        ensure!(stats.memory.over(limit) == over, "{title}: wrong shortfall");
+    }
+    Ok(())
+}
+
+/// Checks reported memory as cameras switch effects at 1080p and 4K.
+fn totals(check: &mut Check, scene: &Arc<LightScene>) -> Result<()> {
+    for size in [UVec2::new(1920, 1080), UVec2::new(3840, 2160)] {
+        for count in [1, 2] {
+            // Compare no limit, a generous limit, a budget 1 MiB short of both effects
+            // and a one-byte budget.
+            limit(check, None);
+            run(check, 3)?;
+            let other = check.stats().memory.total();
+            let both = times(BOTH.bytes(size), count).total();
+            for budget in [None, Some(1 << 40), Some(both + other - MIB), Some(1)] {
+                limit(check, budget);
+                let cameras: Vec<_> = (0..count).map(|_| camera(check, size)).collect();
+                let mut kept = NEITHER;
+                for effects in [SKY, SUN, BOTH, NEITHER, BOTH, SKY, NEITHER, SUN].repeat(2) {
+                    light(check, &cameras, &effects.lighting(scene));
+                    run(check, 3)?;
+
+                    // Expect cached lighting data to stay until the total goes over budget.
+                    kept.sky |= effects.sky;
+                    kept.sun |= effects.sun;
+                    let needed = times(effects.bytes(size), count);
+                    let mut expected = times(kept.bytes(size), count);
+                    let stats = check.stats();
+                    let others = stats.memory.total() - stats.memory.lighting.total();
+                    if budget.is_some_and(|limit| expected.total() + others > limit) {
+                        (kept, expected) = (effects, needed);
+                    }
+                    expected.unused = expected.total() - needed.total();
+                    let title = format!("{count} at {size}, {budget:?}, {effects:?}");
+                    expect(check, &title, expected)?;
+                }
+                for camera in cameras {
+                    check.app.world_mut().despawn(camera);
+                }
+                run(check, 2)?;
+                expect(check, "without cameras", default())?;
+            }
+            println!(
+                "  {count} at {size}: sky {:.1}, sun {:.1}, both {:.1} MiB",
+                times(SKY.bytes(size), count).total() as f64 / MIB as f64,
+                times(SUN.bytes(size), count).total() as f64 / MIB as f64,
+                both as f64 / MIB as f64,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Checks memory use as the camera changes size, lighting settings and activity.
+fn changes(check: &mut Check, scene: &Arc<LightScene>) -> Result<()> {
+    limit(check, None);
+    let (large, small) = (UVec2::new(1920, 1080), UVec2::new(641, 361));
+    let view = camera(check, large);
+    let resize = |check: &mut Check, size: UVec2| {
+        let viewport = bevy::camera::Viewport {
+            physical_size: size,
+            ..default()
+        };
+        let mut camera = check.app.world_mut().get_mut::<Camera>(view).unwrap();
+        camera.viewport = Some(viewport);
+    };
+    light(check, &[view], &BOTH.lighting(scene));
+    run(check, 3)?;
+    expect(check, "before resizing", BOTH.bytes(large))?;
+    resize(check, small);
+    run(check, 3)?;
+    expect(check, "after resizing", BOTH.bytes(small))?;
+
+    // Resizing should discard images that no longer fit, even with both effects off.
+    light(check, &[view], &NEITHER.lighting(scene));
+    resize(check, large);
+    run(check, 3)?;
+    let mut idle = BOTH.bytes(small);
+    (idle.scratch, idle.shadows) = (0, 0);
+    idle.unused = idle.total();
+    expect(check, "resized while off", idle)?;
+
+    // At half resolution, 641 × 361 pixels need a 321 × 181 shadow image.
+    resize(check, small);
+    let mut lighting = SUN.lighting(scene);
+    lighting.sun.as_mut().unwrap().half_resolution = true;
+    light(check, &[view], &lighting);
+    run(check, 3)?;
+    let mut half = BOTH.bytes(small);
+    half.scratch = 0;
+    half.shadows = 321 * 181 * 8;
+    half.unused = half.probes;
+    expect(check, "half resolution", half)?;
+
+    // With only point lights active, the grid and scene data should be all that remain.
+    let mut lighting = NEITHER.lighting(scene);
+    lighting.points.push(LodPointLight {
+        position: Vec3::Z * 3.,
+        power: Vec3::ONE,
+        radius: 6.,
+    });
+    limit(check, Some(1));
+    light(check, &[view], &lighting);
+    run(check, 3)?;
+    let mut points = SUN.bytes(small);
+    points.shadows = 0;
+    expect(check, "point lights", points)?;
+
+    // Switching scenes should release the previous scene's lighting data.
+    light(check, &[view], &SUN.lighting(&slab()?));
+    run(check, 3)?;
+    expect(check, "new scene", SUN.bytes(small))?;
+
+    // Deactivating the camera or removing its lighting should free all its lighting data.
+    limit(check, None);
+    let world = check.app.world_mut();
+    world.get_mut::<Camera>(view).unwrap().is_active = false;
+    run(check, 2)?;
+    expect(check, "inactive", default())?;
+    let world = check.app.world_mut();
+    world.get_mut::<Camera>(view).unwrap().is_active = true;
+    run(check, 2)?;
+    expect(check, "active", SUN.bytes(small))?;
+    let world = check.app.world_mut();
+    world.entity_mut(view).remove::<LodLighting>();
+    run(check, 2)?;
+    expect(check, "without lighting", default())?;
+    check.app.world_mut().despawn(view);
+    Ok(())
+}
+
+/// Compares each combination of effects with its reference image under two budgets.
+fn images(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Result<()> {
+    limit(check, None);
+    let asset = rock(8, false).bake(baker)?;
+    let asset = check.add(asset);
+    let mut shot = shots().swap_remove(0);
+    shot.camera = Transform::from_xyz(0., 0., 5.).looking_at(Vec3::ZERO, Vec3::Y);
+    check.look(&shot);
+    let world = check.app.world_mut();
+    let model = world.spawn(LodModel::new(asset)).id();
+    // Sky occlusion only darkens ambient light, so use enough of it to measure.
+    let mut ambient = world.resource_mut::<GlobalAmbientLight>();
+    let brightness = std::mem::replace(&mut ambient.brightness, 5000.);
+    check.wait()?;
+
+    let view = check.camera;
+    let picture = |check: &mut Check, effects: Effects| -> Result<_> {
+        light(check, &[view], &effects.lighting(scene));
+        // Allow at least eight frames for the sky visibility samples to settle.
+        run(check, 12)?;
+        check.probe.lit(check.device.wgpu_device())
+    };
+    let apart = |a: &[[f32; 4]], b: &[[f32; 4]]| {
+        let pairs = a.iter().flatten().zip(b.iter().flatten());
+        pairs.map(|(a, b)| (a - b).abs()).fold(0., f32::max)
+    };
+    let all = [NEITHER, SKY, SUN, BOTH];
+    let mut plain = vec![];
+    for effects in all {
+        plain.push(picture(check, effects)?);
+    }
+    for (i, a) in plain.iter().enumerate() {
+        for b in &plain[..i] {
+            let most = apart(a, b);
+            ensure!(most > 0.01, "an effect does nothing: {most}");
+        }
+    }
+
+    // Switch effects in a different order and check that each image matches its reference
+    // whether the renderer keeps or frees unused lighting data.
+    for budget in [None, Some(1)] {
+        limit(check, budget);
+        for i in [3, 1, 3, 2, 0, 2, 1, 0, 3] {
+            let most = apart(&picture(check, all[i])?, &plain[i]);
+            ensure!(
+                most < 0.001,
+                "{:?} with {budget:?}: the image changed by {most}",
+                all[i]
+            );
+            let stats = check.stats();
+            let unused = stats.memory.lighting.unused;
+            ensure!(stats.missed == 0 && stats.waiting == 0 && stats.draws > 0);
+            if let Some(limit) = budget {
+                ensure!(stats.memory.over(limit) > 0 && unused == 0, "{stats:?}");
+            } else {
+                ensure!((unused == 0) == (i == 3), "{stats:?}");
+            }
+        }
+    }
+    let world = check.app.world_mut();
+    world.entity_mut(view).remove::<LodLighting>();
+    world.resource_mut::<GlobalAmbientLight>().brightness = brightness;
+    world.despawn(model);
+    Ok(())
+}
+
+pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
+    let scene = slab()?;
+    totals(check, &scene)?;
+    changes(check, &scene)?;
+    images(check, baker, &scene)?;
+    limit(check, None);
+    run(check, 2)?;
+    println!("Lighting shares the memory budget, and images stay the same without room for it.");
+    Ok(())
+}

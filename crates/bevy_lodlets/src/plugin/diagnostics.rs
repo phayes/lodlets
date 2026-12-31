@@ -34,7 +34,9 @@ pub struct LodModelStats {
     pub memory: draw::Memory,
     /// Runtime world fields. Their resident bytes are already included in model storage.
     pub chunks: draw::ChunkStats,
-    /// Target bytes shared by all cameras, if enabled.
+    /// GPU memory target in bytes across all cameras, or `None` for no target.
+    /// Rendering continues even if required model data, draw lists and lighting exceed the target.
+    /// Use [`LodMemory::over`](crate::LodMemory::over) to see how many extra bytes are in use.
     pub memory_limit: Option<u64>,
     /// Bytes that must remain resident even without any fine detail.
     pub pinned_bytes: u64,
@@ -106,6 +108,7 @@ pub struct LodModelStats {
 }
 
 impl LodModelStats {
+    /// Refreshes memory usage while keeping the lighting totals reported by the cameras.
     pub(super) fn update_memory(&mut self, renderer: &Renderer) {
         self.shadow_cache_bytes = renderer.shadow_bytes();
         self.hidden_bytes = renderer.hidden_bytes();
@@ -115,6 +118,7 @@ impl LodModelStats {
             lists: self.list_bytes,
             shadows: self.shadow_cache_bytes,
             far: self.far_bytes,
+            lighting: self.memory.lighting,
             extra: self.hidden_bytes + renderer.auxiliary_bytes(),
         };
         self.peak_bytes = self.peak_bytes.max(self.memory.total());

@@ -121,10 +121,10 @@ fn lights(scene: Arc<LightScene>, toward_sun: Vec3) -> LodLighting {
 * **Cost** is included in the [GPU time budget](budgets.md) for views that
   draw models. At step 12 the sun switches to half resolution. At 16 the point
   limit drops to one ray. Quality returns below steps 9 and 13 respectively.
-  Views outside the time budget keep their requested settings. The model
-  streaming allowance excludes the fixed lighting buffers. The extra sun
-  image uses 8 bytes per trace pixel. When switching from full to half
-  resolution, the smaller trace reuses a quarter of the allocation. Enable
+  Views outside the time budget keep their requested settings. The
+  [memory budget](budgets.md#lighting) includes the grid and the extra sun
+  image, which uses 8 bytes per trace pixel. When the time budget switches from
+  full to half resolution, the smaller trace reuses a quarter of the image. Enable
   `measure` to read delayed intervals from `LodLightStats` in the render world.
   Separate GPU intervals can overlap other work. Use whole frames as well.
 * **Limits** include static geometry, bias near a surface, finite grid coverage,

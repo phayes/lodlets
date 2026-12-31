@@ -161,6 +161,20 @@ impl LightGrid {
         })
     }
 
+    /// GPU bytes used by the scene data this grid reads to calculate how much light is blocked.
+    pub fn source_bytes(&self) -> u64 {
+        let fields = self.objects.iter().flat_map(|o| &o.fields);
+        fields
+            .filter_map(|f| f.cells.as_ref())
+            .map(w::Buffer::size)
+            .sum()
+    }
+
+    /// GPU bytes for the four grids and their positions, excluding [`Self::source_bytes`].
+    pub fn grid_bytes(&self) -> u64 {
+        self.boxes.size() + self.density.size()
+    }
+
     /// Bind these as group 0, bindings 0 (uniform) and 1 (read-only storage)
     /// in a shader prefixed with [`LIGHT_GRID`].
     pub fn bindings(&self) -> [w::BindGroupEntry<'_>; 2] {

@@ -89,6 +89,7 @@ pub(super) fn load(
     mut scene: ResMut<Scene>,
     mut models: ResMut<Models>,
     mut stats: ResMut<LodModelStats>,
+    mut lights: ResMut<sky::Views>,
     views: CameraViews,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
@@ -184,9 +185,9 @@ pub(super) fn load(
 
     // Update far groups only after checking which members finished loading.
     next.pinned_bytes = models.shared.loader.pinned_bytes();
-    let available = budget
-        .memory_bytes
-        .map(|n| n.saturating_sub(next.pinned_bytes));
+    next.memory.lighting = lights.memory();
+    let fixed = next.pinned_bytes + next.memory.lighting.needed();
+    let available = budget.memory_bytes.map(|n| n.saturating_sub(fixed));
     models.renderer.set_working_memory(available);
     if let Some(pipelines) = models.shared.loader.pipelines() {
         let mut update = Update {
@@ -262,7 +263,9 @@ pub(super) fn load(
             }
         }
         let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
-            limit.saturating_sub(next.memory.total().saturating_sub(stats.chunks.bytes))
+            // World fields can reuse their current space and reclaim unused lighting memory.
+            let replaced = stats.chunks.bytes + next.memory.lighting.unused;
+            limit.saturating_sub(next.memory.total().saturating_sub(replaced))
         });
         if let Some(ms) = timing.target_ms {
             let avg = stats.chunks.build_ms / stats.chunks.builds.max(1) as f32;
@@ -283,6 +286,13 @@ pub(super) fn load(
         next.update_memory(&models.renderer);
     } else {
         models.chunks = None;
+    }
+
+    // Keep lighting data for quick reuse unless the total exceeds the budget.
+    let unused = next.memory.lighting.unused > 0;
+    if unused && budget.memory_bytes.is_some_and(|n| next.memory.over(n) > 0) {
+        lights.release_unused();
+        next.memory.lighting = lights.memory();
     }
     *stats = next;
 }

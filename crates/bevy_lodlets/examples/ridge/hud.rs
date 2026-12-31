@@ -58,6 +58,34 @@ fn setup(mut commands: Commands) {
     commands.spawn((panel(auto(), px(20)), Text::new(KEYS)));
 }
 
+fn mebibytes(bytes: u64) -> f32 {
+    bytes as f32 / (1 << 20) as f32
+}
+
+/// Shows total GPU memory use, lighting's share and the budget for extra model detail.
+fn memory(stats: &LodModelStats, settings: &LodModelSettings) -> String {
+    let used = stats.memory;
+    let limit = settings.budget.memory_bytes;
+    let mut text = format!("Total {:.0}", mebibytes(used.total()));
+    if let Some(limit) = limit {
+        text += &format!(" of {:.0}", mebibytes(limit));
+    }
+    text += " MiB";
+    let over = limit.map_or(0, |limit| used.over(limit));
+    if over > 0 {
+        text += &format!("    {:.1} MiB over budget", mebibytes(over));
+    }
+
+    let lighting = used.lighting;
+    text += &format!("\nLighting {:.0} MiB", mebibytes(lighting.total()));
+    if lighting.unused > 0 {
+        text += &format!(", {:.0} unused", mebibytes(lighting.unused));
+    }
+    let models = limit.map_or(settings.streaming.memory_bytes, |n| used.for_models(n));
+    let detail = models.saturating_sub(stats.pinned_bytes);
+    text + &format!("    Room for detail {:.0} MiB", mebibytes(detail))
+}
+
 fn update(
     walk: Res<Walk>,
     latest: Res<Latest>,
@@ -74,7 +102,6 @@ fn update(
     }
 
     let stats = *latest.0.lock().unwrap();
-    let mebibytes = |bytes: u64| bytes as f32 / (1 << 20) as f32;
     let gpu = match settings.budget.target() {
         None => "GPU time budget off".into(),
         Some(_) if stats.timing.unsupported => "GPU timing unavailable".into(),
@@ -94,18 +121,7 @@ fn update(
             }
         }
     };
-    let memory = match settings.budget.memory_bytes {
-        Some(limit) => format!(
-            "Total {:.0} of {:.0} MiB",
-            mebibytes(stats.memory.total()),
-            mebibytes(limit)
-        ),
-        None => format!(
-            "Total {:.0} MiB    stream limit {:.0} MiB",
-            mebibytes(stats.memory.total()),
-            mebibytes(settings.streaming.memory_bytes)
-        ),
-    };
+    let memory = memory(&stats, &settings);
     let place = if walk.survey.is_some() {
         "Far view".into()
     } else if walk.flight.is_some() {
@@ -130,5 +146,52 @@ fn update(
     );
     if readout.0 != text {
         readout.0 = text;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_lodlets::{LodLightMemory, LodMemory};
+
+    #[test]
+    fn memory_shows_lighting_room_and_shortfall() {
+        let mut settings = LodModelSettings::default();
+        settings.streaming.memory_bytes = 256 << 20;
+        let mut stats = LodModelStats {
+            pinned_bytes: 6 << 20,
+            memory: LodMemory {
+                models: 100 << 20,
+                lists: 20 << 20,
+                lighting: LodLightMemory {
+                    grids: 14 << 20,
+                    scratch: 32 << 20,
+                    ..default()
+                },
+                ..default()
+            },
+            ..default()
+        };
+        assert_eq!(
+            memory(&stats, &settings),
+            "Total 166 MiB\nLighting 46 MiB    Room for detail 250 MiB"
+        );
+        settings.budget.memory_bytes = Some(192 << 20);
+        assert_eq!(
+            memory(&stats, &settings),
+            "Total 166 of 192 MiB\nLighting 46 MiB    Room for detail 120 MiB"
+        );
+        // The 32 MiB of unused lighting still count toward the total but can go to model detail.
+        stats.memory.lighting.unused = 32 << 20;
+        assert_eq!(
+            memory(&stats, &settings),
+            "Total 166 of 192 MiB\nLighting 46 MiB, 32 unused    Room for detail 152 MiB"
+        );
+        settings.budget.memory_bytes = Some(16 << 20);
+        assert_eq!(
+            memory(&stats, &settings),
+            "Total 166 of 16 MiB    150.0 MiB over budget\n\
+             Lighting 46 MiB, 32 unused    Room for detail 0 MiB"
+        );
     }
 }
