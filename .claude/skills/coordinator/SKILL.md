@@ -81,9 +81,10 @@ that the user can watch and talk to it:
   `source_branch: "coordinator-base"`
 - `name` and `branch_name`: `issue-<n>-<two words>`, at most 24 characters. The
   app changes the branch name, so look it up with `git worktree list`.
-- `title`: the issue's title
+- `title`: the issue's title, under 60 characters
 - `model`: **Opus** for work that follows an existing pattern, **Fable** for new
-  algorithms, new designs and subtle GPU or numerical work
+  algorithms, new designs and subtle GPU or numerical work. The app silently
+  ignores a more capable model than yours, so tell the user if that happens
 - `background`: what LODlets is, and that you review and publish the work
 - `prompt`: the brief below
 
