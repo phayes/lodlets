@@ -110,6 +110,17 @@ pub struct Stats {
     pub triangle_bytes: u64,
     /// GPU bytes that would be used by exactly the pages wanted now and selection tables.
     pub triangle_wanted_bytes: u64,
+    /// Most GPU bytes allocated for triangle pages at any time in this update, including
+    /// unused space and temporary buffers.
+    pub triangle_buffer_bytes: u64,
+    /// Bytes of already loaded triangle pages copied to another place on the GPU.
+    pub moved_bytes: u64,
+    /// How many times a triangle buffer was replaced by a larger one.
+    pub buffers_grown: u64,
+    /// How many times a triangle buffer was replaced by a smaller one.
+    pub buffers_shrunk: u64,
+    /// How many times pages started moving because no gap was large enough for a new one.
+    pub buffers_packed: u64,
     /// Decoded bytes of ready fields from streamed voxel sources.
     pub voxel_bytes: u64,
     /// Ready texture chains including the retained fallback for a higher resolution image.
@@ -584,11 +595,15 @@ impl Streamer {
             self.start(state, device, &order, room, settings, spare);
         }
 
-        let mut stats = state.stats;
+        let mut buffers = 0;
         for model in state.models.values() {
             if let Some(g) = model.geometry.upgrade() {
-                g.flush();
+                buffers += g.flush(&mut state.stats);
             }
+        }
+        let mut stats = state.stats;
+        stats.triangle_buffer_bytes = buffers;
+        for model in state.models.values() {
             stats.pages_loaded += model.pinned_pages;
             stats.pages_wanted += model.pinned_pages;
             stats.triangle_bytes += model.triangle_bytes;

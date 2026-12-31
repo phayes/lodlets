@@ -1,6 +1,7 @@
 //! Upload and relocate complete meshlet groups in a shared per-model buffer.
 use super::{
     gpu::binding_limit,
+    streamer::Stats,
     textures::Appearance,
     voxels::{Reserved, Want},
 };
@@ -250,7 +251,7 @@ impl Geometry {
             version: AtomicU64::new(0),
             current,
         });
-        result.flush();
+        result.flush(&mut Stats::default());
         Ok(result)
     }
     pub(super) fn version(&self) -> u64 {
@@ -266,11 +267,12 @@ impl Geometry {
     }
 
     /// Publish all this frame's arrivals and evictions together, before any camera prepares.
-    pub(crate) fn flush(&self) {
+    /// Returns the most bytes of page buffers that existed at once.
+    pub(crate) fn flush(&self, stats: &mut Stats) -> u64 {
         let mut lock = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         let current = &mut *lock;
         if !std::mem::take(&mut current.dirty) {
-            return;
+            return current.buffer.as_ref().map_or(0, w::Buffer::size);
         }
         let device = &self.appearance.device;
         let q = &self.appearance.queue;
@@ -305,6 +307,17 @@ impl Geometry {
             fit_pages(directory, capacity, live, incoming, self.pages.len())
         };
         let moves = reuse.is_none();
+        if moves && !first {
+            stats.moved_bytes += used - added;
+            let reason = if used > capacity {
+                &mut stats.buffers_grown
+            } else if used * 2 < capacity {
+                &mut stats.buffers_shrunk
+            } else {
+                &mut stats.buffers_packed
+            };
+            *reason += 1;
+        }
         let mut end = directory;
         let buffer = if moves {
             let size = (used + used / 4).next_multiple_of(4).min(self.limit).max(4);
@@ -416,10 +429,12 @@ impl Geometry {
                 }
             });
         q.submit([encoder.finish()]);
+        let allocated = buffer.size() + if moves { capacity } else { 0 };
         current.buffer = Some(buffer);
         if changed.iter().any(|&x| x) {
             self.version.fetch_add(1, Ordering::Relaxed);
         }
+        allocated
     }
 }
 

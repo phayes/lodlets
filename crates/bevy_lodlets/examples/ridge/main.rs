@@ -13,6 +13,7 @@ mod hud;
 pub mod measure;
 mod models;
 mod panel;
+mod replay;
 #[path = "../common/sharpen.rs"]
 mod sharpen;
 mod sky;
@@ -137,6 +138,12 @@ struct Args {
     /// Read the entire file up front, as for a model baked in memory.
     #[arg(long, conflicts_with = "load_all")]
     resident: bool,
+    /// Stream from a copy of each file in memory, to leave out the time for reading the disk.
+    #[arg(long, conflicts_with = "resident")]
+    in_memory: bool,
+    /// After the views, repeat these camera paths. Each one saves its frames as a CSV file.
+    #[arg(long, requires = "capture", value_enum, value_delimiter = ',')]
+    replay: Vec<replay::Replay>,
     /// GPU memory for streamed triangles, textures and voxels, in MiB.
     #[arg(long, default_value_t = 256)]
     memory: u64,
@@ -308,7 +315,12 @@ fn main() -> Result<()> {
         .streaming
         .load_all = args.load_all;
     let start = Instant::now();
-    let library = models::Library::new(&args.root, args.resident)?;
+    let access = match (args.resident, args.in_memory) {
+        (true, _) => models::Access::Resident,
+        (_, true) => models::Access::Memory,
+        _ => models::Access::Disk,
+    };
+    let library = models::Library::new(&args.root, access)?;
     let models = Models {
         linden: library.tree("linden", "TICO5.glb", Vec3::new(0.105, 0.32, 0.045))?,
         pine: library.tree("pine", "PISY5.glb", Vec3::new(0.062, 0.21, 0.062))?,
@@ -402,7 +414,7 @@ fn main() -> Result<()> {
             &args.view,
             folder,
             args.sample_at,
-            args.flight,
+            (args.flight, &args.replay),
             args.night.is_some(),
         );
     }
@@ -722,7 +734,7 @@ fn capture(
     views: &[View],
     folder: &Path,
     sample_at: Option<u32>,
-    flight: Option<u32>,
+    (flight, replays): (Option<u32>, &[replay::Replay]),
     night: bool,
 ) -> Result<()> {
     std::fs::create_dir_all(folder)?;
@@ -884,6 +896,10 @@ fn capture(
         measure::report_steps(&steps);
         let path = folder.join(format!("{}.png", view.name()));
         timer.capture(&mut app, device, size, &path)?;
+    }
+    for &replay in replays {
+        let path = folder.join(format!("{replay:?}.csv").to_lowercase());
+        replay::run(&mut app, &timer, (device, period), replay, &path)?;
     }
     if let Some(frames) = flight {
         use std::io::Write;
