@@ -64,11 +64,12 @@ pub struct Settings {
     /// This budget excludes unused space in shared GPU buffers. Growing a buffer typically
     /// leaves about 25% extra space. Small allocations and unloading voxels can leave more.
     pub memory_bytes: u64,
-    /// Bytes to hand to the GPU per frame. The default is 16 MiB. Levels are never
-    /// split up, so a frame can exceed this with a single large one. Zero stops all uploads.
+    /// Per-frame upload budget in bytes. Defaults to 16 MiB. The first level can exceed the
+    /// budget because each level uploads in full.
     ///
-    /// Making room for new triangles can require moving loaded ones. Up to this many bytes are
-    /// moved per frame in addition to the uploads. Detail that needs the room waits meanwhile.
+    /// Moving triangle pages and clearing replacement buffers share a separate budget of the
+    /// same size. The first whole page moved can exceed that budget. New detail may have to
+    /// wait for space. Set this to zero to stop both uploads and moves.
     pub upload_bytes: u64,
     /// How many levels to load at the same time, at least one. The default is 32.
     pub jobs: usize,
@@ -113,16 +114,17 @@ pub struct Stats {
     pub triangle_bytes: u64,
     /// GPU bytes that would be used by exactly the pages wanted now and selection tables.
     pub triangle_wanted_bytes: u64,
-    /// Most GPU bytes allocated for triangle pages at any time in this update, including
-    /// unused space and temporary buffers.
+    /// Most GPU bytes allocated to triangle page buffers during this update, including unused
+    /// space and temporary buffers.
     pub triangle_buffer_bytes: u64,
-    /// Bytes of already loaded triangle pages copied to another place on the GPU.
+    /// Total bytes copied to rearrange or resize triangle buffers. Counts each page move once
+    /// and excludes uploads and clears.
     pub moved_bytes: u64,
-    /// How many times a triangle buffer was replaced by a larger one.
+    /// Total number of times a larger triangle buffer took over from a smaller one.
     pub buffers_grown: u64,
-    /// How many times a triangle buffer was replaced by a smaller one.
+    /// Total number of times a smaller triangle buffer took over from a larger one.
     pub buffers_shrunk: u64,
-    /// How many times pages started moving because no gap was large enough for a new one.
+    /// Number of times packing began because no single gap could hold a waiting triangle page.
     pub buffers_packed: u64,
     /// Decoded bytes of ready fields from streamed voxel sources.
     pub voxel_bytes: u64,
@@ -286,7 +288,7 @@ pub struct Streamer {
     fixed: Memory,
     /// Memory of voxels that can be dropped, or are being loaded.
     streamed: Memory,
-    /// Memory of temporary buffers that make room for triangle pages.
+    /// Tracks temporary GPU allocations while triangle pages move or buffers change size.
     moving: Memory,
 }
 
@@ -313,7 +315,8 @@ struct Model {
 }
 
 impl Model {
-    /// Bytes of all pages that are loaded or should be, without the pinned ones.
+    /// Counts each loaded or requested triangle page once, in bytes. The caller accounts for
+    /// pages that always stay loaded separately.
     fn page_bytes(&self) -> u64 {
         let parts = self.parts.iter().flatten();
         let pages = parts.filter_map(|part| match &part.stored {
@@ -424,9 +427,9 @@ impl Streamer {
         }
     }
 
-    /// GPU bytes reserved for all models, including loads in progress and temporary buffers for
-    /// moving triangle pages. Excludes unused space in shared buffers. See
-    /// [`Settings::memory_bytes`].
+    /// Returns GPU bytes reserved across all models, including pending loads and temporary
+    /// buffers for triangle page moves. Unused capacity in shared buffers is excluded from this
+    /// count and from [`Settings::memory_bytes`].
     pub fn bytes(&self) -> u64 {
         self.fixed.bytes() + self.streamed.bytes() + self.moving.bytes()
     }
@@ -612,22 +615,27 @@ impl Streamer {
             self.start(state, device, &order, room, settings, spare);
         }
 
-        // Move loaded pages under a limit of their own, so that neither moves nor uploads can
-        // hold up the other for long.
+        // All models share one budget for moving pages, separate from the upload budget.
         let mut buffers = 0;
         let mut work = Work {
             stats: &mut state.stats,
             moving: &self.moving,
-            most: settings.upload_bytes,
+            // Buffers are copied in whole 32-bit words.
+            most: match settings.upload_bytes {
+                0 => 0,
+                most => most.max(4),
+            },
             done: 0,
+            peak: 0,
         };
         for model in state.models.values() {
             if let Some(g) = model.geometry.upgrade() {
                 buffers += g.flush(&mut work, g.pinned + model.page_bytes());
             }
         }
+        let peak = work.peak;
         let mut stats = state.stats;
-        stats.triangle_buffer_bytes = buffers + self.moving.bytes();
+        stats.triangle_buffer_bytes = buffers + peak;
         for model in state.models.values() {
             stats.pages_loaded += model.pinned_pages;
             stats.pages_wanted += model.pinned_pages;
@@ -729,7 +737,8 @@ impl Streamer {
             {
                 break;
             }
-            // Wait for a temporary buffer to go instead of dropping detail to fit next to it.
+            // Defer new loads while temporary buffers take up space so existing detail can stay
+            // visible.
             let moving = self.moving.bytes();
             if moving > 0 && self.streamed.bytes() + moving + cost > room {
                 return;
@@ -999,7 +1008,8 @@ impl State {
             if most == 0 || (sent > 0 && sent + bytes > most) {
                 break;
             }
-            // Keep a page that has no room yet. Its coarser replacement stays visible.
+            // Keep the upload ready for another attempt. Draw coarser detail until the page
+            // fits.
             if matches!(part.stored, Stored::Page(_))
                 && let Some(g) = &geometry
                 && !g.place(p - g.feedback.first)

@@ -1801,9 +1801,13 @@ impl MeshletLimits {
         }
     }
 
-    /// Keep the group's test order and the model bounds, but count only drawable
-    /// meshlets. Pass their group errors, then their source errors, each in increasing order.
-    /// Use zero source error while a finer group is missing.
+    /// Returns limits for the meshlets available to draw, preserving the model bounds and the
+    /// order in which groups are tested.
+    ///
+    /// Supply one value per drawable meshlet in each list. Use its group error in `own` and the
+    /// error of the finer group it came from in `source`. Use zero when there is no finer group
+    /// available. Sort each list independently in ascending order. Debug builds panic if the
+    /// lengths differ or either list is unsorted.
     pub fn with_resident(&self, [own, source]: [Vec<f32>; 2]) -> Self {
         debug_assert!(own.is_sorted() && source.is_sorted() && own.len() == source.len());
         Self {

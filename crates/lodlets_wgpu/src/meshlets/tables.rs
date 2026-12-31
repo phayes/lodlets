@@ -99,7 +99,8 @@ impl Own {
         let at = self.parts[0].1.start + first as u64 * ROWS[2];
         q.write_buffer(&self.parts[0].0, at, bytemuck::cast_slice(data));
     }
-    /// The table that holds the mesh's meshlets, and where they start in it.
+    /// Returns the GPU buffer containing the meshlet table and the byte offset of this mesh's
+    /// first entry.
     #[cfg(test)]
     pub(crate) fn meshlets(&self) -> (&w::Buffer, u64) {
         (&self.parts[0].0, self.parts[0].1.start)

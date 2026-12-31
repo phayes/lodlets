@@ -138,10 +138,11 @@ struct Args {
     /// Read the entire file up front, as for a model baked in memory.
     #[arg(long, conflicts_with = "load_all")]
     resident: bool,
-    /// Stream from a copy of each file in memory, to leave out the time for reading the disk.
+    /// Read each model file into memory at startup and stream detail from that copy.
     #[arg(long, conflicts_with = "resident")]
     in_memory: bool,
-    /// After the views, repeat these camera paths. Each one saves its frames as a CSV file.
+    /// After capturing the views, run these comma-separated camera paths and save frame
+    /// statistics to one CSV file per path in the capture folder.
     #[arg(long, requires = "capture", value_enum, value_delimiter = ',')]
     replay: Vec<replay::Replay>,
     /// GPU memory for streamed triangles, textures and voxels, in MiB.

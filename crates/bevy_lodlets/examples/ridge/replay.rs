@@ -1,23 +1,23 @@
-//! Repeats fixed camera paths and logs what every frame cost.
+//! Runs repeatable camera movements and records frame times, streaming activity and memory use.
 use super::{Walk, measure::Timer, overlook, pines};
 use anyhow::{Result, ensure};
 use bevy::{prelude::*, render::RenderApp};
 use bevy_lodlets::LodModelStats;
 use std::{fs::File, io::Write, path::Path, time::Instant};
 
-/// Frames between two jumps or turns.
+/// Number of frames from the start of one jump or turn to the start of the next.
 const HOLD: u32 = 48;
-/// Frames that a turn takes.
+/// Number of frames spent rotating through 180 degrees.
 const TURN: u32 = 8;
 
-/// A camera path that is the same in every run.
+/// A fixed camera path for comparing performance across runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Replay {
-    /// Fly from the overlook to the pines and back.
+    /// Fly smoothly from the overlook to the pines and return to the overlook.
     Flight,
-    /// Look around in the pines with quick half turns.
+    /// Stay among the pines and turn 180 degrees at regular intervals.
     Turns,
-    /// Jump between the overlook and the pines.
+    /// Switch instantly between the pines and the overlook.
     Jumps,
 }
 
@@ -57,8 +57,10 @@ impl Replay {
     }
 }
 
-/// Moves the camera along the path. Writes one line per frame to `path` and prints a summary.
-/// Settle the first view before calling this.
+/// Let the initial view finish loading before calling this. Runs the selected camera path,
+/// replaces `path` with a CSV file containing one row per frame and prints summary statistics.
+/// Returns an error if timing or file output fails or a frame reports missing or failed
+/// geometry.
 pub fn run(
     app: &mut App,
     timer: &Timer,

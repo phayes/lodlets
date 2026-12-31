@@ -1,5 +1,5 @@
-//! Loads, drops and moves triangle pages in an order that forces gaps between them.
-//! These tests require a GPU. Run them with `--ignored`.
+//! Checks that triangle data stays intact as pages leave gaps, move and change buffers. Run
+//! these GPU tests with `--ignored`.
 use super::{file::File, formats, program, programs};
 use crate::{
     bake::GpuBaker,
@@ -17,12 +17,12 @@ use lodlets::{
 use std::sync::{Arc, OnceLock};
 use wgpu as w;
 
-/// Most bytes to move per update. A page takes about 8 KiB.
+/// Budget for page moves per update, in bytes. Each test page is about 8 KiB.
 const MOST: u64 = 32 << 10;
-/// Updates after which an unused half of a buffer is certainly gone.
+/// Number of updates allowed for the buffer to finish shrinking after demand drops.
 const LONG: usize = 400;
 
-/// A wavy square that takes many pages.
+/// Builds a rippled square with enough triangles to span many pages.
 fn baked() -> Vec<u8> {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     let bake = || {
@@ -93,12 +93,14 @@ struct Bed {
     stats: StreamStats,
     moving: Memory,
     held: Memory,
-    /// Bytes of the pages that are loaded or should be, with the pinned ones.
+    /// Bytes needed for the directory and all loaded or requested pages, including pinned
+    /// pages.
     expected: u64,
 }
 
 impl Bed {
-    /// Pass the largest binding that the device should allow, or `None` for the usual limit.
+    /// Set `most` to cap the size in bytes of a single storage buffer binding. Pass `None` to
+    /// use the normal device limit.
     fn new(most: Option<u64>) -> Self {
         let options = w::InstanceDescriptor::new_without_display_handle_from_env();
         let instance = w::Instance::new(options);
@@ -147,7 +149,7 @@ impl Bed {
         self.geometry().check(&self.contents);
     }
 
-    /// The pages that can be dropped.
+    /// Returns the indices of pages the streamer can evict.
     fn pages(&self) -> Vec<usize> {
         let pages = self.geometry().pages.iter().enumerate();
         pages.filter(|(_, p)| !p.pinned).map(|(i, _)| i).collect()
@@ -169,7 +171,8 @@ impl Bed {
         true
     }
 
-    /// Loads a page that `expected` doesn't include yet. Returns how many updates it waited.
+    /// Queues a page that has yet to be counted in `expected`. Returns the number of updates
+    /// spent waiting for space. Panics if the wait reaches 100 updates.
     fn load(&mut self, page: usize) -> usize {
         self.expected += self.bytes(page);
         let mut waited = 0;
@@ -182,7 +185,8 @@ impl Bed {
         waited
     }
 
-    /// Asks for every page before any of them arrives. Returns the missing ones.
+    /// Counts all missing pages in `expected` before loading any of them. Returns their
+    /// indices.
     fn expect_all(&mut self) -> Vec<usize> {
         let loaded = self.geometry().loaded();
         let missing: Vec<_> = self.pages().into_iter().filter(|&p| !loaded[p]).collect();
@@ -195,7 +199,7 @@ impl Bed {
         self.geometry().evict(page);
     }
 
-    /// Returns how many bytes moved. They must respect the limit.
+    /// Runs one update and returns the bytes moved. Panics if the work exceeds `MOST`.
     fn flush(&mut self) -> u64 {
         self.flush_with(MOST)
     }
@@ -207,6 +211,7 @@ impl Bed {
             moving: &self.moving,
             most,
             done: 0,
+            peak: 0,
         };
         let geometry = self.model.geometry.as_ref().unwrap();
         geometry.flush(&mut work, self.expected);
@@ -217,7 +222,7 @@ impl Bed {
         moved
     }
 
-    /// Continues until nothing is left to move.
+    /// Waits for any resize to finish, then checks the page data and temporary memory count.
     fn finish(&mut self) {
         for _ in 0..LONG {
             self.flush();
@@ -242,7 +247,8 @@ impl Bed {
     }
 }
 
-/// A buffer at the binding limit can't grow, so other pages have to make room.
+/// At the device size limit, moving a few pages should create a gap large enough for a new
+/// page.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn a_page_that_fits_no_gap_moves_only_a_few_others() {
@@ -255,7 +261,7 @@ fn a_page_that_fits_no_gap_moves_only_a_few_others() {
     let pages = bed.pages();
     let capacity = bed.geometry().capacity + bed.geometry().pinned;
 
-    // Load as much as the streamer would, then drop every third page.
+    // Fill the streaming allowance, then remove every third page to create scattered gaps.
     let mut loaded = vec![];
     for &page in &pages {
         if bed.expected + bed.bytes(page) <= capacity {
@@ -271,7 +277,8 @@ fn a_page_that_fits_no_gap_moves_only_a_few_others() {
     bed.flush();
     bed.check();
 
-    // Replace them with others until one of them finds no gap.
+    // Try pages in reverse order and measure how much data moves the first time a page needs a
+    // larger gap.
     let mut moved = None;
     for &page in pages.iter().rev() {
         if bed.geometry().loaded()[page] || bed.expected + bed.bytes(page) > capacity {
@@ -289,7 +296,8 @@ fn a_page_that_fits_no_gap_moves_only_a_few_others() {
     eprintln!("moved {moved} of {} bytes", bed.expected);
     assert!(0 < moved && moved < bed.expected / 4);
 
-    // Keep changing pages at random. Every one of them must find a place soon.
+    // Randomly evict and reload pages to check that each request finds space within the wait
+    // limit.
     let mut state = 5u64;
     let mut random = |most: usize| {
         state = state
@@ -312,7 +320,7 @@ fn a_page_that_fits_no_gap_moves_only_a_few_others() {
     assert!(longest > 0);
 }
 
-/// With enough room, the same changes never move anything.
+/// Reloading pages that fit the gaps they left should require no moves or resizes.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn pages_that_fit_move_nothing() {
@@ -344,7 +352,7 @@ fn a_buffer_shrinks_only_after_a_long_pause() {
     let grown = bed.stats.buffers_grown;
     let pages = bed.pages();
 
-    // Cross half of the size again and again. Leave gaps everywhere.
+    // Repeatedly drop below half capacity and restore the pages before shrinking should start.
     let drop = |bed: &mut Bed| {
         for (i, &page) in pages.iter().enumerate() {
             if i % 4 != 3 {
@@ -375,7 +383,7 @@ fn a_buffer_shrinks_only_after_a_long_pause() {
         (grown, 0)
     );
 
-    // Wait until it starts to copy to a smaller buffer, and then need the space again.
+    // Keep demand low until the first copy into a smaller buffer begins.
     drop(&mut bed);
     let mut updates = 0;
     while bed.geometry().growing() != Some(false) {
@@ -385,7 +393,7 @@ fn a_buffer_shrinks_only_after_a_long_pause() {
         assert!(updates < LONG, "the buffer never shrinks");
     }
     assert!(updates > 100);
-    // The camera turns back, which asks for everything at once.
+    // Simulate turning back toward the model. Requesting every page should cancel the shrink.
     let missing = bed.expect_all();
     bed.flush();
     bed.check();
@@ -405,7 +413,7 @@ fn a_buffer_shrinks_only_after_a_long_pause() {
         (grown, 0)
     );
 
-    // Without interruptions it finishes, and everything can come back.
+    // Leave demand low long enough for one resize to finish and release temporary memory.
     drop(&mut bed);
     for _ in 0..LONG {
         bed.flush();
@@ -416,7 +424,7 @@ fn a_buffer_shrinks_only_after_a_long_pause() {
         (grown, 1)
     );
     assert_eq!(bed.moving.bytes(), 0);
-    // Asking for everything at once grows the buffer in one go.
+    // A single resize should make room for all requested pages.
     let missing = bed.expect_all();
     bed.finish();
     for page in missing {
@@ -427,7 +435,7 @@ fn a_buffer_shrinks_only_after_a_long_pause() {
     assert_eq!(bed.stats.buffers_grown, grown + 1);
 }
 
-/// Pages come and go while the buffer grows a little in each update.
+/// Loading and evicting pages during a resize must preserve their contents and offsets.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn pages_can_change_while_the_buffer_grows() {
@@ -439,7 +447,7 @@ fn pages_can_change_while_the_buffer_grows() {
     }
     bed.finish();
 
-    // Expect everything, so that the buffer starts to grow before any of it arrives.
+    // Request the remaining pages so growth starts before the first new upload.
     let grown = bed.stats.buffers_grown;
     let ahead: u64 = late.iter().map(|&page| bed.bytes(page)).sum();
     bed.expected += ahead;
@@ -448,13 +456,13 @@ fn pages_can_change_while_the_buffer_grows() {
     assert_eq!(bed.geometry().growing(), Some(true));
     assert!(bed.moving.bytes() > bed.expected);
 
-    // Nothing moves without an allowance, and nothing gets lost.
+    // A zero budget should pause copying and preserve the data already in both buffers.
     assert_eq!(bed.flush_with(0), 0);
     bed.check();
 
     let (mut changes, mut round) = (0, 0);
     while bed.geometry().growing().is_some() {
-        // A request ends, another one takes its place, and the first one comes back.
+        // Evict an early page, try to load a later one, then request the evicted page again.
         let (old, new) = (early[round % early.len()], late[round % late.len()]);
         if bed.geometry().loaded()[old] {
             bed.geometry().evict(old);

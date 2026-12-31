@@ -63,18 +63,18 @@ pub struct Library {
     access: Access,
 }
 
-/// How to read the baked models.
+/// Controls when baked model data is read and decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
-    /// Stream detail from the file on disk.
+    /// Read additional detail from disk as the camera needs it.
     Disk,
-    /// Stream detail from a copy of the file in memory.
+    /// Read the entire file into memory first, then decode detail on demand.
     Memory,
-    /// Decode everything before drawing. Nothing streams.
+    /// Decode the entire model before drawing and keep all detail loaded.
     Resident,
 }
 
-/// A whole file in memory.
+/// Serves requested byte ranges from a model file already in memory.
 struct Bytes(Vec<u8>);
 
 impl RangeSource for Bytes {

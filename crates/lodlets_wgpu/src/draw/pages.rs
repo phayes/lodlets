@@ -21,23 +21,26 @@ use std::sync::{
 };
 use wgpu::{self as w, BufferUsages as U, util::DeviceExt};
 
-/// Updates in a row that a buffer must be less than half full before it shrinks.
+/// Consecutive updates with demand below half the buffer size before shrinking can start.
 const PATIENCE: u32 = 120;
 
-/// How much [`Geometry::flush`] may still copy in this update, across all models.
+/// Tracks the budget for moving triangle pages across all models in one update.
 pub(crate) struct Work<'a> {
+    /// Accumulates bytes moved and changes to triangle buffers.
     pub stats: &'a mut Stats,
-    /// Counts temporary buffers until the GPU is done with them.
+    /// Tracks temporary GPU memory until the last commands that use it finish.
     pub moving: &'a Memory,
-    /// Most bytes to copy. Zero stops all moves.
+    /// Byte budget for moves and clears. Zero disables both.
     pub most: u64,
-    /// Bytes copied so far.
+    /// Bytes already charged to this update.
     pub done: u64,
+    /// Most bytes of temporary GPU memory at any time in this update.
+    pub peak: u64,
 }
 
 impl Work<'_> {
-    /// Takes the bytes of a page if they fit. The first page always does, so that a page larger
-    /// than the limit can still move.
+    /// Charges a whole page and returns `true` if the move can proceed. With a nonzero budget,
+    /// the first move may exceed the limit so even a large page can make progress.
     fn take(&mut self, bytes: u64) -> bool {
         let fits = self.most > 0 && (self.done == 0 || self.done + bytes <= self.most);
         if fits {
@@ -46,7 +49,8 @@ impl Work<'_> {
         fits
     }
 
-    /// Takes up to `bytes`, in multiples of four.
+    /// Pass a multiple of four bytes. Returns and charges the portion that fits, rounded down
+    /// to a whole number of 32-bit words.
     fn take_some(&mut self, bytes: u64) -> u64 {
         let left = self.most.saturating_sub(self.done) / 4 * 4;
         let taken = bytes.min(left);
@@ -54,7 +58,7 @@ impl Work<'_> {
         taken
     }
 
-    /// Whether [`Self::take_some`] would return anything.
+    /// Returns whether the budget covers at least one more 32-bit word.
     fn open(&self) -> bool {
         self.most.saturating_sub(self.done) >= 4
     }
@@ -121,10 +125,11 @@ struct Shape {
 struct Mesh {
     shape: usize,
     groups: Vec<MeshletGroup>,
-    /// Error and group of each meshlet, smallest error first.
+    /// One entry per meshlet, sorted by increasing group error. Each entry pairs the error with
+    /// the group index.
     own: Vec<(f32, u32)>,
-    /// Error of the group that each meshlet came from, that group and the meshlet's own group,
-    /// smallest error first. Leaves out meshlets of the original surface.
+    /// For each simplified meshlet, stores the error of its finer source group, the source
+    /// group index and the current group index. Entries are sorted by increasing source error.
     source: Vec<(f32, u32, u32)>,
 }
 
@@ -146,8 +151,9 @@ impl Mesh {
         }
     }
 
-    /// The errors of the meshlets in loaded groups and of their sources, each in increasing
-    /// order. A source that isn't loaded counts as zero.
+    /// Returns two independently sorted lists for meshlets in loaded groups. The first gives
+    /// each meshlet's group error. The second gives its finer source group's error, or zero if
+    /// that group is missing or the meshlet already has full detail.
     fn errors(&self, loaded: impl Fn(u32) -> bool) -> [Vec<f32>; 2] {
         let own = self.own.iter().filter(|&&(_, group)| loaded(group));
         let own: Vec<_> = own.map(|&(error, _)| error).collect();
@@ -174,43 +180,48 @@ pub(crate) struct Geometry {
     version: AtomicU64,
     current: Mutex<Arena>,
 }
+/// Space reserved for one triangle page, including any upload awaiting the next flush.
 struct Slot {
-    /// Offset in bytes.
+    /// Byte offset of the page in the triangle buffer.
     at: u64,
-    /// The contents of a new page until they are copied to that offset.
+    /// Page data to copy into the buffer on the next flush.
     incoming: Option<w::Buffer>,
     _reserved: Option<Reserved>,
 }
 struct Arena {
-    /// The buffer that shaders read.
+    /// Current triangle buffer used for drawing.
     buffer: w::Buffer,
     space: Space,
     slots: Vec<Option<Slot>>,
     visible: Vec<bool>,
     dirty: bool,
     first: bool,
-    /// Size of the first page that found no gap since the last flush.
+    /// Size in bytes of the first page that could not fit since the last flush.
     waiting: Option<u64>,
-    /// Whether pages are moving to make a gap for a waiting page.
+    /// Whether the buffer is being packed to fit a waiting page.
     packing: bool,
-    /// Updates in a row with less than half of the buffer in use.
+    /// Consecutive updates in which loaded and requested data needed less than half the buffer.
     calm: u32,
     next: Option<Next>,
-    /// Holds pages on their way to another place in the same buffer.
+    /// Temporary storage for copying pages between offsets in the current buffer.
     scratch: Option<(w::Buffer, Reserved)>,
-    /// Memory of dropped buffers that the GPU may still use.
+    /// Reservations held until the GPU finishes using the old buffers.
     unused: Vec<Reserved>,
 }
-/// A larger or smaller buffer that is being filled. Every page keeps its offset.
+/// Replacement buffer being prepared over one or more updates. Page offsets stay the same.
 struct Next {
+    /// New triangle buffer to use once every byte is ready.
     buffer: w::Buffer,
+    /// Memory counted as temporary while the current buffer is still in use.
     reserved: Reserved,
-    /// Everything before this offset is ready.
+    /// Number of bytes copied or cleared from the start of the buffer.
     ready: u64,
+    /// True for a larger replacement and false for a smaller one.
     grows: bool,
 }
 
-/// Size of a buffer for this many bytes of pages, with a quarter more to spare if it fits the limit.
+/// Returns a buffer size for `bytes` of data with 25% extra space where the device limit
+/// allows. The minimum size is one 32-bit word.
 fn roomy(bytes: u64, limit: u64) -> u64 {
     (bytes + bytes / 4).next_multiple_of(4).min(limit).max(4)
 }
@@ -339,12 +350,13 @@ impl Geometry {
             version: AtomicU64::new(0),
             current,
         });
-        // Loading happens before the first frame, so the coarse pages need no limit.
+        // Upload the coarse pages before the first frame. This requires no page moves.
         let work = &mut Work {
             stats: &mut Stats::default(),
             moving: &Memory::default(),
             most: 0,
             done: 0,
+            peak: 0,
         };
         result.flush(work, pinned);
         Ok(result)
@@ -356,14 +368,16 @@ impl Geometry {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Finds room for a page that isn't loaded. Then call [`Self::load`] before the next
-    /// [`Self::flush`]. Returns false if the page has to wait, and asks the next flush to make
-    /// room. Offer waiting pages again in the same order after every flush.
+    /// Reserves space for a page that is not loaded. On success, call [`Self::load`] for the
+    /// same index before the next [`Self::flush`]. Reserving a page twice can panic.
+    ///
+    /// If this returns `false`, the next flush will try to make room. Retry waiting pages in
+    /// their original order after each flush.
     pub(crate) fn place(&self, index: usize) -> bool {
         let mut arena = self.lock();
         let grows = arena.next.as_ref().is_some_and(|next| next.grows);
-        // Later pages must not fill the gap that is being made for the first one. A larger
-        // buffer adds its room at the end, where nothing can take it yet.
+        // Save the gap for the first waiting page. During growth, later pages can use existing
+        // gaps because the new space will be at the end.
         if arena.waiting.is_some() && !grows {
             return false;
         }
@@ -381,7 +395,8 @@ impl Geometry {
         true
     }
 
-    /// Fills the place that [`Self::place`] found. The next flush copies the buffer.
+    /// Queues the page buffer and its memory reservation for the next [`Self::flush`]. Call
+    /// after [`Self::place`] succeeds. Panics if the page has no slot.
     pub(crate) fn load(&self, index: usize, buffer: w::Buffer, memory: Reserved) {
         let mut arena = self.lock();
         let slot = arena.slots[index].as_mut().expect("the page has a place");
@@ -398,11 +413,13 @@ impl Geometry {
         }
     }
 
-    /// Publishes all arrivals and evictions of this update together, and continues to make room.
-    /// Call this once per update, before any camera prepares. Everything stays drawable.
+    /// Applies pending uploads and evictions together and continues any page moves. Call once
+    /// per update before preparing any camera. Drawing can continue while a resize is in
+    /// progress.
     ///
-    /// `expected` is the size of all pages that are loaded or should be, with the pinned ones.
-    /// Returns the size of the buffer that shaders read. [`Work::moving`] counts temporary ones.
+    /// For `expected`, count the directory and all loaded or requested pages in bytes,
+    /// including pinned pages. Count each page once. Returns the size in bytes of the buffer
+    /// used for drawing. [`Work::moving`] tracks temporary buffers separately.
     pub(crate) fn flush(&self, work: &mut Work, expected: u64) -> u64 {
         let mut lock = self.lock();
         let arena = &mut *lock;
@@ -413,7 +430,7 @@ impl Geometry {
             device.create_command_encoder(&Default::default())
         };
 
-        // Copy new pages first, because the moves below can include them.
+        // Upload new pages before moving any of them.
         let mut moved = vec![];
         if arena.dirty {
             let encoder = encoder.get_or_insert_with(&mut encode);
@@ -430,7 +447,6 @@ impl Geometry {
             }
         }
 
-        // Make room.
         if let Some(goal) = self.plan(arena, work, expected) {
             let moves = arena.space.slide(goal, |bytes| work.take(bytes));
             if !moves.is_empty() {
@@ -444,9 +460,9 @@ impl Geometry {
         moved.sort_unstable();
         moved.dedup();
 
-        // Tell the shaders where everything is now. These writes happen before the copies in the
-        // encoder, and nothing draws in between. The current buffer needs them even if the next
-        // one is about to replace it, because its contents get copied.
+        // Write the vertex directory to both buffers, even if the replacement takes over in
+        // this flush. The GPU runs these writes before the queued copies, which can copy the
+        // directory from the current buffer over the new one. No draw runs between them.
         self.write_directory(arena, &moved);
         let mut switched = false;
         if arena.next.is_some() && work.open() {
@@ -454,11 +470,13 @@ impl Geometry {
         }
 
         self.publish(arena, &moved, switched);
+        // Submitting can release the temporary memory of earlier updates.
+        work.peak = work.peak.max(work.moving.bytes());
         if let Some(encoder) = encoder {
             q.submit([encoder.finish()]);
         }
 
-        // The GPU can still use these buffers for everything that was submitted so far.
+        // Keep counting old buffers until the GPU finishes the submitted commands.
         let unused = std::mem::take(&mut arena.unused);
         if !unused.is_empty() {
             q.on_submitted_work_done(move || drop(unused));
@@ -466,15 +484,15 @@ impl Geometry {
         arena.buffer.size()
     }
 
-    /// Decides how to make room, and starts or drops the next buffer. Returns what to achieve by
-    /// moving pages within the current one, if anything.
+    /// Starts or cancels a resize as demand changes. Returns a goal if pages need to move
+    /// within the current buffer.
     fn plan(&self, arena: &mut Arena, work: &mut Work, expected: u64) -> Option<Goal> {
         let waiting = arena.waiting.take();
         let size = arena.buffer.size();
         let expected = expected.max(arena.space.used());
         let goal = roomy(expected, self.limit);
 
-        // A buffer that is only briefly too large would soon have to grow again.
+        // Wait for sustained low demand before shrinking.
         let calm = expected * 2 < size;
         arena.calm = if calm {
             arena.calm.saturating_add(1)
@@ -483,7 +501,7 @@ impl Geometry {
         };
         let shrinks = arena.calm >= PATIENCE && goal < size;
         if let Some(next) = &arena.next {
-            // Stop shrinking once the space is needed after all.
+            // Cancel a pending shrink if demand rebounds or a page has to wait.
             if next.grows || (calm && waiting.is_none()) {
                 return None;
             }
@@ -492,7 +510,7 @@ impl Geometry {
             arena.space.resize(size);
         }
 
-        // Keep an eighth free, so that a new page seldom needs others to move.
+        // Try to grow before less than an eighth of the buffer remains free.
         let grows = expected > size - size / 8 && goal > size;
         let fits = arena.space.end() <= goal;
         if grows || (shrinks && fits && waiting.is_none()) {
@@ -505,7 +523,7 @@ impl Geometry {
                     grows,
                 });
                 if !grows {
-                    // New pages must fit both buffers.
+                    // While shrinking, place new pages only where they fit in both buffers.
                     arena.space.resize(goal);
                 }
             }
@@ -519,7 +537,8 @@ impl Geometry {
         gap.or(shrinks.then_some(Goal::Pack))
     }
 
-    /// Copies pages within the current buffer. wgpu can't do that directly, so they take a detour.
+    /// Moves a nonempty list of pages to consecutive destinations in the current buffer. Pass
+    /// the moves in destination order. wgpu requires a temporary buffer for this copy.
     fn slide(
         &self,
         arena: &mut Arena,
@@ -538,7 +557,7 @@ impl Geometry {
         }
         let (scratch, _) = arena.scratch.as_ref().expect("allocated above");
 
-        // The pages end up right behind each other, so one copy can put them all in place.
+        // Collect the pages in order so a single copy fills the destination range.
         let mut at = 0;
         for own in moves {
             encoder.copy_buffer_to_buffer(&arena.buffer, own.from, scratch, at, own.bytes);
@@ -550,7 +569,8 @@ impl Geometry {
         work.stats.moved_bytes += bytes;
     }
 
-    /// Fills more of the next buffer. Returns true once it has replaced the current one.
+    /// Uses the remaining budget to copy data and clear unused space in the replacement buffer.
+    /// Returns `true` only on the update that switches to it.
     fn fill(&self, arena: &mut Arena, work: &mut Work, encoder: &mut w::CommandEncoder) -> bool {
         let Some(next) = &mut arena.next else {
             return false;
@@ -564,7 +584,7 @@ impl Geometry {
             encoder.copy_buffer_to_buffer(&arena.buffer, start, &next.buffer, start, bytes);
             work.stats.moved_bytes += bytes;
         }
-        // Otherwise wgpu clears the rest all at once when a shader first reads the buffer.
+        // Clear spare space in steps to avoid a single large clear on the first draw.
         if end > pages {
             encoder.clear_buffer(&next.buffer, pages, Some(end - pages));
         }
@@ -573,7 +593,7 @@ impl Geometry {
             return false;
         }
 
-        // Earlier frames can still read the old buffer.
+        // Keep counting the old buffer while earlier frames may still read it.
         let next = arena.next.take().expect("checked above");
         let old = std::mem::replace(&mut arena.buffer, next.buffer);
         arena.unused.push(work.moving.reserve(old.size()));
@@ -587,7 +607,8 @@ impl Geometry {
         true
     }
 
-    /// Updates where the vertices of these pages start, in the current buffer and in the next one.
+    /// Records the starting offset of each vertex block on new or relocated pages in both the
+    /// current buffer and any pending replacement.
     fn write_directory(&self, arena: &Arena, moved: &[usize]) {
         let q = &self.appearance.queue;
         for &index in moved {
@@ -604,11 +625,11 @@ impl Geometry {
         }
     }
 
-    /// Updates which groups can be drawn and where their meshlets are. Pass the pages with a new
-    /// place, and whether the buffer is a new one.
+    /// Updates which groups can be drawn and where to find their meshlets. Pass the sorted
+    /// indices of new or relocated pages. Set `switched` when the buffer changes.
     fn publish(&self, arena: &mut Arena, moved: &[usize], switched: bool) {
         let q = &self.appearance.queue;
-        // A page can only be drawn together with its coarser replacements.
+        // Draw a page only when all its coarser fallback pages are available.
         let mut changed = vec![];
         let first = std::mem::take(&mut arena.first);
         if std::mem::take(&mut arena.dirty) {
@@ -623,7 +644,8 @@ impl Geometry {
             }
         }
 
-        // Changing the meshes copies them if an earlier frame still holds them.
+        // If only offsets changed, update them directly. Editing the mesh list can copy it
+        // while an earlier frame still uses it.
         if !(first || switched || !changed.is_empty()) {
             if !moved.is_empty() {
                 self.place_meshlets(arena, moved, &self.appearance.meshes());
@@ -662,15 +684,16 @@ impl Geometry {
         }
     }
 
-    /// Points the meshlets of these pages to their current place.
+    /// Updates vertex and triangle offsets for each meshlet on the listed pages. Pass loaded
+    /// page indices in ascending order.
     fn place_meshlets(&self, arena: &Arena, moved: &[usize], meshes: &Meshes) {
         for (mesh, list) in self.meshes.iter().zip(&meshes.list) {
             let shape = &self.shapes[mesh.shape];
             for &i in within(moved, &shape.pages) {
                 let page = &self.pages[i];
                 let mut data = shape.meshlets[page.meshlets.clone()].to_vec();
-                // A GPU bake may allocate lists out of meshlet order. Page decode
-                // emits tightly packed lists in table order regardless of their origin.
+                // Decoded lists follow meshlet table order, even when the GPU originally
+                // produced them in a different order.
                 let start = arena.at(i);
                 let mut vertex = start;
                 let mut triangle = start + page.first_triangle();
@@ -690,14 +713,14 @@ impl Geometry {
 }
 
 impl Arena {
-    /// First word of a loaded page.
+    /// Returns the page's offset in 32-bit words. Panics if the page has no slot.
     fn at(&self, index: usize) -> u32 {
         let slot = self.slots[index].as_ref();
         (slot.expect("the page is loaded").at / 4) as u32
     }
 }
 
-/// The part of a sorted list inside this range.
+/// Returns the entries in `range` from a list sorted in ascending order. The end is exclusive.
 fn within<'a>(sorted: &'a [usize], range: &std::ops::Range<usize>) -> &'a [usize] {
     let [start, end] = [range.start, range.end].map(|n| sorted.partition_point(|&i| i < n));
     &sorted[start..end]
@@ -724,18 +747,19 @@ pub(crate) async fn read(
 
 #[cfg(test)]
 impl Geometry {
-    /// Which pages are loaded.
+    /// Returns one flag per page indicating whether it has a slot, including pending uploads.
     pub(crate) fn loaded(&self) -> Vec<bool> {
         self.lock().slots.iter().map(Option::is_some).collect()
     }
 
-    /// Whether the next buffer is larger than the current one, if there is one.
+    /// Returns `Some(true)` during growth, `Some(false)` during shrinkage and `None` between
+    /// resizes.
     pub(crate) fn growing(&self) -> Option<bool> {
         self.lock().next.as_ref().map(|next| next.grows)
     }
 
-    /// Reads everything that shaders use to find pages back from the GPU, and compares it with
-    /// the contents of the pages. Call this after [`Self::flush`].
+    /// Call after [`Self::flush`] with the expected words indexed by page. Reads back GPU data
+    /// and panics if page contents, vertex directory entries or meshlet offsets disagree.
     pub(crate) fn check(&self, contents: &[Vec<u32>]) {
         let arena = self.lock();
         let device = &self.appearance.device;
@@ -747,7 +771,7 @@ impl Geometry {
             data.wait().unwrap()
         };
 
-        // The next buffer must match as far as it is filled.
+        // Check only complete pages and directory entries in the portion already prepared.
         let buffers = [(&arena.buffer, arena.buffer.size())];
         let next = arena.next.iter().map(|next| (&next.buffer, next.ready));
         for (buffer, ready) in buffers.into_iter().chain(next) {
@@ -773,7 +797,7 @@ impl Geometry {
             }
         }
 
-        // Each meshlet must point at its lists in the current buffer.
+        // Verify each meshlet's vertex and triangle offsets in the buffer used for drawing.
         let meshes = self.appearance.meshes();
         for (mesh, list) in self.meshes.iter().zip(&meshes.list) {
             let (table, start) = list.own().meshlets();

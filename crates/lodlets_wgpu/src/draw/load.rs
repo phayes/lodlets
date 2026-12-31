@@ -62,8 +62,9 @@ impl Loader {
         self.pipelines.get()
     }
 
-    /// GPU bytes for loaded and incoming triangles, voxels and textures, including temporary
-    /// buffers while loaded triangles move. Excludes unused space in shared buffers.
+    /// Returns GPU bytes reserved for loaded and incoming triangles, voxels and textures. This
+    /// includes temporary buffers for moving triangle pages and excludes unused capacity in
+    /// shared buffers.
     pub fn resident_bytes(&self) -> u64 {
         self.streamer.bytes()
     }

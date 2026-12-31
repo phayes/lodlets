@@ -735,7 +735,8 @@ fn triangle_pages_have_a_fallback_and_share_one_allocation() {
     assert!(bed.image() == expected);
 }
 
-/// Loaded pages move a little in every frame. The camera and the shadows must not notice.
+/// Moving triangle pages across several frames must preserve the rendered image, including
+/// shadows.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn moving_triangle_pages_never_changes_the_image() {
@@ -745,7 +746,7 @@ fn moving_triangle_pages_never_changes_the_image() {
     bed.mode = HandoffMode::Mesh;
     let most = 16384;
 
-    // Remember what every distance looks like without any moves.
+    // Save reference images after the near and far views have finished loading.
     let distances = [NEAR, FAR];
     let settled = distances.map(|distance| {
         bed.distance = distance;
@@ -757,7 +758,8 @@ fn moving_triangle_pages_never_changes_the_image() {
     });
     assert!(settled[0] != settled[1]);
 
-    // Start with a small buffer. Block new pages, so that only moves could change the image.
+    // Pause new loads as the camera moves closer. The coarse image should stay identical
+    // throughout the resize.
     let grown = bed.app.streamed.buffers_grown;
     bed.app.streaming.upload_bytes = most;
     bed.distance = NEAR;
@@ -781,7 +783,8 @@ fn moving_triangle_pages_never_changes_the_image() {
     assert!(bed.image() == coarse);
     assert!(frames > 2, "the buffer grew at once");
 
-    // Turn back and forth while pages arrive, get dropped and are requested again.
+    // Alternate between near and far views while streaming resumes. The tree must remain
+    // visible.
     bed.app.streaming.paused = false;
     for i in 0..60 {
         bed.distance = distances[i / 7 % 2];
@@ -792,7 +795,7 @@ fn moving_triangle_pages_never_changes_the_image() {
         last = now;
     }
 
-    // Everything ends up in the right place, whichever way it got there.
+    // Once streaming settles, both views must match their original images pixel for pixel.
     for (distance, expected) in distances.into_iter().zip(&settled) {
         bed.distance = distance;
         bed.settle();

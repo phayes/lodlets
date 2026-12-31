@@ -1,7 +1,9 @@
-//! Tracks which parts of a buffer hold triangle pages, and how to join the gaps between them.
+//! Finds room for triangle pages in a buffer and plans which pages to move when free space is
+//! split across several gaps.
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A page to copy to a lower place in the same buffer. Offsets and sizes are in bytes.
+/// Copy `bytes` bytes of `page` from byte offset `from` to the lower offset `to` in the same
+/// buffer. The ranges may overlap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Move {
     pub page: usize,
@@ -10,28 +12,33 @@ pub(super) struct Move {
     pub bytes: u64,
 }
 
-/// What moving pages should achieve.
+/// The free space to create by moving pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Goal {
-    /// One gap of at least this many bytes, anywhere.
+    /// Make one continuous block of at least this many free bytes anywhere in the buffer.
     Gap(u64),
-    /// No gaps before the last page, so that the end of the buffer isn't needed.
+    /// Move all free space to the end so the buffer can shrink.
     Pack,
 }
 
-/// The pages in one buffer. Nothing overlaps, and the first bytes stay reserved.
+/// Tracks page locations and free ranges in bytes. Pages cannot overlap each other or the
+/// directory at the start of the buffer.
 pub(super) struct Space {
+    /// Bytes set aside at the start for the directory.
     reserved: u64,
+    /// Total capacity in bytes.
     size: u64,
+    /// Bytes occupied by the directory and pages.
     used: u64,
-    /// Page and size at each offset.
+    /// Maps each starting byte offset to the page index and length in bytes.
     pages: BTreeMap<u64, (usize, u64)>,
-    /// Length and offset of each gap.
+    /// Free ranges sorted by length, then by starting offset.
     gaps: BTreeSet<(u64, u64)>,
 }
 
 impl Space {
-    /// An empty buffer of `size` bytes that never places a page in the first `reserved` ones.
+    /// Starts with `size` bytes and reserves the first `reserved` bytes for the directory. Pass
+    /// `reserved <= size`.
     pub fn new(reserved: u64, size: u64) -> Self {
         let mut own = Self {
             reserved,
@@ -44,23 +51,26 @@ impl Space {
         own
     }
 
+    /// Returns the total buffer size in bytes, including the directory.
     #[cfg(test)]
     pub fn size(&self) -> u64 {
         self.size
     }
 
-    /// Bytes in pages, including the reserved ones.
+    /// Returns the combined size of the directory and all pages in bytes, excluding gaps.
     pub fn used(&self) -> u64 {
         self.used
     }
 
-    /// The end of the last page.
+    /// Returns the byte offset just past the last page, or the directory size if no pages
+    /// remain.
     pub fn end(&self) -> u64 {
         let last = self.pages.last_key_value();
         last.map_or(self.reserved, |(at, (_, bytes))| at + bytes)
     }
 
-    /// Changes the size of the buffer. Panics if a page would no longer fit.
+    /// Changes the capacity in bytes without moving pages. Panics if `size` cuts into the
+    /// directory or a page.
     pub fn resize(&mut self, size: u64) {
         let end = self.end();
         assert!(end <= size, "a page is outside the new buffer");
@@ -69,8 +79,8 @@ impl Space {
         self.open(end, size);
     }
 
-    /// Places a page in the smallest gap that fits and returns its offset. Returns `None` if
-    /// there is no such gap.
+    /// Reserves the smallest gap that fits a nonempty page and returns its byte offset. Returns
+    /// `None` if no single gap is large enough.
     pub fn place(&mut self, page: usize, bytes: u64) -> Option<u64> {
         let &(length, at) = self.gaps.range((bytes, 0)..).next()?;
         self.gaps.remove(&(length, at));
@@ -80,12 +90,12 @@ impl Space {
         Some(at)
     }
 
-    /// Frees the page at this offset. Panics if there is none.
+    /// Frees the page starting at byte offset `at`. Panics if no page starts there.
     pub fn remove(&mut self, at: u64) {
         let (_, bytes) = self.pages.remove(&at).expect("a page starts here");
         self.used -= bytes;
 
-        // Join the gaps on both sides.
+        // Combine the freed range with any free space immediately before or after it.
         let before = self.pages.range(..at).next_back();
         let start = before.map_or(self.reserved, |(at, (_, bytes))| at + bytes);
         let end = self
@@ -98,14 +108,16 @@ impl Space {
         self.open(start, end);
     }
 
-    /// Moves pages down to work towards a goal. Picks the pages that need the least copying in
-    /// total, and moves them for as long as `allow` returns true for their size.
+    /// Updates the layout and returns the copies needed to put it into effect. For a requested
+    /// gap, chooses the neighbouring gaps that require copying the fewest bytes.
     ///
-    /// Call this again to continue. Returns the moves in order. Each page lands right behind the
-    /// one before. Returns nothing once the goal is reached, or if there isn't enough free space
-    /// in total.
+    /// `allow` receives each page size in bytes. The first `false` stops this step. Copy the
+    /// returned pages in order to consecutive destinations, then call again to continue. An
+    /// empty list can mean the goal is met, total space is insufficient or the first move was
+    /// refused.
     pub fn slide(&mut self, goal: Goal, mut allow: impl FnMut(u64) -> bool) -> Vec<Move> {
-        // List every page with the gap before it. The last entry is the gap at the end.
+        // Pair each page with the gap before it. A final row accounts for unused space after
+        // the last page.
         let mut end = self.reserved;
         let mut rows = Vec::with_capacity(self.pages.len() + 1);
         for (&at, &(page, bytes)) in &self.pages {
@@ -125,7 +137,7 @@ impl Space {
             return vec![];
         };
 
-        // Close the gaps from the front, which opens one large gap behind the moved pages.
+        // Place the pages side by side so their gaps merge after the last moved page.
         let mut to = rows[first].1 - rows[first].0;
         let mut moves = vec![];
         for &(_, from, page, bytes) in &rows[first..last] {
@@ -149,7 +161,7 @@ impl Space {
         moves
     }
 
-    /// Puts a page at the start of a gap.
+    /// Records a moved page at the start of a gap. The entire page must fit there.
     fn occupy(&mut self, own: &Move) {
         let end = self.pages.range(own.to..).next();
         let end = end.map_or(self.size, |(&at, _)| at);
@@ -160,6 +172,7 @@ impl Space {
         self.used += own.bytes;
     }
 
+    /// Records the free byte range `start..end` if it has positive length.
     fn open(&mut self, start: u64, end: u64) {
         if end > start {
             self.gaps.insert((end - start, start));
@@ -167,8 +180,10 @@ impl Space {
     }
 }
 
-/// Finds neighbouring gaps that are large enough together, with the fewest bytes between them.
-/// Pass each page's gap before it, offset, number and size. Returns the first and the last row.
+/// Finds enough consecutive gaps to free `needed` bytes with the least copying. Each row holds
+/// the preceding gap size, page offset, page index and page size. Include a final row for
+/// trailing space. Returns the first and last gap indices, or `None` if space is insufficient.
+/// The pages to move are in `first..last`.
 fn cheapest(rows: &[(u64, u64, usize, u64)], needed: u64) -> Option<(usize, usize)> {
     let (mut first, mut free, mut between) = (0, 0, 0);
     let mut best: Option<(u64, usize, usize)> = None;
@@ -191,7 +206,7 @@ fn cheapest(rows: &[(u64, u64, usize, u64)], needed: u64) -> Option<(usize, usiz
 mod tests {
     use super::*;
 
-    /// Checks the gaps against the pages.
+    /// Rebuilds the free ranges and byte count from the pages and checks that no pages overlap.
     fn check(space: &Space) {
         let (mut end, mut used) = (space.reserved, space.reserved);
         let mut gaps = BTreeSet::new();
@@ -212,7 +227,7 @@ mod tests {
 
     #[test]
     fn pages_go_into_the_smallest_gap_that_fits() {
-        // [reserved 8][free 20][live 28][free 8][live 12][free 4]
+        // After removal, the 20, 8 and 4 free bytes are in separate gaps.
         let mut space = Space::new(8, 80);
         for (page, bytes) in [(0, 20), (1, 28), (2, 8), (3, 12)] {
             space.place(page, bytes).unwrap();
@@ -232,7 +247,8 @@ mod tests {
 
     #[test]
     fn a_page_that_fits_no_gap_moves_only_the_cheapest_neighbours() {
-        // Every second page is gone, so half of the space is free in gaps of 8 bytes.
+        // Removing alternate pages leaves 8-byte gaps. Moving one page should make room for 12
+        // bytes.
         let mut space = Space::new(4, 164);
         for page in 0..20 {
             space.place(page, 8).unwrap();
@@ -257,7 +273,7 @@ mod tests {
         for page in (0..100).step_by(2) {
             space.remove(10 * page);
         }
-        // Every page has a gap before it, so all of them need to move.
+        // Each remaining page follows a gap, so packing must move every page exactly once.
         let mut moved = BTreeSet::new();
         for _ in 0..25 {
             let mut left = 2;
@@ -302,7 +318,7 @@ mod tests {
             } else if let Some(at) = space.place(page, bytes) {
                 places.insert(page, (at, bytes));
             } else if space.size() - space.used() >= bytes {
-                // Enough free space in total always leads to a gap that fits.
+                // Even moving one page per step must eventually join enough gaps for this page.
                 let mut tries = 0;
                 let at = loop {
                     let mut first = true;
