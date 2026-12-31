@@ -101,9 +101,12 @@ fn decode(file: &ModelFile, model: &SourceModel) {
                         let source = mesh
                             .vertices
                             .iter()
-                            .position(|v| v.position == vertices[i].position)
+                            .position(|v| v.position == vertices.vertex(i).position)
                             .unwrap();
-                        assert_eq!(file.colors()[&info.surface][i], mesh.colors[source]);
+                        assert_eq!(
+                            file.colors()[&info.surface][i],
+                            lodlets::VertexColor::pack(mesh.colors[source]).unwrap()
+                        );
                         source as u32
                     })));
                 }
@@ -238,7 +241,7 @@ fn foliage_grows_surviving_pieces_and_keeps_original_attributes() {
         assert!(
             lod.grown
                 .iter()
-                .all(|v| file.colors()[&0][v.vertex as usize] == Vec3::Y)
+                .all(|v| file.colors()[&0][v.vertex as usize].unpack() == Vec3::Y)
         );
         decode(&file, &model);
     }
@@ -309,7 +312,7 @@ fn neighbouring_surfaces_keep_every_seam_vertex_at_the_coarsest_level() {
                 )
                 .unwrap();
                 for v in decoded.vertices {
-                    let p = file.vertices()[&info.surface][v as usize].position;
+                    let p = file.vertices()[&info.surface].vertex(v as usize).position;
                     if p.x == 1. {
                         found.insert((p.y * N as f32).round() as u32);
                     }

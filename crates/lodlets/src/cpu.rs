@@ -129,9 +129,18 @@ impl CpuBaker {
         let mut vertices = BTreeMap::new();
         let mut colors = BTreeMap::new();
         for (id, input) in inputs {
-            vertices.insert(id, input.vertices);
+            let surface = &layout.scene.surfaces[id];
+            let material = &layout.scene.materials[surface.material];
+            vertices.insert(id, crate::PackedVertices::pack(material, &input.vertices)?);
             if !input.colors.is_empty() {
-                colors.insert(id, input.colors);
+                colors.insert(
+                    id,
+                    input
+                        .colors
+                        .into_iter()
+                        .map(crate::VertexColor::pack)
+                        .collect::<Result<_>>()?,
+                );
             }
         }
 

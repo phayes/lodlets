@@ -2,6 +2,8 @@
 // from normals, texture coordinates and colours. Run `join` on the combined list of positions.
 // Run `claim` for every surface before running `lock` for any surface. After simplification,
 // `grow` adds the vertices of leaves that were made larger.
+import lodlets::layout::vertex::{row, stride, wide, tangents, pack_direction};
+import nibe_gpu::encoding::texture_format::pack_rgb9e5ufloat;
 struct Params {
     // Threads in one row of the dispatch.
     width: u32,
@@ -15,8 +17,9 @@ struct Params {
     surfaces: u32,
     // Number of hash table slots.
     slots: u32,
-    // Zero disables colours. For `grow`, a nonzero value is the RGB offset in floats in `extended`.
+    // Zero disables colours. For `grow`, a nonzero value is the RGB offset in words in `extended`.
     colors: u32,
+    format: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -127,20 +130,47 @@ fn lock(@builtin(global_invocation_id) id: vec3u) {
 // New positions, each with the vertex that keeps its other values.
 struct Grown { position: vec3f, vertex: u32 }
 @group(0) @binding(9) var<storage, read> grown: array<Grown>;
-@group(0) @binding(10) var<storage, read_write> extended: array<f32>;
+@group(0) @binding(10) var<storage, read_write> extended: array<u32>;
 
-// Add a vertex for each new position. First copy the original vertices and any colours
-// into their sections of `extended`. Set `params.first` to the original vertex count.
+// After simplification, convert the full-precision input once. Device-generated
+// UVs can repeat, so preserve both floats without a range scan or readback.
+@compute @workgroup_size(64)
+fn pack_vertices(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.y * params.width + id.x;
+    if i >= params.count { return; }
+    let h = params.format;
+    if i == 0u { extended[0] = h; }
+    let v = i * 12u;
+    let at = row(h, i);
+    for (var k = 0u; k < 3u; k++) { extended[at + k] = bitcast<u32>(vertices[v + k]); }
+    let normal = vec3f(vertices[v + 5u], vertices[v + 6u], vertices[v + 7u]);
+    extended[at + 3u] = pack_direction(normal, false);
+    if wide(h) {
+        extended[at + 4u] = bitcast<u32>(vertices[v + 3u]);
+        extended[at + 5u] = bitcast<u32>(vertices[v + 4u]);
+    } else if stride(h) > 4u {
+        extended[at + 4u] = pack2x16unorm(vec2f(vertices[v + 3u], vertices[v + 4u]));
+    }
+    if tangents(h) {
+        let t = vec3f(vertices[v + 8u], vertices[v + 9u], vertices[v + 10u]);
+        extended[at + stride(h) - 1u] = pack_direction(t, true) | select(0u, 0x80000000u, vertices[v + 11u] < 0.);
+    }
+    if params.colors != 0u {
+        let c = 3u * i;
+        extended[params.colors + i] = pack_rgb9e5ufloat(vec3f(colors[c], colors[c + 1u], colors[c + 2u]));
+    }
+}
+
+// Grown vertices have new positions but inherit all other attributes bit for bit.
 @compute @workgroup_size(64)
 fn grow(@builtin(global_invocation_id) id: vec3u) {
     let i = id.y * params.width + id.x;
     if i >= params.count { return; }
-    let original = 12u * grown[i].vertex;
-    let own = 12u * (params.first + i);
-    for (var k = 0u; k < 3u; k++) { extended[own + k] = grown[i].position[k]; }
-    for (var k = 3u; k < 12u; k++) { extended[own + k] = extended[original + k]; }
-    if params.colors == 0u { return; }
-    let original_color = params.colors + 3u * grown[i].vertex;
-    let own_color = params.colors + 3u * (params.first + i);
-    for (var k = 0u; k < 3u; k++) { extended[own_color + k] = extended[original_color + k]; }
+    let original = row(params.format, grown[i].vertex);
+    let own = row(params.format, params.first + i);
+    for (var k = 0u; k < 3u; k++) { extended[own + k] = bitcast<u32>(grown[i].position[k]); }
+    for (var k = 3u; k < stride(params.format); k++) { extended[own + k] = extended[original + k]; }
+    if params.colors != 0u {
+        extended[params.colors + params.first + i] = extended[params.colors + grown[i].vertex];
+    }
 }

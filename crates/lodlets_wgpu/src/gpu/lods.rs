@@ -18,7 +18,7 @@ struct SplitParams {
     surfaces: u32,
     slots: u32,
     colors: u32,
-    pad: u32,
+    format: u32,
 }
 
 /// Original surface vertices and optional colours used to build the meshlets.
@@ -28,6 +28,9 @@ pub(super) struct Originals<'a> {
     pub vertices: &'a w::Buffer,
     pub colors: Option<&'a w::Buffer>,
     pub count: u32,
+    pub format: lodlets::VertexFormat,
+    /// Saved buffers are already packed. A freshly simplified surface still uses Vertex.
+    pub packed: bool,
 }
 
 pub(super) struct Pipelines {
@@ -36,6 +39,7 @@ pub(super) struct Pipelines {
     claim: w::ComputePipeline,
     lock: w::ComputePipeline,
     grow: w::ComputePipeline,
+    pack: w::ComputePipeline,
 }
 
 impl Pipelines {
@@ -46,6 +50,7 @@ impl Pipelines {
             claim: compile("claim"),
             lock: compile("lock"),
             grow: compile("grow"),
+            pack: compile("pack_vertices"),
         }
     }
 }
@@ -127,6 +132,11 @@ impl Shared {
                 vertices: &own.vertices,
                 colors: own.colors.as_ref(),
                 count: own.vertex_count,
+                format: lodlets::VertexFormat::new(
+                    &source.scene.materials[source.scene.surfaces[lod.surface].material],
+                    true,
+                ),
+                packed: false,
             };
             self.with_grown(batches.step()?, originals, built)
                 .with_context(|| label(source, lod.surface))
@@ -138,7 +148,7 @@ impl Shared {
 
     /// Associates the meshlets with their vertex data.
     ///
-    /// If leaves grew or the surface has vertex colours, this records commands to copy
+    /// For new surfaces, grown leaves or vertex colours, this records commands to pack
     /// the data into a single buffer. Submit `encoder` before using the result.
     pub(super) fn with_grown(
         &self,
@@ -149,29 +159,52 @@ impl Shared {
         let first = originals.count;
         let count = meshlets.grown_count;
         let total = first.checked_add(count).context("too many vertices")?;
-        let mut vertices = originals.vertices.clone();
-        let bytes = |n: u32| u64::from(n) * size_of::<Vertex>() as u64;
-        let color_bytes = |n: u32| u64::from(n) * size_of::<Vec3>() as u64;
-
-        // Colours follow the last vertex.
-        let mut first_color = None;
-        if count > 0 || originals.colors.is_some() {
-            let colors = originals.colors.map_or(0, |_| color_bytes(total));
-            vertices = self.output(bytes(total) + colors)?;
-            encoder.copy_buffer_to_buffer(originals.vertices, 0, &vertices, 0, bytes(first));
-        }
-        if let Some(colors) = originals.colors {
-            let start = bytes(total);
-            encoder.copy_buffer_to_buffer(colors, 0, &vertices, start, color_bytes(first));
-            first_color = Some(u32::try_from(start / 4).context("too many vertices")?);
-        }
+        let format = originals.format;
+        let bytes = format.bytes(total);
+        let first_color = originals
+            .colors
+            .map(|_| u32::try_from(bytes / 4))
+            .transpose()?;
+        let params = SplitParams {
+            width: self.width(first),
+            count: first,
+            first,
+            colors: first_color.unwrap_or(0),
+            format: format.header(),
+            ..Default::default()
+        };
+        let vertices = if originals.packed && first_color.is_none() && count == 0 {
+            originals.vertices.clone()
+        } else {
+            let colors = if first_color.is_some() {
+                u64::from(total) * 4
+            } else {
+                0
+            };
+            let out = self.output(bytes + colors)?;
+            if originals.packed {
+                encoder.copy_buffer_to_buffer(originals.vertices, 0, &out, 0, format.bytes(first));
+                if let Some(colors) = originals.colors {
+                    encoder.copy_buffer_to_buffer(colors, 0, &out, bytes, u64::from(first) * 4);
+                }
+            } else {
+                let entries = [
+                    (1, originals.vertices.as_entire_binding()),
+                    (10, out.as_entire_binding()),
+                    (
+                        11,
+                        originals.colors.unwrap_or(&self.empty).as_entire_binding(),
+                    ),
+                ];
+                self.dispatch(encoder, &self.import().lod.pack, &params, first, &entries);
+            }
+            out
+        };
         if count > 0 {
             let params = SplitParams {
                 width: self.width(count),
                 count,
-                first,
-                colors: first_color.unwrap_or(0),
-                ..Default::default()
+                ..params
             };
             let entries = [
                 (9, meshlets.grown.as_entire_binding()),
@@ -182,6 +215,7 @@ impl Shared {
         Ok(GpuLod {
             vertices,
             vertex_count: total,
+            format,
             first_color,
             meshlets: Arc::new(meshlets),
         })

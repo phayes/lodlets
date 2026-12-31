@@ -57,15 +57,21 @@ struct Drawn {
 impl Drawn {
     fn new(device: &w::Device, queue: &w::Queue, model: &GpuModel, mesh: usize) -> Self {
         let lod = &model.lods[model.layout.meshes[mesh].lod];
-        let mut vertices: Vec<f32> = read(device, queue, &lod.vertices);
+        let mut vertices: Vec<u32> = read(device, queue, &lod.vertices);
         let colors = lod.first_color.map(|first| {
-            assert_eq!(first, 12 * lod.vertex_count);
+            assert_eq!(u64::from(first) * 4, lod.format.bytes(lod.vertex_count));
             vertices.split_off(first as usize)
         });
         let colors = colors.unwrap_or_default();
+        let rows = lodlets::PackedVertices::from_words(vertices).unwrap();
+        assert_eq!(rows.format(), lod.format);
+        assert_eq!(rows.len(), lod.vertex_count as usize);
         Self {
-            vertices: bytemuck::cast_slice(&vertices).to_vec(),
-            colors: bytemuck::cast_slice(&colors).to_vec(),
+            vertices: (0..rows.len()).map(|i| rows.vertex(i)).collect(),
+            colors: colors
+                .into_iter()
+                .map(|word| lodlets::VertexColor(word).unpack())
+                .collect(),
             meshlets: read(device, queue, &lod.meshlets.meshlets),
             groups: read(device, queue, &model.tables[mesh].groups),
             order: read(device, queue, &model.tables[mesh].order),
@@ -381,7 +387,13 @@ parts: { Plain: {}, Full: { grow_to: 0.9 } }";
         let from = trees[1].vertices.iter().take(count).copied();
         let rows: Vec<[u32; 4]> = read(&device, &queue, &grown.meshlets.grown);
         let from = from.chain(rows.iter().map(|row| originals[row[3] as usize]));
-        let expected: Vec<_> = from.map(|v| paint(v.position)).collect();
+        let expected: Vec<_> = from
+            .map(|v| {
+                lodlets::VertexColor::pack(paint(v.position))
+                    .unwrap()
+                    .unpack()
+            })
+            .collect();
         assert_eq!(trees[1].colors, expected);
         assert_eq!(trees[0].colors, expected[..count]);
     } else {
@@ -717,7 +729,7 @@ fn plain_meshlets_keep_texture_positions_on_request() {
     let config = ModelConfig::from_yaml("keep_uvs: [Bark]").unwrap();
     let kept = |source: &GpuSource, config| {
         let model = bake(&baker, source, config);
-        let vertices: Vec<Vertex> = read(&device, &queue, &model.lods[0].vertices);
+        let vertices = Drawn::new(&device, &queue, &model, 0).vertices;
         let mut kept = vertices.iter().map(|v| (v.uv.to_array(), v.tangent.w));
         kept.any(|k| k == ([1., 1.], -1.))
     };
@@ -858,8 +870,15 @@ defaults: { lod: [meshlets, voxlets], opaque: false }";
     let color = |bytes: &mut Vec<u8>| bytes.extend([0; 12]);
     fails(find(13), &color, "wrong number of vertex colours");
     for value in [-1., f32::NAN, 1e6] {
-        let change = |b: &mut Vec<u8>| b[4..8].copy_from_slice(&f32::to_le_bytes(value));
-        fails(find(13), &change, "a vertex colour is negative");
+        // All RGB9E5 words are finite and nonnegative. Reject out-of-range
+        // values during conversion, before they can enter the file.
+        let error = lodlets::VertexColor::pack(Vec3::splat(value)).unwrap_err();
+        assert!(error.to_string().contains("a vertex colour is negative"));
+        fails(
+            find(2),
+            &|b| b[..4].copy_from_slice(&value.to_le_bytes()),
+            "unknown vertex format",
+        );
     }
 
     // Each voxel level has a section of its own at the end, coarsest first.
@@ -883,8 +902,10 @@ defaults: { lod: [meshlets, voxlets], opaque: false }";
     // Meshlets that use a vertex the file no longer has.
     let mut bad = good.clone();
     let vertices = &mut bad[find(2)].1;
-    vertices.truncate(vertices.len() - size_of::<Vertex>());
-    bad[find(13)].1.truncate(3 * size_of::<Vec3>());
+    vertices.truncate(vertices.len() - file.vertices()[&0].format().stride() * 4);
+    bad[find(13)]
+        .1
+        .truncate(3 * size_of::<lodlets::VertexColor>());
     let file = ModelFile::from_bytes(&assemble(&start, &bad)).unwrap();
     let error = baker.upload(&file).unwrap().finish().err().unwrap();
     assert!(error.to_string().contains("damaged"), "{error}");

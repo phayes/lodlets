@@ -14,6 +14,7 @@ pub mod ids;
 mod import;
 mod layout;
 pub mod model;
+mod packed;
 pub mod places;
 mod plan;
 mod quality;
@@ -44,6 +45,7 @@ pub use model::{
     Image, Material, ModelScene, Placement, SourceModel, Surface, VOXEL_REFLECTANCE,
     VOXEL_ROUGHNESS,
 };
+pub use packed::{PackedVertices, VertexColor, VertexFormat};
 pub use plan::{Assignment, ModelPlan, Part, PartOrigin, PartRules, divide};
 pub use quality::{FarQuality, Quality, ViewQuality};
 pub use rules::HandoffMode;

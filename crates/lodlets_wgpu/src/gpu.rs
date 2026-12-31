@@ -131,6 +131,9 @@ pub struct GpuSurface {
 }
 
 /// An imported model ready for baking on the GPU.
+///
+/// The baker relies on the importer's checks for finite attributes, valid colours
+/// and in-range indices. Leave the checked buffers unchanged until baking finishes.
 #[derive(Clone, Debug)]
 pub struct GpuSource {
     pub scene: ModelScene,

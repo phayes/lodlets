@@ -2,7 +2,7 @@
 // match `VertexOutput` in Bevy's `prepass/io.wesl`.
 import pecania::meshlets::draw::{NO_POSITION, NO_VERTEX};
 import package::placement::Row;
-import lodlets::layout::fetch::{Source, batch, facing, source, vec3_at, vertex_color, vertices};
+import lodlets::layout::fetch::{Source, batch, facing, source, position_at, normal_at, tangent_at, uv_at, vertex_color};
 import nibe_gpu::encoding::texture_format::unpack_rgb9e5ufloat;
 @if(moving) import lodlets::layout::movement::{into_mesh, offset_before, offset_now};
 
@@ -59,8 +59,7 @@ fn camera(from_: Source) -> Corner {
     var out: Corner;
     out.clip = NO_POSITION;
     if from_.vertex == NO_VERTEX { return out; }
-    let at = 12u * from_.vertex;
-    let position = vec4f(vec3_at(at), 1.);
+    let position = vec4f(position_at(from_.vertex), 1.);
     let m = table[from_.place].world;
 
     // Cofactors keep normals perpendicular to stretched surfaces. Correct their sign
@@ -70,15 +69,16 @@ fn camera(from_: Source) -> Corner {
         cross(turned[1], turned[2]), cross(turned[2], turned[0]), cross(turned[0], turned[1]),
     );
     let mirror = select(1., -1., dot(turned[0], sides[0]) < 0.);
-    var own = vec3_at(at + 5u);
+    var own = normal_at(from_.vertex);
     // Use the face normal for flat shading when a vertex has no normal.
     if dot(own, own) <= 1e-20 { own = facing(from_.meshlet, from_.triangle); }
-    let along = vec4f(vec3_at(at + 8u), 0.) * m;
+    let basis = tangent_at(from_.vertex);
+    let along = vec4f(basis.xyz, 0.) * m;
 
     out.clip = from_.own.clip_from_mesh * position;
-    out.uv = vec2f(vertices[at + 3u], vertices[at + 4u]);
+    out.uv = uv_at(from_.vertex);
     out.normal = normalize(mirror * (sides * own));
-    out.tangent = vec4f(along / max(length(along), 1e-30), vertices[at + 11u] * mirror);
+    out.tangent = vec4f(along / max(length(along), 1e-30), basis.w * mirror);
     out.world = vec4f(position * m, 1.);
     out.before = vec4f(position * table[from_.place].previous, 1.);
     out.row = from_.place;
@@ -108,10 +108,9 @@ fn shadow(instance: u32, corner: u32) -> Shadow {
     out.clip = NO_POSITION;
     let from_ = source(instance, corner);
     if from_.vertex == NO_VERTEX { return out; }
-    let at = 12u * from_.vertex;
-    let position = vec4f(vec3_at(at), 1.);
+    let position = vec4f(position_at(from_.vertex), 1.);
     out.clip = from_.own.clip_from_mesh * position;
-    out.uv = vec2f(vertices[at + 3u], vertices[at + 4u]);
+    out.uv = uv_at(from_.vertex);
     out.world = vec4f(position * table[from_.place].world, 1.);
     @if(moving)
     if from_.own.strengths != 0u {

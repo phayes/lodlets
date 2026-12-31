@@ -485,18 +485,21 @@ fn capture(mut app: App, args: &Args, dir: &Path) -> Result<()> {
         if args.far.is_some() {
             println!("Waited {:.0} ms", 1e3 * start.elapsed().as_secs_f64());
         }
-        let mut times = vec![];
+        let (mut times, mut updates) = (vec![], vec![]);
         for frame in 0..48 {
+            let update = Instant::now();
             app.update();
+            let cpu = update.elapsed().as_secs_f64() * 1000.;
             let time = timer.time(device, period)?;
             if frame >= 16 {
                 times.push(time);
+                updates.push(cpu);
             }
         }
-        times.sort_by(f64::total_cmp);
+        measure::frame_times(&mut times, &mut updates);
         println!(
             "{distance} sizes away: {:.2} ms, {:?}",
-            times[times.len() / 2],
+            times[(times.len() - 1) / 2],
             stats(&app)
         );
         let path = dir.join(format!("{distance}.png"));

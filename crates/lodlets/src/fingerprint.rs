@@ -18,7 +18,7 @@ impl ModelConfig {
     pub fn fingerprint(&self, identity: &[u8]) -> Result<[u8; 16]> {
         let mut hash = XxHash3_128::new();
         // Version bake algorithms independently of the readable file format.
-        add(&mut hash, b"triangle-baker-v1");
+        add(&mut hash, b"packed-vertices");
         add(&mut hash, identity);
         // Rule order is part of the stored recipe, even when every key is exact.
         add(&mut hash, &serde_json::to_vec(self)?);

@@ -575,6 +575,11 @@ three vertices form a triangle unless you also supply indices. A triangle whose
 three normals are zero looks flat. [Vertex colours](#vary-the-colours) are optional and go in a
 list of their own, with three `f32` values each.
 
+These are the inputs to the baker. It keeps full precision for simplifying the mesh,
+growing leaves and making voxels. The finished file and the drawing buffers use
+[packed vertices](vertex-packing.md). Use `Material::keep_uvs` if a replacement
+material needs texture coordinates or tangents that the original could leave out.
+
 The shader can write its triangle count to a buffer, so your code doesn't have to know it.
 The buffers can be larger than what the shader uses.
 

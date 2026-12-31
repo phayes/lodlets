@@ -4,7 +4,7 @@ use crate::meshlets::{GpuTables, MeshletTables};
 use crate::voxels::bake::{GpuBaker, GpuVoxels, Settings};
 use crate::{ModelConfig, ModelLayout, ModelPlan, gpu::lods::Originals};
 use lodlets::{
-    ModelFile, StoredVoxels,
+    ModelFile, PackedVertices, StoredVoxels, VertexColor, VertexFormat,
     file::{self, FileLod, GrownVertex},
 };
 use pecania::workgroup::gpu::{EncodedMeshlets, MeshletLists, MeshletLod};
@@ -12,14 +12,14 @@ use pecania::workgroup::gpu::{EncodedMeshlets, MeshletLists, MeshletLod};
 /// Meshlets for one surface, at every level of detail.
 #[derive(Clone, Debug)]
 pub struct GpuLod {
-    /// Tightly packed [`Vertex`] values indexed by the meshlets. The surface's own vertices come
+    /// Packed vertex rows indexed by the meshlets. The surface's own vertices come
     /// first, followed by vertices added by [`Policy::grow_to`](lodlets::Policy::grow_to). Optional
     /// RGB values follow all vertices in the same order.
     pub vertices: w::Buffer,
+    pub format: VertexFormat,
     /// Number of vertices, including those that were added.
     pub vertex_count: u32,
-    /// Offset of the first colour in `vertices`, measured in `f32` values. Each vertex has
-    /// three consecutive values in linear RGB order. `None` means there are no vertex colours.
+    /// Offset of the first RGB9E5 colour in 32-bit words, or None without colours.
     pub first_color: Option<u32>,
     /// Use [`GpuTables`] to select meshlets for drawing. The groups and nodes here ignore
     /// the minimum surface area each part must keep.
@@ -174,12 +174,12 @@ impl ModelBaker {
             let bytes = |size: usize| u64::from(originals) * size as u64;
             vertices
                 .entry(info.surface)
-                .or_insert_with(|| copy(&lod.vertices, 0, bytes(size_of::<Vertex>())));
+                .or_insert_with(|| copy(&lod.vertices, 0, lod.format.bytes(originals)));
             if let Some(first) = lod.first_color {
                 let start = u64::from(first) * 4;
                 colors
                     .entry(info.surface)
-                    .or_insert_with(|| copy(&lod.vertices, start, bytes(size_of::<Vec3>())));
+                    .or_insert_with(|| copy(&lod.vertices, start, bytes(size_of::<VertexColor>())));
             }
             let bytes = u64::from(added) * size_of::<GrownVertex>() as u64;
             grown.push((added > 0).then(|| copy(&lod.meshlets.grown, 0, bytes)));
@@ -217,7 +217,7 @@ impl ModelBaker {
 
         let vertices = vertices
             .into_iter()
-            .map(|(surface, copy)| Ok((surface, copy.wait()?)));
+            .map(|(surface, copy)| Ok((surface, PackedVertices::from_words(copy.wait()?)?)));
         let colors = colors
             .into_iter()
             .map(|(surface, copy)| Ok((surface, copy.wait()?)));
@@ -296,14 +296,24 @@ impl Importer {
         for (&surface, list) in file.vertices() {
             let colors = file.colors().get(&surface);
             let colors = colors.map(|list| shared.table(list)).transpose()?;
-            vertices.insert(surface, (shared.table(list)?, colors, list.len() as u32));
+            vertices.insert(
+                surface,
+                (
+                    shared.table(list.words())?,
+                    colors,
+                    u32::try_from(list.len())?,
+                    list.format(),
+                ),
+            );
         }
         let lods = file.lods().iter().zip(&layout.lods).map(|(lod, info)| {
-            let (vertices, colors, count) = &vertices[&info.surface];
+            let (vertices, colors, count, format) = &vertices[&info.surface];
             let originals = Originals {
                 vertices,
                 colors: colors.as_ref(),
                 count: *count,
+                format: *format,
+                packed: true,
             };
             let meshlets = shared.unpack(batches.step()?, lod, *count, &damaged)?;
             shared.with_grown(batches.step()?, originals, meshlets)

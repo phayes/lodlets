@@ -305,6 +305,20 @@ fn finish(
         e.copy_buffer_to_buffer(b, 0, cpu, 0, b.size());
     }
 }
+/// Prints frame times in milliseconds. The update ends before the GPU readback.
+pub fn frame_times(gpu: &mut [f64], cpu: &mut [f64]) {
+    for (name, times) in [("GPU", gpu), ("Update", cpu)] {
+        times.sort_by(f64::total_cmp);
+        let p = |q: usize| times[(times.len() * q).div_ceil(100) - 1];
+        println!(
+            "{name} ms (median, p95, max) {:.3} {:.3} {:.3}",
+            p(50),
+            p(95),
+            p(100)
+        );
+    }
+}
+
 pub fn report(what: &str, [a, b]: [Vec<f64>; 2]) -> Result<()> {
     ensure!(a.len() == b.len() && !a.is_empty());
     let delta: Vec<_> = b.iter().zip(&a).map(|(y, x)| y - x).collect();

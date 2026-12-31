@@ -77,7 +77,7 @@ public struct Batch {
     mesh_triangles: u32,
     // Where to list the meshlets that the index buffer leaves out, in the visible list.
     first_left_out: u32,
-    // Offset of the first vertex colour in floats from the start of `vertices`, or zero if absent.
+    // Offset of the first vertex colour in words from the start of `vertices`, or zero if absent.
     first_vertex_color: u32,
     // Matrix index of the first group of tints in `placements`, or zero if absent.
     first_placement_color: u32,

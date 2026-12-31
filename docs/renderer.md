@@ -81,6 +81,13 @@ fn tested(in: Corner, @builtin(front_facing) front: bool) -> @location(0) vec4f 
 `surface` returns the colour, normal, roughness and so on. The colour already includes
 [those of the vertices and of each copy](models.md#vary-the-colours). Replace the return value with your own G-buffer outputs.
 
+To read an attribute yourself, import `source` and the functions you need from
+`lodlets::layout::fetch`. Pass `source(instance, index).vertex` to `position_at`,
+`normal_at`, `uv_at`, `tangent_at` or `vertex_color`. A missing UV or tangent reads
+as zero, a missing colour as white. A zero normal means to use the face normal from
+`facing` with the source's meshlet and triangle. The [row length](vertex-packing.md)
+depends on the material and its UV range.
+
 | You draw | Import from | Vertex shader calls | Pixel shader calls |
 | --- | --- | --- | --- |
 | Triangles | `lodlets::draw::meshlets` | `corner` | `surface` and `given_away` |

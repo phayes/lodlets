@@ -3,7 +3,7 @@
 // vertices, start with `rest` instead.
 import pecania::meshlets::draw::{NO_POSITION, NO_VERTEX};
 import package::layout::drawing::{COLOR_MAP, NORMAL_MAP, PAINTED, Placed, TWO_SIDED};
-import package::layout::fetch::{Source, batch, facing, source, vec3_at, vertex_color, vertices};
+import package::layout::fetch::{Source, batch, facing, source, position_at, normal_at, tangent_at, uv_at, vertex_color};
 import package::layout::movement::{into_mesh, offset_before, offset_now};
 import package::layout::mesh_view::{objects, previous, relinquished, view};
 import package::surface::{MESHLET_PAINT, Surface, painted, screen};
@@ -59,7 +59,7 @@ public struct Rest {
 public fn rest(instance: u32, index: u32) -> Rest {
     let own = source(instance, index);
     if own.vertex == NO_VERTEX { return Rest(vec3f(0.), vec3f(0.), vec3f(0.), vec3f(0.), vec2u(0u), own); }
-    let inside = placements[own.own.placement] * vec4f(vec3_at(12u * own.vertex), 1.);
+    let inside = placements[own.own.placement] * vec4f(position_at(own.vertex), 1.);
     let object = objects[own.own.object];
     return Rest(
         (object.world * inside).xyz, own.own.root, (object.previous * inside).xyz, own.own.last_root,
@@ -86,8 +86,7 @@ fn corner_from(from_: Source, inner: vec3f, now: vec3f, last: vec3f) -> Corner {
     if from_.vertex == NO_VERTEX {
         return Corner(NO_POSITION, vec3f(0.), vec3f(0.), vec2f(0.), vec3f(0.), vec4f(0.), 0u, vec3f(0.), vec2u(0u));
     }
-    let at = 12u * from_.vertex;
-    let position = vec4f(vec3_at(at), 1.);
+    let position = vec4f(position_at(from_.vertex), 1.);
     let object = objects[from_.own.object];
     let placement = placements[from_.own.placement];
     let inside = placement * position;
@@ -97,15 +96,16 @@ fn corner_from(from_: Source, inner: vec3f, now: vec3f, last: vec3f) -> Corner {
     let m = object.world * placement;
     let sides = mat3x3f(cross(m[1].xyz, m[2].xyz), cross(m[2].xyz, m[0].xyz), cross(m[0].xyz, m[1].xyz));
     let mirror = select(1., -1., dot(m[0].xyz, sides[0]) < 0.);
-    var own = vec3_at(at + 5u);
+    var own = normal_at(from_.vertex);
     // Use the face normal for flat shading when a vertex has no normal.
     if dot(own, own) <= 1e-20 { own = facing(from_.meshlet, from_.triangle); }
     let normal = normalize(mirror * (sides * own));
-    let along = (m * vec4f(vec3_at(at + 8u), 0.)).xyz;
+    let basis = tangent_at(from_.vertex);
+    let along = (m * vec4f(basis.xyz, 0.)).xyz;
     let tangent = along / max(length(along), 1e-30);
     return Corner(
         from_.own.clip_from_mesh * vec4f(position.xyz + inner, 1.), (object.world * inside).xyz + now,
-        (object.previous * inside).xyz + last, vec2f(vertices[at + 3u], vertices[at + 4u]), normal, vec4f(tangent, vertices[at + 11u] * mirror),
+        (object.previous * inside).xyz + last, uv_at(from_.vertex), normal, vec4f(tangent, basis.w * mirror),
         from_.own.tag, vertex_color(from_.vertex) * placement_color(from_.own.placement),
         object.custom,
     );
@@ -135,9 +135,8 @@ public fn moved_shadow_corner(at: Rest, now: vec3f) -> ShadowCorner {
 
 fn shadow_from(from_: Source, inner: vec3f) -> ShadowCorner {
     if from_.vertex == NO_VERTEX { return ShadowCorner(NO_POSITION, vec2f(0.), 0., 0u); }
-    let at = 12u * from_.vertex;
-    let clip = from_.own.clip_from_mesh * vec4f(vec3_at(at) + inner, 1.);
-    return ShadowCorner(clip, vec2f(vertices[at + 3u], vertices[at + 4u]), clip.z, from_.own.tag);
+    let clip = from_.own.clip_from_mesh * vec4f(position_at(from_.vertex) + inner, 1.);
+    return ShadowCorner(clip, uv_at(from_.vertex), clip.z, from_.own.tag);
 }
 
 // Prepares a corner for GPUs that always cut off triangles in front of the near plane. The

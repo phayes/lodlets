@@ -94,7 +94,12 @@ impl App {
             normal_map: None,
             sampler: device.create_sampler(&Default::default()),
         };
-        let source = MeshSource::new(&lod, &tables, &mesh.vertices, surface)?;
+        let packed = lodlets::PackedVertices::pack(&lodlets::Material::default(), &vertices)?;
+        let draw = buffer(
+            bytemuck::cast_slice(packed.words()),
+            w::BufferUsages::empty(),
+        );
+        let source = MeshSource::new(&lod, &tables, &draw, surface)?;
         let part = PartSource {
             placements: vec![PlacementSource {
                 mesh: 0,

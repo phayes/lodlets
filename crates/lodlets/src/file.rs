@@ -10,8 +10,11 @@ pub use pecania::meshlets;
 pub use stored::{LevelBytes, StoredLevel, StoredVoxels};
 
 use crate::selection::validate_hierarchy;
-use crate::voxels::{MAX_LEVELS, bake::valid_color};
-use crate::{Image, ModelConfig, ModelLayout, ModelScene, Part, Use, Vertex};
+use crate::voxels::MAX_LEVELS;
+use crate::{
+    Image, ModelConfig, ModelLayout, ModelScene, PackedVertices, Part, Use, VertexColor,
+    VertexFormat,
+};
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use container::{Content, Section, Table};
@@ -167,8 +170,8 @@ struct Description {
 pub struct ModelFile {
     fingerprint: [u8; 16],
     layout: ModelLayout,
-    vertices: BTreeMap<usize, Vec<Vertex>>,
-    colors: BTreeMap<usize, Vec<Vec3>>,
+    vertices: BTreeMap<usize, PackedVertices>,
+    colors: BTreeMap<usize, Vec<VertexColor>>,
     lods: Vec<FileLod>,
     voxels: Vec<Option<StoredVoxels>>,
     images: Vec<Option<Image>>,
@@ -183,8 +186,8 @@ impl ModelFile {
     pub fn new(
         fingerprint: [u8; 16],
         layout: ModelLayout,
-        vertices: BTreeMap<usize, Vec<Vertex>>,
-        colors: BTreeMap<usize, Vec<Vec3>>,
+        vertices: BTreeMap<usize, PackedVertices>,
+        colors: BTreeMap<usize, Vec<VertexColor>>,
         lods: Vec<FileLod>,
         voxels: Vec<Option<StoredVoxels>>,
         images: Vec<Option<Image>>,
@@ -203,8 +206,8 @@ impl ModelFile {
     fn from_layout(
         fingerprint: [u8; 16],
         layout: ModelLayout,
-        vertices: BTreeMap<usize, Vec<Vertex>>,
-        colors: BTreeMap<usize, Vec<Vec3>>,
+        vertices: BTreeMap<usize, PackedVertices>,
+        colors: BTreeMap<usize, Vec<VertexColor>>,
         lods: Vec<FileLod>,
         voxels: Vec<Option<StoredVoxels>>,
         images: Vec<Option<Image>>,
@@ -231,7 +234,22 @@ impl ModelFile {
                 vertices.is_some_and(|v| !v.is_empty()),
                 "some meshlets have no vertices"
             );
-            let count = vertices.map_or(0, Vec::len);
+            let vertices = vertices.unwrap();
+            let surface = &layout.scene.surfaces[info.surface];
+            let material = &layout.scene.materials[surface.material];
+            ensure!(
+                [false, true]
+                    .into_iter()
+                    .any(|wide| VertexFormat::new(material, wide) == vertices.format()),
+                "vertex format disagrees with material"
+            );
+            let count = vertices.len();
+            ensure!(
+                count
+                    .checked_add(lod.grown.len())
+                    .is_some_and(|n| n <= u32::MAX as usize),
+                "too many vertices"
+            );
             let colored = layout.scene.surfaces[info.surface].vertex_colors;
             ensure!(
                 colors.get(&info.surface).map(Vec::len) == colored.then_some(count),
@@ -245,17 +263,6 @@ impl ModelFile {
                 "a leaf that was made larger has a bad vertex"
             );
         }
-        for vertices in vertices.values() {
-            let values: &[f32] = bytemuck::cast_slice(vertices);
-            ensure!(
-                values.iter().all(|x| x.is_finite()),
-                "a vertex has a value that isn't a finite number"
-            );
-        }
-        ensure!(
-            colors.values().flatten().all(|&color| valid_color(color)),
-            "a vertex colour is negative, too large or not a number"
-        );
         for (part, voxels) in layout.parts.iter().zip(&voxels) {
             let policy = &part.policy;
             ensure!(
@@ -381,12 +388,12 @@ impl ModelFile {
     }
 
     /// Vertices for each surface with meshlets, keyed by its position in the scene.
-    pub fn vertices(&self) -> &BTreeMap<usize, Vec<Vertex>> {
+    pub fn vertices(&self) -> &BTreeMap<usize, PackedVertices> {
         &self.vertices
     }
 
     /// Maps surface indices to colours in vertex order. Omits surfaces without vertex colours.
-    pub fn colors(&self) -> &BTreeMap<usize, Vec<Vec3>> {
+    pub fn colors(&self) -> &BTreeMap<usize, Vec<VertexColor>> {
         &self.colors
     }
 
@@ -479,7 +486,7 @@ impl ModelFile {
                 let voxels = self.voxels[i].as_ref().context("a part has no voxels")?;
                 voxels.describe().into()
             }
-            Kind::Vertices => rows(&self.vertices[&i]),
+            Kind::Vertices => rows(self.vertices[&i].words()),
             Kind::Colors => rows(&self.colors[&i]),
             Kind::Meshlets => rows(&self.lods[i].hierarchy.meshlets),
             Kind::Bounds => rows(&self.lods[i].hierarchy.bounds),
@@ -583,7 +590,10 @@ impl ModelFile {
             match kind {
                 Kind::Description | Kind::Voxels => unreachable!("read separately"),
                 Kind::VoxelDescription => described.push((at, bytes)),
-                Kind::Vertices => drop(file.vertices.insert(at, rows(&bytes)?)),
+                Kind::Vertices => drop(
+                    file.vertices
+                        .insert(at, PackedVertices::from_words(rows(&bytes)?)?),
+                ),
                 Kind::Colors => drop(file.colors.insert(at, rows(&bytes)?)),
                 Kind::Meshlets => file.lods[at].hierarchy.meshlets = rows(&bytes)?,
                 Kind::Bounds => file.lods[at].hierarchy.bounds = rows(&bytes)?,

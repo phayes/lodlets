@@ -601,20 +601,22 @@ fn capture(mut app: App, views: &[View], folder: &Path) -> Result<()> {
         }
         let settled = start.elapsed().as_secs_f32();
 
-        let (mut times, mut steps) = (vec![], vec![]);
+        let (mut times, mut steps, mut updates) = (vec![], vec![], vec![]);
         for _ in 0..32 {
             // Forget the frames before this one.
             timer.forget_steps();
+            let update = Instant::now();
             app.update();
+            updates.push(update.elapsed().as_secs_f64() * 1000.);
             times.push(timer.time(device, period)?);
             steps.push(timer.steps(device, period)?);
         }
-        times.sort_by(f64::total_cmp);
+        measure::frame_times(&mut times, &mut updates);
         let now = stats(&app);
         ensure!(now.missed == 0, "lists overflowed");
         println!(
             "{view:?}: {:.2} ms, settled after {settled:.2} s with at most {longest:.2} ms, {now:?}",
-            times[times.len() / 2],
+            times[(times.len() - 1) / 2],
         );
         measure::report_steps(&steps);
         let path = folder.join(format!("{}.png", view.name()));

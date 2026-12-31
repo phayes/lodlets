@@ -65,7 +65,7 @@ pub struct Batch {
     pub reflectance: f32,
     pub mesh_triangles: u32,
     pub first_left_out: u32,
-    /// Offset of the first vertex colour in `f32` values, or zero if the mesh has none.
+    /// Offset of the first vertex colour in words, or zero if the mesh has none.
     pub first_vertex_color: u32,
     /// Offset of the placement tints in units of one transform matrix. Zero if this mesh
     /// has no tinted placements.
@@ -83,8 +83,7 @@ pub struct MeshBuffers<'a> {
     /// Vertex indices grouped by meshlet.
     pub lists: &'a w::Buffer,
     pub triangles: &'a w::Buffer,
-    /// Tightly packed [`Vertex`](crate::meshlets::Vertex) values followed by optional colours
-    /// in vertex order. See [`MeshSource::first_color`].
+    /// A lodlets::PackedVertices buffer followed by optional RGB9E5 colours in vertex order.
     pub vertices: &'a w::Buffer,
 }
 
@@ -121,10 +120,8 @@ pub struct MeshSource<'a> {
     /// Largest number of triangles in one meshlet.
     pub triangles: u32,
     pub surface: Surface<'a>,
-    /// Offset of the first colour in [`MeshBuffers::vertices`], counted in `f32` values.
-    /// Use `None` for an uncoloured mesh. Otherwise, append three consecutive `f32` values
-    /// per vertex after the last vertex, in linear RGB order. Each channel multiplies the
-    /// surface colour and can exceed 1 to brighten it.
+    /// Word offset of the first RGB9E5 colour, or None for an uncoloured mesh.
+    /// Append one word per vertex after the final vertex row.
     pub first_color: Option<u32>,
 }
 
@@ -141,7 +138,7 @@ pub(crate) fn meshlet_bounds(lod: &MeshletLod) -> (Vec3, Vec3) {
 impl<'a> MeshSource<'a> {
     /// Describes a mesh that Pecania has divided into meshlets. Make the tables from
     /// `lod.hierarchy` with [`MeshletTables`](crate::meshlets::MeshletTables). `vertices` holds one
-    /// [`Vertex`](crate::meshlets::Vertex) for each position that Pecania got, then one for each row of
+    /// packed row for each position that Pecania got, then one for each row of
     /// `lod.grown`. If colours follow the vertices, set [`Self::first_color`] after construction.
     ///
     /// Returns an error if there are no meshlets.
