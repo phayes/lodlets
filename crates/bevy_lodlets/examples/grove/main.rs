@@ -2,6 +2,8 @@
 #[path = "../common/measure.rs"]
 pub mod measure;
 mod probe;
+#[path = "../common/sharpen.rs"]
+mod sharpen;
 #[path = "../common/sunset.rs"]
 mod sunset;
 #[path = "../common/sway.rs"]
@@ -114,6 +116,8 @@ struct Args {
     /// GPU milliseconds for model rendering, across all views.
     #[arg(long)]
     target_ms: Option<f32>,
+    #[command(flatten)]
+    sharpen: sharpen::SharpenArgs,
     /// Shared memory target in MiB.
     #[arg(long)]
     budget_mib: Option<u64>,
@@ -278,6 +282,7 @@ fn main() -> Result<()> {
             ..default()
         });
         settings.budget.target_ms = a.target_ms;
+        settings.budget.sharpen = a.sharpen.settings();
         settings.budget.memory_bytes = a.budget_mib.map(|m| m.saturating_mul(1 << 20));
     }
     w.insert_resource(a.quality);

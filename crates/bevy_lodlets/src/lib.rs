@@ -35,7 +35,9 @@ mod ranges;
 mod settings;
 mod shaders;
 
-pub use lodlets::budget::{Budget as LodBudget, Memory as LodMemory, Timing as LodTiming};
+pub use lodlets::budget::{
+    Budget as LodBudget, Memory as LodMemory, Sharpen as LodSharpen, Timing as LodTiming,
+};
 pub use lodlets::rules::HandoffMode;
 pub use lodlets::{FarQuality, Quality, ViewQuality};
 pub use lodlets_wgpu::draw::{ChunkSettings as LodChunks, ChunkStats as LodChunkStats};

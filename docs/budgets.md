@@ -5,9 +5,86 @@ or [use the wgpu API](renderer.md#optional-frame-budgets). Both controls
 start off. The quality preset is the ceiling and the minimum defaults to
 `LOW`. A time limit can be useful even when it cannot be met in every view.
 
+In the Ridge viewer, open **Quality** with **H** if hidden. Drag a number or
+click it, type a value and press **Enter**. **GPU time, ms** updates while
+dragging. **Memory, MiB** accepts values from 1 MiB and applies when you
+release the mouse or finish typing.
+Changing a number turns that budget on. Each **On/Off** button keeps the last
+value. Without command-line limits the fields start at 16 ms and 512 MiB,
+both off. **Streaming, MiB** only appears when the shared memory budget is off.
+The readout shows the measured GPU work and quality step when timing is active,
+and the estimated working set in MiB.
+
+## How does detail recover?
+
+**Max** sets the best allowed quality. In the readout, **step 0/32** uses
+your selected quality and **32/32** uses the configured minimum. The GPU
+time controller restores detail when it has room, even while flying. At
+the target it holds the current quality. When the GPU repeatedly goes
+over, it reduces detail. The memory budget stays the same throughout.
+
+With a 16 ms target, a steady 14 ms lets the controller try one finer step
+after four measurements at the current step. It tries two steps below
+12.8 ms and four below 8 ms. Near the target it leaves a 2% margin for
+noise. It checks both the latest and smoothed costs. Delayed measurements
+from other steps don't move the current one. A brief overrun after adding
+detail can come from redrawing cached shadows. The controller lets small
+overruns settle for a few measurements and reacts faster to a large miss.
+If a finer step repeatedly goes over budget, the controller waits longer
+between attempts to avoid repeated visible changes. A substantial drop in
+measured cost at the same level lets it try again sooner.
+
+To check what limits detail, pause with **Space** and switch **GPU time**
+off to see the preset. Leave memory unchanged for the comparison. Give
+streaming time to catch up. If **parts coarser than wanted** stays above
+zero, try increasing **Memory** or, when that budget is off, **Streaming**.
+Even at Max, distant objects can use voxels or far meshes.
+
+## Sharpen
+
+Enable **GPU time** and check **Sharpen** in Ridge, or use **Limit GPU time**
+and **Sharpen** in Studio. Sharpen is off by default. Use it if you are
+willing to trade some frame rate for extra detail when the view moves
+slowly. The readout shows the active target, including the extra time.
+Normal recovery works with Sharpen on or off.
+
+* **Extra GPU** limits the additional time to a percentage of the ordinary
+  target. At 25%, 16 ms can rise to 20 ms. The default is 100%, up to 32 ms
+  in this example. The selected preset and memory budget still apply.
+* **Delay** defaults to 500 ms of low screen motion in every participating
+  camera. The extra allowance fades smoothly from full at 6 pixels per
+  second or slower to zero at 96 pixels per second. Fast motion, a change
+  of cameras or a viewport resize ends the allowance and restarts the delay.
+  Small motions are averaged over 100 ms. After fast motion the estimate
+  must fall below 84 pixels per second to start recovering extra time.
+  Frequent changes of rendering resolution can keep restarting the delay.
+* **Target ramp** defaults to 1000 ms. Enter a longer time to make the extra
+  detail appear gradually during gameplay. The ramp slows near the active
+  target and holds when there is no room. It can make up for up to 100 ms
+  of delayed GPU measurements. Time spent over budget or in a pause longer
+  than 250 ms adds no progress. Zero removes the rate limit. Detail can
+  return sooner when it fits the ordinary target. When motion resumes,
+  the renderer keeps improvements measured to fit that target. An instant
+  ramp can skip intermediate settings, leaving less detail confirmed to fit.
+  Baked levels and shadows can still change in steps.
+
+The renderer estimates the fastest camera motion by reprojecting the
+centre and four off-centre points at a representative scene depth. It
+samples up to 128 object origins per moving view. Translation, rotation
+and zoom count. Wind, moving lights, shadow cameras and temporal jitter
+do not. This is one estimate per view. Individual objects still use the
+same quality policy.
+
+Try a five-second target ramp. Pan slowly, then quickly, watching the GPU
+target and quality step. The same flags work in Grove.
+
+```sh
+cargo run --release --locked -p bevy_lodlets --example ridge -- --wooded --view overlook --target-ms 16 --budget-mib 512 --sharpen --sharpen-extra-percent 25 --sharpen-delay-ms 500 --sharpen-ramp-ms 5000
+```
+
 ## Which scenes benefit?
 
-Preliminary development captures on 31 December 2026, Apple M1 Max,
+Preliminary captures from before the recovery changes, 31 December 2026, Apple M1 Max,
 Metal, 1920 × 1080, release build, `MAX`, one camera voxel pass. Another
 renderer was busy. These are examples of how the settings behave. Repeat
 in a quiet window before deciding on defaults or judging small differences.

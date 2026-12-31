@@ -71,34 +71,56 @@ impl State {
     }
 }
 
+type CameraViews<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ExtractedView,
+        &'static Msaa,
+        Has<bevy::core_pipeline::prepass::DeferredPrepass>,
+        Option<&'static MainPassResolutionOverride>,
+    ),
+    With<ExtractedCamera>,
+>;
+
 /// Collects GPU reports from earlier frames, then advances model loads, far mesh builds and
 /// detail loads. Loaded levels only change here, so all cameras in a frame draw the same ones.
 pub(super) fn load(
     mut scene: ResMut<Scene>,
     mut models: ResMut<Models>,
     mut stats: ResMut<LodModelStats>,
-    views: Query<
-        (
-            &ExtractedView,
-            &Msaa,
-            Has<bevy::core_pipeline::prepass::DeferredPrepass>,
-        ),
-        With<ExtractedCamera>,
-    >,
+    views: CameraViews,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
     let models = &mut *models;
     models.timed_views.clear();
     let budget = scene.settings.budget;
-    let pixels = views
-        .iter()
-        .filter(|(_, msaa, deferred)| **msaa == Msaa::Off && *deferred)
+    let cameras = || {
+        views
+            .iter()
+            .filter(|(_, msaa, deferred, _)| **msaa == Msaa::Off && *deferred)
+    };
+    let pixels = cameras()
         .map(|(v, ..)| f64::from(v.viewport.z) * f64::from(v.viewport.w))
         .sum::<f64>();
     let work = pixels as f32 * (1. + (scene.len() as f32).ln_1p());
-    let timing = models
-        .budget
-        .begin_frame(device.wgpu_device(), &queue, budget.target(), work);
+    let timing = models.budget.begin_frame_with_views(
+        device.wgpu_device(),
+        &queue,
+        budget,
+        work,
+        cameras().map(|(view, _, _, resolution)| {
+            describe(
+                view,
+                view.main_pass_viewport(resolution),
+                None,
+                false,
+                LodSampling::Screen,
+                0,
+            )
+        }),
+        Some(&models.kept.scene),
+    );
     if timing.unsupported && !stats.timing.unsupported {
         tracing::warn!("LODlets time control needs TIMESTAMP_QUERY. Keeping the selected quality.");
     }
@@ -122,8 +144,7 @@ pub(super) fn load(
         list_payload: stats.list_payload,
         ..default()
     };
-    let cameras = views;
-    let views = cameras
+    let views = views
         .iter()
         .map(|(view, ..)| view_id(&view.retained_view_entity));
     let views: HashSet<_> = views.collect();
@@ -218,9 +239,7 @@ pub(super) fn load(
     next.update_memory(&models.renderer);
     models.kept.update(&mut scene);
     if let Some(mut settings) = scene.settings.chunks {
-        let views: Vec<_> = cameras
-            .iter()
-            .filter(|(_, msaa, deferred)| **msaa == Msaa::Off && *deferred)
+        let views: Vec<_> = cameras()
             .map(|(v, ..)| draw::ChunkView {
                 clip_from_world: v.clip_from_view * v.world_from_view.to_matrix().inverse(),
                 focal: if v.clip_from_view.w_axis.w == 0. {
@@ -245,7 +264,7 @@ pub(super) fn load(
         let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
             limit.saturating_sub(next.memory.total().saturating_sub(stats.chunks.bytes))
         });
-        if let Some(ms) = budget.target() {
+        if let Some(ms) = timing.target_ms {
             let avg = stats.chunks.build_ms / stats.chunks.builds.max(1) as f32;
             let room = ms - timing.measured_ms.unwrap_or(0.);
             settings.builds = settings.builds.min((room / avg.max(0.1)).max(0.) as usize);

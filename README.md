@@ -57,11 +57,19 @@ Press **Space** to pause the walk. Use **WASD** to fly and drag with the left
 mouse button to look around. Press **F** for a distant view and **C** to see
 far meshes in pink. Press **R** to return to the trail.
 
-In the panel on the right, choose **Max** for the most detail, **Low** for speed
-or **High** or **Medium** for a balance of the two. Drag the sliders to adjust the scenery and
-shadows. Cell width and memory changes take effect when you release the slider.
-Presets keep your memory limit. Press **H** to hide or show the
-panel and the other on-screen information.
+Use the **Quality** panel on the right. Press **H** to hide or show it.
+
+* Drag **GPU time, ms** or **Memory, MiB**, or click a number, type a value and
+  press **Enter**. Changing a value enables that [budget](docs/budgets.md).
+  Use the **On/Off** buttons to compare with the same values saved.
+* With **GPU time** on, detail returns whenever the GPU has room, even while
+  flying. Check [**Sharpen**](docs/budgets.md#sharpen) to allow extra GPU time
+  when the view moves slowly. Try **Extra GPU** at 25%, **Delay** at 500 ms
+  and **Target ramp** at 5000 ms. A 16 ms target can then rise to 20 ms.
+  GPU pressure can slow or pause the ramp.
+* Choose **Max** for the most detail, **Low** for speed, or **High** or **Medium**
+  for a balance. Presets keep both budgets. Drag the sliders to adjust scenery
+  and shadows. Cell width and memory changes apply when you release the mouse.
 
 Add `--sky-occlusion` to try [sky visibility under the canopy](docs/sky-occlusion.md).
 It uses a separate density copy of the scenery and trees. No lighting data

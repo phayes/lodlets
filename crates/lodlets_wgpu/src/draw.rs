@@ -11,7 +11,7 @@ use lodlets::{ids, view};
 mod atlas;
 mod budget;
 pub use budget::FrameBudget;
-pub use lodlets::budget::{Budget, Memory, Timing};
+pub use lodlets::budget::{Budget, Memory, Sharpen, Timing};
 use lodlets::{bounds, handoff, scene, tiles, walk};
 mod chunks;
 mod covers;

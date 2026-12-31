@@ -12,6 +12,8 @@ mod hud;
 pub mod measure;
 mod models;
 mod panel;
+#[path = "../common/sharpen.rs"]
+mod sharpen;
 mod sky;
 #[path = "../common/stand.rs"]
 pub mod stand;
@@ -70,6 +72,8 @@ struct Args {
     /// Aim for this much GPU work on models across all views, in milliseconds.
     #[arg(long)]
     target_ms: Option<f32>,
+    #[command(flatten)]
+    sharpen: sharpen::SharpenArgs,
     /// Share this many MiB among model data, draw lists, shadows and far meshes.
     #[arg(long)]
     budget_mib: Option<u64>,
@@ -288,10 +292,11 @@ fn main() -> Result<()> {
         },
         ..default()
     });
-    let mut app = app(window, args.memory << 20);
+    let mut app = app(window, args.memory << 20, !headless);
     {
         let mut settings = app.world_mut().resource_mut::<LodModelSettings>();
         settings.budget.target_ms = args.target_ms;
+        settings.budget.sharpen = args.sharpen.settings();
         settings.budget.memory_bytes = args.budget_mib.map(|m| m.saturating_mul(1 << 20));
     }
     app.world_mut()
@@ -408,29 +413,32 @@ fn move_sun(world: &mut World) {
 }
 
 /// Fits the picture into the window. Leaves black bars if their shapes differ.
-fn show(world: &mut World, picture: Handle<Image>, size: UVec2) {
+fn show(world: &mut World, picture: Handle<Image>, size: UVec2) -> Entity {
     let size = size.as_vec2();
     world.spawn(Sprite::from_image(picture));
-    world.spawn((
-        Camera2d,
-        Camera {
-            clear_color: Color::BLACK.into(),
-            ..default()
-        },
-        Msaa::Off,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::AutoMin {
-                min_width: size.x,
-                min_height: size.y,
+    world
+        .spawn((
+            Camera2d,
+            IsDefaultUiCamera,
+            Camera {
+                clear_color: Color::BLACK.into(),
+                ..default()
             },
-            ..OrthographicProjection::default_2d()
-        }),
-    ));
+            Msaa::Off,
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::AutoMin {
+                    min_width: size.x,
+                    min_height: size.y,
+                },
+                ..OrthographicProjection::default_2d()
+            }),
+        ))
+        .id()
 }
 
-/// Starts Bevy far enough to use the GPU. Pass no window to draw only into images. `memory` is
-/// for voxels, in bytes.
-fn app(window: Option<Window>, memory: u64) -> App {
+/// Starts Bevy far enough to use the GPU. Pass no window to draw only into images.
+/// `memory` is the streaming allowance in bytes.
+fn app(window: Option<Window>, memory: u64, controls: bool) -> App {
     let headless = window.is_none();
     let mut plugins = DefaultPlugins
         .set(RenderPlugin {
@@ -462,7 +470,7 @@ fn app(window: Option<Window>, memory: u64) -> App {
         })
         .add_plugins((plugins, LodletsPlugin));
     // Rendering moves to its own thread below, so add everything that runs there first.
-    if !headless {
+    if controls {
         hud::install(&mut app);
         panel::install(&mut app);
     }
@@ -578,6 +586,9 @@ fn switch(
     shown: Query<(), With<ShowRepresentations>>,
 ) {
     use KeyCode::*;
+    if taken.typing {
+        return;
+    }
     if keys.just_pressed(Escape) {
         exit.write(AppExit::Success);
     }
@@ -636,7 +647,11 @@ fn travel(
     use KeyCode::*;
     let seconds = time.delta_secs().min(0.1);
     let axis = |more, less| f32::from(keys.pressed(more)) - f32::from(keys.pressed(less));
-    let way = Vec3::new(axis(KeyD, KeyA), axis(KeyE, KeyQ), axis(KeyW, KeyS));
+    let way = if taken.typing {
+        Vec3::ZERO
+    } else {
+        Vec3::new(axis(KeyD, KeyA), axis(KeyE, KeyQ), axis(KeyW, KeyS))
+    };
     let step = match taken.keys {
         true => 0.,
         false => axis(ArrowRight, ArrowLeft),
@@ -918,6 +933,9 @@ fn capture(
 mod tests {
     use super::*;
 
+    #[path = "controls.rs"]
+    mod controls;
+
     fn walk() -> Walk {
         Walk {
             camera: Entity::PLACEHOLDER,
@@ -939,6 +957,36 @@ mod tests {
         world.insert_resource(keys);
         world.run_system_cached(switch).unwrap();
         world.run_system_cached(travel).unwrap();
+    }
+
+    #[test]
+    fn sharpen_defaults_to_off_and_accepts_long_and_instant_ramps() {
+        let initial = Args::parse_from(["ridge"]).sharpen.settings();
+        assert_eq!(initial, bevy_lodlets::LodSharpen::default());
+        assert!(Args::try_parse_from(["ridge", "--sharpen-extra-percent", "101"]).is_err());
+        for ramp in ["0", "20000"] {
+            let configured = Args::parse_from([
+                "ridge",
+                "--target-ms",
+                "16",
+                "--sharpen",
+                "--sharpen-extra-percent",
+                "25",
+                "--sharpen-delay-ms",
+                "750",
+                "--sharpen-ramp-ms",
+                ramp,
+            ])
+            .sharpen
+            .settings();
+            assert!(configured.enabled);
+            assert_eq!(configured.extra_percent, 25);
+            assert_eq!(configured.delay, Duration::from_millis(750));
+            assert_eq!(
+                configured.ramp,
+                Duration::from_millis(ramp.parse().unwrap())
+            );
+        }
     }
 
     #[test]
@@ -998,6 +1046,14 @@ mod tests {
         let before = (pose(&world), world.resource::<Walk>().paused);
         press(&mut world, &[ArrowLeft, Space]);
         assert_eq!((pose(&world), world.resource::<Walk>().paused), before);
+
+        world.resource_mut::<panel::Taken>().typing = true;
+        press(&mut world, &[Digit4, KeyW, KeyH, Escape]);
+        assert_eq!(pose(&world), before.0);
+        assert!(*world.resource::<LodQuality>() == LodQuality::MAX);
+        assert!(world.resource::<Walk>().show_text);
+        assert!(world.resource::<Messages<AppExit>>().is_empty());
+        world.resource_mut::<panel::Taken>().typing = false;
 
         // A drag that starts on the panel doesn't turn the camera.
         world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(40., 0.);

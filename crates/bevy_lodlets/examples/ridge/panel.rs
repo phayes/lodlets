@@ -1,4 +1,6 @@
 //! Choose a preset to balance detail and speed, then fine-tune the scene and shadows.
+mod budgets;
+mod sharpen;
 use super::{Walk, hud::Panel};
 use bevy::{
     feathers::{
@@ -12,6 +14,7 @@ use bevy::{
     input_focus::{InputFocus, tab_navigation::TabGroup},
     picking::hover::Hovered,
     prelude::*,
+    text::TextReadWriteMode,
     ui_widgets::{Activate, SliderPrecision, SliderStep, SliderValue, ValueChange},
 };
 use bevy_lodlets::{LodModelSettings, LodQuality};
@@ -66,7 +69,7 @@ impl Knob {
             Self::ShadowVoxelSize => ("Voxel size", [0.5, 16.], 2),
             Self::ShadowSwitch => ("Early voxels", [0., 16.], 2),
             Self::FarCells => ("Cell width scale", [0.5, 4.], 2),
-            Self::Memory => ("Voxels, MiB", [32., 1024.], 0),
+            Self::Memory => ("Streaming, MiB", [32., 1024.], 0),
         }
     }
 
@@ -128,19 +131,34 @@ pub struct Taken {
     pub scroll: bool,
     /// While a control has focus, Space and the arrow keys are reserved for the panel.
     pub keys: bool,
+    /// While editing numbers, leave all keyboard input to the field.
+    pub typing: bool,
 }
 
 pub fn install(app: &mut App) {
     app.add_plugins(FeathersPlugins)
         .insert_resource(UiTheme(create_dark_theme()))
         .init_resource::<Taken>()
-        .add_systems(Startup, |mut commands: Commands| {
-            commands.spawn_scene(panel());
-        })
-        .add_systems(Update, (refresh, watch.before(super::switch)));
+        .add_systems(
+            Startup,
+            |mut commands: Commands, settings: Res<LodModelSettings>| {
+                let values = budgets::Values::new(&settings);
+                commands.insert_resource(values);
+                commands.spawn_scene(panel(values, settings.budget.sharpen));
+            },
+        )
+        .add_systems(
+            Update,
+            (
+                refresh,
+                budgets::refresh,
+                sharpen::refresh,
+                watch.before(super::switch),
+            ),
+        );
 }
 
-fn panel() -> impl Scene {
+fn panel(values: budgets::Values, initial: bevy_lodlets::LodSharpen) -> impl Scene {
     let presets: Vec<_> = (0..PRESETS.len()).map(preset).collect();
     let rows = |knobs: &[Knob]| knobs.iter().copied().map(row).collect::<Vec<_>>();
     let (camera, shadows) = (rows(&CAMERA), rows(&SHADOWS));
@@ -170,6 +188,16 @@ fn panel() -> impl Scene {
                 Node { column_gap: px(4) }
                 Children [ {presets} ]
                 --
+                @label_dim("Budgets  ·  Drag or click to type")
+                --
+                {budgets::rows(values)}
+                --
+                Node { flex_direction: FlexDirection::Column }
+                budgets::StreamRow
+                Children [ {memory} ]
+                --
+                {sharpen::rows(initial)}
+                --
                 @label_dim("Camera, in pixels")
                 --
                 {camera}
@@ -181,10 +209,6 @@ fn panel() -> impl Scene {
                 @label_dim("Far meshes, rebuilt when you let go")
                 --
                 {far}
-                --
-                @label_dim("Memory, not part of the presets")
-                --
-                {memory}
             ]
         ]
     }
@@ -286,15 +310,21 @@ fn refresh(
     }
 }
 
-/// Matches the panel's sliders and preset buttons.
-type Control = Or<(With<Knob>, With<Preset>)>;
+/// Controls which give keyboard focus back to the walk on mouse release.
+type Control = Or<(
+    With<Knob>,
+    With<Preset>,
+    With<budgets::Limit>,
+    With<sharpen::Toggle>,
+)>;
 
 /// Check which controls are in use before the camera responds to input.
 fn watch(
     walk: Res<Walk>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    (buttons, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     panel: Query<&Hovered, With<Root>>,
     controls: Query<(), Control>,
+    inputs: Query<&TextReadWriteMode>,
     mut focus: ResMut<InputFocus>,
     mut taken: ResMut<Taken>,
 ) {
@@ -307,12 +337,19 @@ fn watch(
     taken.scroll = hovered;
 
     // Return keyboard control to the walk when you release the mouse button or hide the panel.
+    let editing = focus
+        .get()
+        .is_some_and(|entity| inputs.get(entity) == Ok(&TextReadWriteMode::Editable));
+    taken.typing = editing && walk.show_text;
+    if editing && (!walk.show_text || keys.just_pressed(KeyCode::Escape)) {
+        focus.clear();
+    }
     let focused = focus.get().is_some_and(|entity| controls.contains(entity));
     let done = buttons.just_released(MouseButton::Left) || !walk.show_text;
     if focused && done {
         focus.clear();
     }
-    taken.keys = focused && !done;
+    taken.keys = taken.typing || (focused && !done);
 }
 
 #[cfg(test)]

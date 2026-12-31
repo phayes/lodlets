@@ -261,7 +261,7 @@ pub(super) fn draw_models(
         .minimum
         .unwrap_or(lodlets::ViewQuality::LOW)
         .checked();
-    let pressure = f32::from(stats.timing.step) / f32::from(draw::Timing::STEPS);
+    let pressure = stats.timing.pressure();
     models.renderer.crowd_scale =
         (1. + pressure).min(worst.voxel_size / quality.voxel_size.max(1e-6));
     let objects = match &models.chunks {

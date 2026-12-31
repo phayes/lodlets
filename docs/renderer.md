@@ -423,7 +423,23 @@ use `timing.quality(best, budget.minimum)` as its view quality. Bracket the
 camera and its shadow commands with `begin` and `end`, using the same encoder
 and a sampleable, single-sample depth view that the camera writes. Finish
 each interval before starting another. Poll the device as usual. Results
-arrive asynchronously. Check `Timing::unsupported` and `Timing::met()`.
+arrive asynchronously. Up to eight measurements can be in flight. When
+the queue fills, recording pauses until results arrive. Check
+`Timing::unsupported` and `Timing::met()`.
+
+Both entry points restore detail whenever measured work leaves enough room.
+For optional [Sharpen](budgets.md#sharpen), set `budget.sharpen.enabled` and
+call `begin_frame_with_views(device, queue, budget, work, views, Some(&scene))`
+once per frame. Pass an iterator of `FrameView` values with stable IDs,
+viewports and unjittered `camera.clip_from_world` matrices. Shadow views are
+ignored. A small sample of scene origins gives a representative depth for
+camera motion. Pass `None` for the scene to use a fixed reverse depth of 0.01.
+
+`sharpen.extra_percent` caps the extra time at low motion. Set
+`sharpen.delay` and `sharpen.ramp` as durations. While active,
+`Timing::target_ms` includes the motion-dependent allowance and
+`Timing::sharpen_step` gives the fractional step used by `Timing::quality`.
+Use `Timing::pressure()` for a continuous value from zero to one.
 
 For memory, subtract pinned model bytes from the target with saturating
 arithmetic and call `Renderer::set_working_memory` before preparing views.

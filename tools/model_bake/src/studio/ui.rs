@@ -769,12 +769,39 @@ fn budgets(ui: &mut Ui, budget: &mut bevy_lodlets::LodBudget, stats: &bevy_lodle
     if time {
         let ms = budget.target_ms.get_or_insert(10.);
         ui.add(Slider::new(ms, 1.0..=50.0).suffix(" ms"));
+        let sharpen = &mut budget.sharpen;
+        ui.checkbox(&mut sharpen.enabled, "Sharpen")
+            .on_hover_text("Allow extra GPU time when screen motion is low. Detail within the ordinary budget recovers at any speed.");
+        if sharpen.enabled {
+            ui.add(
+                Slider::new(&mut sharpen.extra_percent, 0..=100)
+                    .text("Extra GPU time")
+                    .suffix("%"),
+            );
+            for (label, duration, speed) in [
+                ("Delay", &mut sharpen.delay, 10.),
+                ("Target ramp", &mut sharpen.ramp, 25.),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    let mut ms = duration.as_millis() as u64;
+                    if ui
+                        .add(DragValue::new(&mut ms).speed(speed).suffix(" ms"))
+                        .changed()
+                    {
+                        *duration = std::time::Duration::from_millis(ms);
+                    }
+                });
+            }
+        }
         let timing = stats.timing;
         if timing.unsupported {
             ui.label("GPU timer unavailable");
         } else if let Some(cost) = timing.measured_ms {
-            let percent =
-                100. - 100. * f32::from(timing.step) / f32::from(bevy_lodlets::LodTiming::STEPS);
+            let percent = 100. * (1. - timing.pressure());
+            if let (Some(_), Some(target)) = (timing.sharpen_step, timing.target_ms) {
+                ui.weak(format!("Sharpen active · {target:.2} ms target"));
+            }
             ui.label(format!("{cost:.2} ms · {percent:.0}% detail"));
             if timing.met() == Some(false) {
                 ui.weak("Above target");

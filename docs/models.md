@@ -818,6 +818,7 @@ fn limit(mut settings: ResMut<LodModelSettings>) {
         target_ms: Some(16.0),
         memory_bytes: Some(512 << 20),
         minimum: Some(ViewQuality::LOW),
+        ..default()
     };
 }
 ```
@@ -836,6 +837,28 @@ of the app. A camera with a high minimum quality or only a few baked levels
 can miss its target. Without the device feature `TIMESTAMP_QUERY` the
 renderer keeps the chosen quality and reports that time control is unavailable.
 
+Detail recovers within the time target even during fast camera moves.
+Enable [Sharpen](budgets.md#sharpen) on the same budget to allow a higher
+target when screen motion is low across all cameras. The example adds
+up to 25% to the normal time target, taking 16 ms to at most 20 ms.
+The ramp sets the desired pace of extra refinement. Available GPU time
+and streaming can limit how quickly detail returns.
+
+```rust
+use bevy::prelude::*;
+use bevy_lodlets::{LodModelSettings, LodSharpen};
+use std::time::Duration;
+
+fn sharpen(mut settings: ResMut<LodModelSettings>) {
+    settings.budget.sharpen = LodSharpen {
+        enabled: true,
+        extra_percent: 25,
+        delay: Duration::from_millis(500),
+        ramp: Duration::from_secs(5),
+    };
+}
+```
+
 The memory target replaces the separate stream and far mesh targets. With
 plenty of room the lists retain their usual capacity. Under pressure, meshlets
 use more selection rounds and can fall back to drawing directly. The shadow
@@ -852,7 +875,9 @@ Read `LodModelStats` in the render world for `timing`, `memory`, `pinned_bytes`,
 and compare `memory.total()` with `memory_limit` when enforcing a budget.
 
 At 1080p, 512 MiB was enough for the test forest and Ridge. The largest
-working set in the still views was 425 MiB. Use `--target-ms 16 --budget-mib 512` with the Ridge or grove example.
+working set in the still views was 425 MiB. Use `--target-ms 16 --budget-mib 512`
+with the Ridge or grove example. In Ridge you can also drag or type both
+values in the **Quality** panel and switch each budget on or off independently.
 See [the budget experiments](budgets.md) for results and commands.
 
 ### Merge distant models into world chunks
