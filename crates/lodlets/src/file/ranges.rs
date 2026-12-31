@@ -12,7 +12,8 @@ pub type RangeFuture<'a> = Pin<Box<dyn Future<Output = io::Result<Vec<u8>>> + Se
 /// it keeps that thread busy until it returns.
 pub trait RangeSource: Send + Sync + 'static {
     /// Reads exactly `range`, excluding the end. Return an error for short or mismatched
-    /// responses. For HTTP, request `bytes=start-(end-1)` with identity content encoding
+    /// responses. Use [`io::ErrorKind::UnexpectedEof`] if the range extends past the file.
+    /// For HTTP, request `bytes=start-(end-1)` with identity content encoding
     /// and check the server's `206` status and `Content-Range` before reading the body.
     fn read(&self, range: Range<u64>) -> RangeFuture<'_>;
 }

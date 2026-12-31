@@ -31,6 +31,25 @@ fn pawn() -> PathBuf {
 }
 
 #[test]
+fn studio_reports_a_version_mismatch_for_a_bake_or_a_cached_preview() {
+    let folder = bush("version");
+    let path = folder.at("bush.lodlets");
+    let mut bytes = [0; 40];
+    bytes[..8].copy_from_slice(lodlets::file::MAGIC);
+    fs::write(&path, bytes).unwrap();
+    let message = "format version 0, but this LODlets reads version 1. Bake the model again.";
+    let error = Document::open(path, None).err().expect("older version");
+    assert!(error.to_string().contains(message), "{error}");
+    let doc = Document::open(folder.at("bush.glb"), None).unwrap();
+    assert!(doc.baked.is_none());
+    assert!(
+        doc.notes
+            .iter()
+            .any(|n| n.contains("bush.lodlets") && n.contains(message))
+    );
+}
+
+#[test]
 fn glass_follows_the_imported_material_when_unused_materials_drop_out() {
     use serde_json::json;
     let folder = Folder::new("glass", &[]);

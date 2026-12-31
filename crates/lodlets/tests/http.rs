@@ -118,7 +118,8 @@ fn two_requests_to_open_then_only_unread_levels() -> anyhow::Result<()> {
     {
         let log = web.ranges.lock().unwrap();
         assert_eq!(log.len(), 2);
-        assert_eq!(log[1].end, table.head);
+        assert_eq!(log[0], 0..40);
+        assert_eq!(log[1], 40..table.head);
     }
     for (part, expected) in streamed.voxels().iter().zip(disk.voxels()) {
         let Some(part) = part else {

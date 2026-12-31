@@ -305,7 +305,8 @@ response before reading its body, a changed file, a short response or a range
 the server cannot supply. The [loopback test](../crates/lodlets/tests/http.rs)
 exercises opening and loading finer levels without fetching any byte twice.
 
-`ModelFile::open` reads the fixed header, then the index and the rest of the
+`ModelFile::open` reads the 40-byte header and checks the signature and version.
+It then reads the index and the rest of the
 initial data together. Each follow-up read is limited to 64 MiB. It stops exactly
 at the end of the head. Large heads use extra reads after the index is verified.
 On disk `FileRanges` uses the same offsets without seeking a shared file cursor.

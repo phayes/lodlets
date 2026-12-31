@@ -13,6 +13,14 @@ pub const MAX_CELLS: u32 = 1 << 26;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Not a .lodlets file (invalid file signature).")]
+    Signature,
+    #[error(
+        "This file has format version {0}, but this LODlets reads version {current}. Bake the model again.{update}",
+        current = crate::file::FORMAT_VERSION,
+        update = if *.0 > crate::file::FORMAT_VERSION { " You can also update LODlets." } else { "" }
+    )]
+    FormatVersion(u32),
     #[error("invalid or unsupported voxlet asset: {0}")]
     Invalid(&'static str),
     #[error(transparent)]

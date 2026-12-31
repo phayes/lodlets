@@ -37,6 +37,11 @@ use std::{
 
 /// Signature of a `.lodlets` file, padded to eight bytes.
 pub const MAGIC: &[u8; 8] = b"LODLETS\0";
+
+// Keep this at 1 until Patrick decides to start raising it. From then on, raise it
+// with every change that older or newer readers would misread.
+/// Version stored immediately after [`MAGIC`]. Readers reject any other value.
+pub const FORMAT_VERSION: u32 = 1;
 /// Maximum width or height in pixels, checked before decoding.
 const LARGEST_IMAGE: u32 = 16384;
 /// Maximum total bytes of decoded RGBA pixels per model.
@@ -646,12 +651,20 @@ impl ModelFile {
 
     /// Reads a complete `.lodlets` file from disk. For range reads, use [`Self::open`].
     pub fn read(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        Self::from_bytes(&std::fs::read(path)?)
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut file)
+            .take(container::PREFIX as u64)
+            .read_to_end(&mut bytes)?;
+        container::check_prefix(MAGIC, &bytes)?;
+        file.read_to_end(&mut bytes)?;
+        Self::from_bytes(&bytes)
     }
 
     /// Pass the complete contents of one `.lodlets` file.
     ///
-    /// Rejects invalid signatures, checksum failures, missing or unexpected sections
+    /// Rejects invalid signatures, unsupported versions, checksum failures, missing or unexpected sections
     /// and trailing bytes. Unpacking the meshlets can reveal additional errors.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let table = Table::decode(MAGIC, bytes)?;

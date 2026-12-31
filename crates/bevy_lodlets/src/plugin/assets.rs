@@ -265,6 +265,24 @@ mod tests {
     }
 
     #[test]
+    fn asset_load_errors_report_incompatible_files_by_name() {
+        let root = folder(1);
+        let [(path, mut bytes), _] = files(1);
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        root.insert_asset(Path::new(path), bytes);
+        let mut app = app_with(&root, None);
+        let server = app.world().resource::<AssetServer>().clone();
+        let handle = server.load(path);
+        assert!(wait_for_asset(&mut app, handle.clone()).is_none());
+        let LoadState::Failed(error) = server.load_state(&handle) else {
+            panic!("expected an incompatible file")
+        };
+        let message = error.to_string();
+        assert!(message.contains(path), "{message}");
+        assert!(message.contains("format version 2, but this LODlets reads version 1. Bake the model again. You can also update LODlets."), "{message}");
+    }
+
+    #[test]
     fn a_damaged_file_keeps_the_last_model_until_it_is_repaired() {
         let root = folder(1);
         let mut app = app_with(&root, None);

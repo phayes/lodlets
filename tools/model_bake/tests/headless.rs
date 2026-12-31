@@ -81,6 +81,22 @@ fn batch_without_a_graphics_device() {
             }
         }
         assert!(run("").contains("up to date"));
+        let output = path.with_extension("lodlets");
+        let mut bytes = fs::read(&output).unwrap();
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(&output, bytes).unwrap();
+        let rebuild = Command::new(env!("CARGO_BIN_EXE_lodlets"))
+            .env("WGPU_BACKEND", "empty")
+            .args(["bake"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let warning = String::from_utf8(rebuild.stderr).unwrap();
+        assert!(rebuild.status.success(), "{warning}");
+        assert!(warning.contains("leaf.lodlets"), "{warning}");
+        assert!(warning.contains("format version 2, but this LODlets reads version 1. Bake the model again. You can also update LODlets."), "{warning}");
+        ModelFile::read(output).unwrap();
+        assert!(run("").contains("up to date"));
     }
     fs::remove_dir_all(root).unwrap();
 }

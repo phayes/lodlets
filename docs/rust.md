@@ -65,6 +65,12 @@ through the `meshopt` crate. Both produce the same file format.
 
 ## Read and write `.lodlets` files
 
+The eight-byte `LODLETS\0` signature is followed by a little-endian `u32`
+format version, currently 1. All readers check both before parsing the index.
+If the version differs, bake the model again. A newer file may also work
+with an updated reader. During development, use `lodlets bake --force` after
+format changes even if the version stays at 1.
+
 Use `model.save(path)` and `ModelFile::read(path)` on disk, or `model.write(out)`
 for any `std::io::Write` destination. Pass `true` to `StoredVoxels::new` to
 compact the finer levels. The same reader handles triangle-only and mixed models.

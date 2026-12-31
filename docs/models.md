@@ -444,6 +444,11 @@ ray tests and still requires an adapter. Use `--force` to compare backends
 on the same input. The cache identifies the source, recipe and bake version,
 so changing the backend alone keeps an existing result current.
 
+The baker replaces a file with a different format version automatically.
+During development the format stays at version 1. Run `lodlets bake --force`
+after updating LODlets, since changes to the baker or file layout can leave
+the fingerprint unchanged.
+
 ### 5. Draw it
 
 [Add the plugin and set up the camera](implementation.md#add-to-a-bevy-app), then spawn as many

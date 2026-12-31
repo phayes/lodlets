@@ -2,13 +2,21 @@
 //!
 //! Each section can be read, checked and unpacked without the others. The *head* of a file ends
 //! with the last section that is needed to show anything at all, so a single contiguous range covers startup.
-use super::ranges::RangeSource;
+use super::{FORMAT_VERSION, ranges::RangeSource};
 use crate::voxels::{Error, Result};
-use std::{borrow::Cow, io::Write, ops::Range};
+use std::{
+    borrow::Cow,
+    io::{ErrorKind, Write},
+    ops::Range,
+};
 use twox_hash::XxHash3_128;
 
-/// Bytes before the table: signature, fingerprint, number of sections and length of the head.
-const FRONT: usize = 8 + 16 + 4 + 8;
+/// The signature and a little-endian version number.
+pub(super) const PREFIX: usize = 8 + 4;
+/// The section count follows the fingerprint.
+const COUNT: usize = PREFIX + 16;
+/// The fixed header ends with the section count and length of the head.
+const FRONT: usize = COUNT + 4 + 8;
 /// Checked before a damaged file can ask for a huge table.
 const MOST_SECTIONS: usize = 1 << 20;
 /// Bytes per table entry: kind, index, codec, stored length, unpacked length and checksum.
@@ -111,6 +119,7 @@ pub fn write<'a>(
     let data: usize = packed[..head].iter().map(|p| stored(p).len()).sum();
     let mut front = Vec::with_capacity(table);
     front.extend(magic);
+    front.extend(FORMAT_VERSION.to_le_bytes());
     front.extend(fingerprint);
     front.extend(count.to_le_bytes());
     front.extend(((table + data) as u64).to_le_bytes());
@@ -137,13 +146,27 @@ pub fn write<'a>(
     Ok(())
 }
 
-/// Returns the length of the front and the table, including its checksum. Returns an error if
-/// the signature is wrong or the file has an unreasonable number of sections.
-fn table_len(magic: &[u8; 8], front: &[u8; FRONT]) -> Result<usize> {
-    if front[..8] != *magic {
-        return Err(Error::Invalid("invalid file signature"));
+/// Checks the signature and version before interpreting any version-specific fields.
+pub(super) fn check_prefix(magic: &[u8; 8], bytes: &[u8]) -> Result<()> {
+    if bytes
+        .first_chunk::<8>()
+        .ok_or_else(|| std::io::Error::from(ErrorKind::UnexpectedEof))?
+        != magic
+    {
+        return Err(Error::Signature);
     }
-    let count = word(front, 24) as usize;
+    let prefix = bytes
+        .first_chunk::<PREFIX>()
+        .ok_or_else(|| std::io::Error::from(ErrorKind::UnexpectedEof))?;
+    let version = word(prefix, 8);
+    if version != FORMAT_VERSION {
+        return Err(Error::FormatVersion(version));
+    }
+    Ok(())
+}
+
+fn table_len(front: &[u8; FRONT]) -> Result<usize> {
+    let count = word(front, COUNT) as usize;
     if count > MOST_SECTIONS {
         return Err(Error::Invalid("too many sections"));
     }
@@ -169,12 +192,32 @@ async fn open_chunks(
     source: &dyn RangeSource,
     chunk: u64,
 ) -> Result<(Table, Vec<u8>)> {
-    let mut head = source.read(0..FRONT as u64).await?;
+    let mut head = match source.read(0..FRONT as u64).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+            // Short files can still identify themselves. Preserve transport errors
+            // unless a shorter read shows a different signature or version.
+            for length in [PREFIX, magic.len()] {
+                if let Ok(bytes) = source.read(0..length as u64).await {
+                    if bytes.len() == length
+                        && let Err(reason @ (Error::Signature | Error::FormatVersion(_))) =
+                            check_prefix(magic, &bytes)
+                    {
+                        return Err(reason);
+                    }
+                    break;
+                }
+            }
+            return Err(e.into());
+        }
+        Err(e) => return Err(e.into()),
+    };
     let front: &[u8; FRONT] = head
         .as_slice()
         .try_into()
         .map_err(|_| Error::Invalid("wrong header length"))?;
-    let table_end = table_len(magic, front)? as u64;
+    check_prefix(magic, front)?;
+    let table_end = table_len(front)? as u64;
     let end = number(front, FRONT - 8);
     if end < table_end {
         return Err(Error::Invalid("the head ends inside the table"));
@@ -209,14 +252,15 @@ async fn append(source: &dyn RangeSource, head: &mut Vec<u8>, end: u64) -> Resul
 impl Table {
     /// Reads the table from the start of a file. More of the file may follow.
     ///
-    /// Returns an error if the table is damaged or the file signature is wrong.
+    /// Returns an error if the table is damaged or the signature or version is wrong.
     pub fn decode(magic: &[u8; 8], bytes: &[u8]) -> Result<Self> {
-        let short = Error::Invalid("the file is too short");
+        check_prefix(magic, bytes)?;
+        let short = Error::Io(ErrorKind::UnexpectedEof.into());
         let Some(front) = bytes.first_chunk::<FRONT>() else {
             return Err(short);
         };
         let head = number(front, FRONT - 8);
-        let data = table_len(magic, front)?;
+        let data = table_len(front)?;
         let Some((table, check)) = bytes
             .get(..data)
             .and_then(|b| b.split_last_chunk::<CHECK>())
@@ -254,7 +298,7 @@ impl Table {
             return Err(Error::Invalid("the start of the file has the wrong length"));
         }
         Ok(Self {
-            fingerprint: std::array::from_fn(|i| front[8 + i]),
+            fingerprint: std::array::from_fn(|i| front[PREFIX + i]),
             head,
             sections,
         })
@@ -422,6 +466,27 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_connection_is_still_an_io_error() {
+        struct Interrupted(Vec<u8>);
+        impl RangeSource for Interrupted {
+            fn read(&self, range: Range<u64>) -> crate::ranges::RangeFuture<'_> {
+                Box::pin(async move {
+                    if range.end as usize == FRONT {
+                        return Err(std::io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            "connection closed",
+                        ));
+                    }
+                    Ok(self.0[..range.end as usize].to_vec())
+                })
+            }
+        }
+        let error = pollster::block_on(open(MAGIC, &Interrupted(file().0))).unwrap_err();
+        assert!(matches!(error, Error::Io(_)));
+        assert_eq!(error.to_string(), "connection closed");
+    }
+
+    #[test]
     fn opening_rejects_short_or_excess_range_responses() {
         struct Wrong {
             data: Vec<u8>,
@@ -460,7 +525,7 @@ mod tests {
     fn forge(bytes: &mut [u8], i: usize, at: usize, value: u64) {
         let at = FRONT + ENTRY * i + at;
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
-        let end = FRONT + ENTRY * word(bytes, 24) as usize;
+        let end = FRONT + ENTRY * word(bytes, COUNT) as usize;
         let check = checksum(&bytes[..end]);
         bytes[end..end + CHECK].copy_from_slice(&check);
     }

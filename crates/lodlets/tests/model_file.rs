@@ -16,8 +16,44 @@ use std::sync::Arc;
 const CARD: &[u8] = include_bytes!("fixtures/card.lodlets");
 
 #[test]
+fn readers_agree_on_the_signature_and_version_before_checking_the_table() {
+    let check = |bytes: &[u8], expected: &str| {
+        let whole = ModelFile::from_bytes(bytes).unwrap_err().to_string();
+        let source = Arc::new(MemoryRanges(bytes.into()));
+        let streamed = pollster::block_on(ModelFile::open(source))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(whole, expected);
+        assert_eq!(streamed, whole);
+    };
+    for length in 0..40 {
+        check(
+            &CARD[..length],
+            &std::io::Error::from(std::io::ErrorKind::UnexpectedEof).to_string(),
+        );
+    }
+    let mut bytes = CARD.to_vec();
+    // Even with a stale checksum and an impossible section count, report the version first.
+    bytes[28..32].fill(255);
+    for (version, update) in [(0u32, ""), (2, " You can also update LODlets.")] {
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        let error = format!(
+            "This file has format version {version}, but this LODlets reads version 1. Bake the model again.{update}"
+        );
+        check(&bytes, &error);
+        check(&bytes[..12], &error);
+    }
+    bytes[0] = 0;
+    for data in [&bytes[..], b"wrong file"] {
+        check(data, "Not a .lodlets file (invalid file signature).");
+    }
+}
+
+#[test]
 fn a_combined_bake_round_trips_without_the_gpu_crate() -> anyhow::Result<()> {
     assert_eq!(&CARD[..8], b"LODLETS\0");
+    assert_eq!(&CARD[8..12], &1u32.to_le_bytes());
+    assert_eq!(lodlets::file::FORMAT_VERSION, 1);
     let model = ModelFile::from_bytes(CARD)?;
     assert_eq!(model.recipe().voxlets.widths(), [0.125, 0.25]);
     assert_eq!(model.recipe().defaults.lod, Some(lodlets::Use::Both.into()));

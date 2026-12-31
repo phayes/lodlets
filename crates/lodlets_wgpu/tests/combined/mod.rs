@@ -421,12 +421,12 @@ parts: { Plain: {}, Full: { grow_to: 0.9 } }";
     file.write_with_page_bytes(&mut bytes, usize::MAX).unwrap();
     let table = Table::decode(lodlets::file::MAGIC, &bytes).unwrap();
     let good = decoded(&table, &bytes);
-    assert!(ModelFile::from_bytes(&assemble(&bytes[..24], &good)).unwrap() == file);
+    assert!(ModelFile::from_bytes(&assemble(&bytes[..COUNT], &good)).unwrap() == file);
     let section = good.iter().position(|s| s.0[0] == 12).unwrap();
     for (at, value) in [(12, count as u32), (0, f32::NAN.to_bits())] {
         let mut bad = good.clone();
         bad[section].1[at..at + 4].copy_from_slice(&value.to_le_bytes());
-        let error = ModelFile::from_bytes(&assemble(&bytes[..24], &bad)).unwrap_err();
+        let error = ModelFile::from_bytes(&assemble(&bytes[..COUNT], &bad)).unwrap_err();
         assert!(error.to_string().contains("bad vertex"), "{error}");
     }
 
@@ -434,7 +434,7 @@ parts: { Plain: {}, Full: { grow_to: 0.9 } }";
     let mut bad = good.clone();
     let rows = &mut bad[section].1;
     rows.truncate(rows.len() - 16);
-    let file = ModelFile::from_bytes(&assemble(&bytes[..24], &bad)).unwrap();
+    let file = ModelFile::from_bytes(&assemble(&bytes[..COUNT], &bad)).unwrap();
     let error = baker.upload(&file).unwrap().finish().err().unwrap();
     assert!(error.to_string().contains("damaged"), "{error}");
 
@@ -769,13 +769,14 @@ fn plain_meshlets_keep_texture_positions_on_request() {
 type Section = ([u8; 8], Vec<u8>);
 
 /// Bytes before the table, and in each of its entries.
-const FRONT: usize = 36;
+const COUNT: usize = 8 + 4 + 16;
+const FRONT: usize = COUNT + 4 + 8;
 const ENTRY: usize = 44;
 
-/// Separates the signature and fingerprint from the file sections, none of which may be
+/// Separates the signature, version and fingerprint from the file sections, none of which may be
 /// compressed.
 fn sections(bytes: &[u8]) -> (Vec<u8>, Vec<Section>) {
-    let count = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+    let count = u32::from_le_bytes(bytes[COUNT..COUNT + 4].try_into().unwrap()) as usize;
     let table = FRONT + ENTRY * count;
     let mut rest = &bytes[table + 16..];
     let entries = bytes[FRONT..table].chunks(ENTRY).map(|entry| {
@@ -786,7 +787,7 @@ fn sections(bytes: &[u8]) -> (Vec<u8>, Vec<Section>) {
         (entry[..8].try_into().unwrap(), content.to_vec())
     });
     let entries = entries.collect();
-    (bytes[..24].to_vec(), entries)
+    (bytes[..COUNT].to_vec(), entries)
 }
 
 fn decoded(table: &Table, bytes: &[u8]) -> Vec<Section> {
@@ -809,7 +810,7 @@ fn damaged_grown_page(bytes: &[u8], count: u32, colored: bool) {
         .iter()
         .take_while(|s| s.offset < table.head)
         .count();
-    let rebuild = |sections: &[Section]| assemble_head(&bytes[..24], sections, needed);
+    let rebuild = |sections: &[Section]| assemble_head(&bytes[..COUNT], sections, needed);
     ModelFile::from_bytes(&rebuild(&good)).unwrap();
 
     // Read the page maps in LOD order. Each grown row has a source at the end of its page.
