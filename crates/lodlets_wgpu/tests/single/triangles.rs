@@ -489,3 +489,60 @@ fn moving_in_the_shader_looks_like_moving_the_object() {
     }
     assert!(hidden > 10_000);
 }
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn custom_surfaces_read_both_coating_maps_and_the_unlit_flag() {
+    let (device, queue) = open();
+    let pixel = |bytes: &[u8; 4]| {
+        device
+            .create_texture_with_data(
+                &queue,
+                &w::TextureDescriptor {
+                    label: None,
+                    size: w::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: w::TextureDimension::D2,
+                    format: w::TextureFormat::Rgba8Unorm,
+                    usage: w::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+                Default::default(),
+                bytes,
+            )
+            .create_view(&Default::default())
+    };
+    let red = pixel(&[128, 15, 255, 255]);
+    let green = pixel(&[255, 64, 0, 255]);
+    let mut probe = program().unwrap();
+    probe.solid = "finish";
+    probe.tested = "finish";
+    let mut app = App::with_finish((&device, &queue), probe, SIZE, knot(), |surface| {
+        surface.unlit = true;
+        surface.clearcoat = 0.5;
+        surface.clearcoat_roughness = 0.5;
+        surface.clearcoat_map = Some(&red);
+        surface.clearcoat_roughness_map = Some(&green);
+    })
+    .unwrap();
+    let view = camera(DVec3::new(0., 3., 5.));
+    app.draw(view, &copies(&[Mat4::IDENTITY]), &Settings::default())
+        .unwrap();
+    let pixels = read(&device, &queue, &app);
+    let mut seen = 0;
+    for &[r, g, b, _] in pixels.iter().filter(|&&v| v != pixels[0]) {
+        // Readback is sRGB. Linear values are 64/255, 32/255 and 1.
+        assert!(
+            r.abs_diff(137) <= 1 && g.abs_diff(99) <= 1 && b == 255,
+            "{r} {g} {b}"
+        );
+        seen += 1;
+    }
+    assert!(seen > 1000, "saw only {seen} mesh pixels");
+}

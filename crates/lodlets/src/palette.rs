@@ -15,6 +15,9 @@ pub struct VoxelMaterial {
     pub reflectance: f32,
     /// Linear RGB. Channels can exceed one.
     pub glow: Vec3,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub unlit: bool,
 }
 
 impl Default for VoxelMaterial {
@@ -32,13 +35,22 @@ impl VoxelMaterial {
             metallic: m.metallic * finish.z,
             reflectance: m.reflectance,
             glow: m.emissive * mean(m.emissive_texture),
+            clearcoat: m.clearcoat * mean(m.clearcoat_texture).x,
+            clearcoat_roughness: m.clearcoat_roughness * mean(m.clearcoat_roughness_texture).y,
+            unlit: m.unlit,
         }
     }
 
     fn valid(self) -> bool {
-        [self.roughness, self.metallic, self.reflectance]
-            .into_iter()
-            .all(|v| (0. ..=1.).contains(&v))
+        [
+            self.roughness,
+            self.metallic,
+            self.reflectance,
+            self.clearcoat,
+            self.clearcoat_roughness,
+        ]
+        .into_iter()
+        .all(|v| (0. ..=1.).contains(&v))
             && self.glow.is_finite()
             && self.glow.min_element() >= 0.
     }
@@ -72,9 +84,14 @@ impl crate::Image {
 impl Material {
     /// Texture indices whose averages contribute to a voxel finish.
     pub fn finish_maps(&self) -> impl Iterator<Item = usize> {
-        [self.metallic_roughness_texture, self.emissive_texture]
-            .into_iter()
-            .flatten()
+        [
+            self.metallic_roughness_texture,
+            self.emissive_texture,
+            self.clearcoat_texture,
+            self.clearcoat_roughness_texture,
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 

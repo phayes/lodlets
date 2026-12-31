@@ -416,6 +416,8 @@ impl Pipelines {
                 texture(5),
                 texture(6),
                 sampler,
+                texture(8),
+                texture(9),
             ]),
             shape: layout(&shape_entries),
             shape_entries,

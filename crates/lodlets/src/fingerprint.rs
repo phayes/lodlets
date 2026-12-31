@@ -6,7 +6,7 @@ use crate::import::used_images;
 use anyhow::Context;
 use anyhow::Result;
 #[cfg(feature = "import")]
-use gltf::{Gltf, buffer, image};
+use gltf::{buffer, image};
 #[cfg(feature = "import")]
 use std::{fs, path::Path};
 use twox_hash::XxHash3_128;
@@ -18,7 +18,7 @@ impl ModelConfig {
     pub fn fingerprint(&self, identity: &[u8]) -> Result<[u8; 16]> {
         let mut hash = XxHash3_128::new();
         // Version bake algorithms independently of the readable file format.
-        add(&mut hash, b"voxel-materials");
+        add(&mut hash, b"clearcoat-unlit");
         add(&mut hash, identity);
         // Rule order is part of the stored recipe, even when every key is exact.
         add(&mut hash, &serde_json::to_vec(self)?);
@@ -33,7 +33,9 @@ impl ModelConfig {
 pub fn file_identity(path: &Path) -> Result<[u8; 16]> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let context = || format!("reading the files that {} uses", path.display());
-    let document = Gltf::from_slice(&bytes).with_context(context)?.document;
+    let document = crate::import::document(&bytes)
+        .with_context(context)?
+        .document;
     let mut hash = XxHash3_128::new();
     add(&mut hash, &bytes);
 

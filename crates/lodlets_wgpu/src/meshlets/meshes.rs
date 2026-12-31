@@ -17,6 +17,9 @@ use wgpu::{self as w, util::DeviceExt};
 pub const TWO_SIDED: u32 = 1;
 const COLOR_MAP: u32 = 2;
 const NORMAL_MAP: u32 = 4;
+const COAT_MAP: u32 = 512;
+const COAT_ROUGHNESS_MAP: u32 = 1024;
+const UNLIT: u32 = 2048;
 /// Defer potentially hidden meshlets until the second visibility check.
 pub const SKIP_HIDDEN: u32 = 8;
 /// The depth buffer already includes draws from this frame.
@@ -70,7 +73,8 @@ pub struct Batch {
     /// Offset of the placement tints in units of one transform matrix. Zero if this mesh
     /// has no tinted placements.
     pub first_placement_color: u32,
-    pub pad: [u32; 2],
+    /// Clearcoat strength and perceptual roughness.
+    pub coat: [f32; 2],
 }
 const _: () = assert!(size_of::<Batch>() == 256);
 
@@ -105,7 +109,12 @@ pub struct Surface<'a> {
     pub double_sided: bool,
     pub color_map: Option<&'a w::TextureView>,
     pub normal_map: Option<&'a w::TextureView>,
-    /// Used for both maps.
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub unlit: bool,
+    pub clearcoat_map: Option<&'a w::TextureView>,
+    pub clearcoat_roughness_map: Option<&'a w::TextureView>,
+    /// Used for all maps.
     pub sampler: w::Sampler,
 }
 
@@ -251,7 +260,7 @@ impl Meshes {
             words: pipelines.formats.words,
             ..Zeroable::zeroed()
         };
-        let textures = [&pipelines.blank; 2];
+        let textures = [&pipelines.blank; 4];
         let sampler = device.create_sampler(&Default::default());
         let textures = (textures, &sampler);
         let own = [buffers.meshlets, buffers.triangles].map(w::Buffer::as_entire_binding);
@@ -417,7 +426,14 @@ impl DrawMesh {
             normal_scale: surface.normal_scale,
             flags: set(surface.double_sided, TWO_SIDED)
                 | set(surface.color_map.is_some(), COLOR_MAP)
-                | set(surface.normal_map.is_some(), NORMAL_MAP),
+                | set(surface.normal_map.is_some(), NORMAL_MAP)
+                | set(surface.clearcoat_map.is_some(), COAT_MAP)
+                | set(
+                    surface.clearcoat_roughness_map.is_some(),
+                    COAT_ROUGHNESS_MAP,
+                )
+                | set(surface.unlit, UNLIT),
+            coat: [surface.clearcoat, surface.clearcoat_roughness],
             width: limits.width,
             corners: 3 * mesh.triangles,
             words: pipelines.formats.words,
@@ -428,7 +444,12 @@ impl DrawMesh {
             first_vertex_color: mesh.first_color.unwrap_or(0),
             ..Zeroable::zeroed()
         };
-        let textures = [surface.color_map, surface.normal_map];
+        let textures = [
+            surface.color_map,
+            surface.normal_map,
+            surface.clearcoat_map,
+            surface.clearcoat_roughness_map,
+        ];
         let textures = textures.map(|map| map.unwrap_or(&pipelines.blank));
         let textures = (textures, &surface.sampler);
         let buffers = (&mesh.buffers, own.bindings());
@@ -445,13 +466,13 @@ impl DrawMesh {
     }
 
     /// Returns [`Self::draw`] and [`Self::shape`]. Pass the mesh's own meshlets and triangles, the
-    /// buffer for drawing's binding 0, and the colour map before the normal map.
+    /// buffer for drawing's binding 0, then the colour, normal, clearcoat strength and clearcoat roughness maps.
     fn bind(
         device: &w::Device,
         pipelines: &Pipelines,
         (buffers, [meshlets, triangles]): (&MeshBuffers, [w::BindingResource; 2]),
         first: &w::Buffer,
-        ([colors, normals], sampler): ([&w::TextureView; 2], &w::Sampler),
+        ([colors, normals, coat, roughness], sampler): ([&w::TextureView; 4], &w::Sampler),
     ) -> (w::BindGroup, w::BindGroup) {
         let entry = |(binding, resource)| w::BindGroupEntry { binding, resource };
         let bind = |layout: &w::BindGroupLayout, entries: &[w::BindGroupEntry]| {
@@ -474,6 +495,8 @@ impl DrawMesh {
             (5, w::BindingResource::TextureView(colors)),
             (6, w::BindingResource::TextureView(normals)),
             (7, w::BindingResource::Sampler(sampler)),
+            (8, w::BindingResource::TextureView(coat)),
+            (9, w::BindingResource::TextureView(roughness)),
         ];
         let all: Vec<_> = shape.iter().cloned().chain(others.map(entry)).collect();
         (bind(&pipelines.mesh, &all), bind(&pipelines.shape, &shape))

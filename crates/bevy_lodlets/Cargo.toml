@@ -13,7 +13,7 @@ lodlets.workspace = true
 lodlets_wgpu.workspace = true
 anyhow.workspace = true
 bevy = { git = "https://github.com/phayes/bevy", rev = "0d6522963eb9752b6ba672fc47981068610a3aa1", default-features = false, features = [
-    "std", "multi_threaded", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_light"
+    "std", "multi_threaded", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_light", "pbr_multi_layer_material_textures"
 ] }
 bytemuck.workspace = true
 wgpu.workspace = true

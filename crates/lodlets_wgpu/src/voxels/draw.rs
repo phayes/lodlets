@@ -1156,16 +1156,20 @@ impl Frame {
         let (mut parts, mut levels, mut first_part) = (vec![], vec![], vec![]);
         // One palette per part shared by all placements, views and resident levels.
         let row = |m: &lodlets::VoxelMaterial| {
-            [
+            // The high bit of the nonnegative clearcoat roughness stores the unlit flag.
+            let mut row = [
                 m.roughness,
                 m.metallic,
                 m.reflectance,
-                0.,
+                m.clearcoat,
                 m.glow.x,
                 m.glow.y,
                 m.glow.z,
-                0.,
+                m.clearcoat_roughness.abs(),
             ]
+            .map(f32::to_bits);
+            row[7] |= u32::from(m.unlit) << 31;
+            row
         };
         let mut palettes = vec![row(&Default::default())];
         let mut kinds: Vec<Kind> = vec![];

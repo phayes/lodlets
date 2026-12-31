@@ -634,13 +634,123 @@ fn ignored_features_are_listed() {
         let red = json!({"specularColorFactor": [1, 0, 0]});
         scene["materials"][0]["extensions"] = json!({"KHR_materials_specular": red});
         scene["materials"][1]["emissiveFactor"] = json!([1, 0, 0]);
-        scene["extensionsUsed"] = json!(["KHR_materials_clearcoat", "KHR_materials_specular"]);
+        scene["extensionsUsed"] = json!(["KHR_materials_sheen", "KHR_materials_specular"]);
     });
     let warnings = import(&bytes).unwrap().warnings.join("\n");
     assert!(warnings.contains("Bark") && warnings.contains("reflection colour"));
-    assert!(warnings.contains("KHR_materials_clearcoat"));
+    assert!(warnings.contains("KHR_materials_sheen"));
     assert!(!warnings.contains("Leaf"), "{warnings}");
     assert!(!warnings.contains("specular extension"), "{warnings}");
+}
+
+#[test]
+fn required_clearcoat_and_unlit_reach_the_voxel_palette() {
+    let coated = textured(|glb, scene| {
+        let pixels = glb.png(2, &[[50, 25, 0, 0], [150, 75, 200, 255]]);
+        scene["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"bufferView":pixels,"mimeType":"image/png"}));
+        scene["textures"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":2}));
+        scene["extensionsUsed"] = json!(["KHR_materials_clearcoat"]);
+        scene["extensionsRequired"] = scene["extensionsUsed"].clone();
+        scene["materials"][1] = json!({"name":"Varnish","extensions":{"KHR_materials_clearcoat":{
+            "clearcoatFactor":0.8, "clearcoatRoughnessFactor":0.6,
+            "clearcoatTexture":{"index":2}, "clearcoatRoughnessTexture":{"index":2},
+            "clearcoatNormalTexture":{"index":1}
+        }}});
+    });
+    let model = import(&coated).unwrap();
+    let m = &model.scene.materials[0];
+    assert!(m.has_uvs() && !m.has_tangents() && !m.unlit);
+    assert_eq!(m.clearcoat_texture, Some(0));
+    assert_eq!(m.clearcoat_roughness_texture, Some(0));
+    assert!(!model.images[0].srgb);
+    assert_eq!(model.images.len(), 1);
+    assert_eq!((m.clearcoat, m.clearcoat_roughness), (0.8, 0.6));
+    assert_eq!(model.warnings.len(), 1);
+    assert!(model.warnings[0].contains("separate clearcoat normal"));
+    let cfg = ModelConfig::from_yaml(
+        "voxlets: { finest: 0.5, levels: 2 }\ndefaults: { lod: [meshlets, voxlets] }",
+    )
+    .unwrap();
+    let mut plan = ModelPlan::new(&model.scene, &cfg).unwrap();
+    let notes = plan.warnings(&model.scene).join(" ");
+    assert!(
+        notes.contains("clearcoat is lost") && notes.contains("maps are averaged"),
+        "{notes}"
+    );
+    let part = &mut plan.parts[0];
+    part.set_palette(&model.scene, &model.finish_maps().unwrap())
+        .unwrap();
+    let own = part.palette[0];
+    assert!((own.clearcoat - 80. / 255.).abs() < 1e-6);
+    assert!((own.clearcoat_roughness - 30. / 255.).abs() < 1e-6);
+    assert!(!own.unlit);
+    let sign = square(|scene| {
+        scene["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+        scene["extensionsRequired"] = scene["extensionsUsed"].clone();
+        scene["materials"][0]["extensions"] = json!({"KHR_materials_unlit":{}});
+    });
+    let model = import(&sign).unwrap();
+    assert!(model.warnings.is_empty());
+    assert!(model.scene.materials[0].unlit);
+    assert!(!model.scene.materials[1].unlit);
+    let plan = ModelPlan::new(&model.scene, &cfg).unwrap();
+    assert!(plan.parts[0].palette[0].unlit);
+    assert!(!plan.parts[0].palette[1].unlit);
+    assert!(plan.warnings(&model.scene).join(" ").contains("unlit"));
+}
+
+#[test]
+fn unused_coating_and_unlit_maps_do_not_require_uvs() {
+    for (amount, unlit) in [(0., false), (1., true)] {
+        let bytes = textured(|_, s| {
+            let other = json!({"index":1,"texCoord":1});
+            let m = &mut s["materials"][1];
+            *m = json!({"extensions":{"KHR_materials_clearcoat":{
+                "clearcoatFactor":amount,"clearcoatTexture":other,
+                "clearcoatRoughnessFactor":1.,"clearcoatRoughnessTexture":other,
+                "clearcoatNormalTexture":other
+            }}});
+            if unlit {
+                m["extensions"]["KHR_materials_unlit"] = json!({});
+                m["normalTexture"] = other.clone();
+                m["emissiveTexture"] = other.clone();
+                m["emissiveFactor"] = json!([1, 1, 1]);
+                m["occlusionTexture"] = other.clone();
+                m["pbrMetallicRoughness"] = json!({"metallicRoughnessTexture":other});
+            }
+        });
+        let model = import(&bytes).unwrap();
+        assert!(model.images.is_empty() && model.warnings.is_empty());
+        let m = &model.scene.materials[0];
+        assert!(!m.has_uvs() && !m.has_tangents() && m.unlit == unlit);
+    }
+}
+
+#[test]
+fn reject_invalid_coating_maps_and_unknown_requirements() {
+    for coat in [
+        json!({"clearcoatFactor":1.1}),
+        json!({"clearcoatRoughnessFactor":-0.1}),
+        json!({"clearcoatFactor":0.8,"clearcoatTexture":{"index":5}}),
+        json!({"clearcoatFactor":0.8,"clearcoatRoughnessFactor":0.5,"clearcoatRoughnessTexture":{"index":0,"texCoord":1}}),
+    ] {
+        let bytes = textured(|_, scene| {
+            scene["materials"][1]["extensions"] = json!({"KHR_materials_clearcoat":coat});
+        });
+        let error = failure(&bytes);
+        assert!(error.contains("clearcoat"), "{error}");
+    }
+    let bytes = square(|scene| {
+        scene["extensionsRequired"] = json!(["KHR_materials_clearcoat", "TEST_unknown"]);
+        scene["extensionsUsed"] = scene["extensionsRequired"].clone();
+    });
+    assert!(import(&bytes).is_err());
 }
 
 #[test]

@@ -75,7 +75,7 @@ fn triangles_and_far_meshes_share_object_and_batch_layouts() {
     let views = &[0, 1];
     interface(
         &mesh,
-        &[frame, &[0, 1, 2, 3, 4, 5, 6, 7], views, &[0, 1]],
+        &[frame, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], views, &[0, 1]],
         1,
     );
     interface(&far, &[frame, &[0, 1, 2, 3, 4], views, &[0]], 1);
@@ -127,7 +127,7 @@ fn triangles_and_far_meshes_share_object_and_batch_layouts() {
                 first_left_out,
                 first_vertex_color,
                 first_placement_color,
-                pad
+                coat
             ),
         );
     }

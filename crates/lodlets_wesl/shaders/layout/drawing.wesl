@@ -16,6 +16,9 @@ public const MATERIAL: u32 = 64u;
 public const UNINDEXED: u32 = 128u;
 // Camera shaders can use the corner index modulo three for barycentric coordinates.
 public const WIREFRAME: u32 = 256u;
+public const COAT_MAP: u32 = 512u;
+public const COAT_ROUGHNESS_MAP: u32 = 1024u;
+public const UNLIT: u32 = 2048u;
 
 // Added to a meshlet's first triangle if one of its vertices has no normal. Such a vertex takes
 // the normal of its triangle, so triangles can't share it.
@@ -81,8 +84,8 @@ public struct Batch {
     first_vertex_color: u32,
     // Matrix index of the first group of tints in `placements`, or zero if absent.
     first_placement_color: u32,
-    // Fills the space between two dynamic offsets.
-    pad2: vec2u,
+    // Strength and roughness of the clearcoat.
+    coat: vec2f,
 }
 
 // An object in a view.

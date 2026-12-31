@@ -16,6 +16,11 @@ public struct Surface {
     occlusion:f32,
     // Linear colour of the light that it gives off.
     glow:vec3f,
+    // Strength of a second reflective layer and its perceptual roughness.
+    clearcoat:f32,
+    clearcoat_roughness:f32,
+    // Use the base colour alone, without lighting.
+    unlit:bool,
 }
 
 // Default finish for a standalone field. Matches the constants in model.rs.
@@ -23,7 +28,7 @@ public const VOXEL_ROUGHNESS=0.82;
 public const VOXEL_REFLECTANCE=77./255.;
 // A plain matte surface.
 public fn matte(color:vec3f,normal:vec3f)->Surface{
-    return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.));
+    return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.),0.,0.,false);
 }
 
 // Debug colours distinguish meshlets, voxels and far meshes.

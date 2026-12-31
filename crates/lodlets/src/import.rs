@@ -28,7 +28,20 @@ const BAKE_PART: &str = "bake_part";
 /// Node property that supplies the linear RGB tint for [`Placement::color`].
 const COLOR: &str = "bake_color";
 
-/// Original JSON fields needed to preserve transform precision and texture settings.
+/// Validate the document after accounting for required extensions parsed here.
+/// The glTF crate rejects unknown required extensions before reading materials.
+pub(crate) fn document(bytes: &[u8]) -> Result<Gltf> {
+    let Gltf { document, blob } = Gltf::from_slice_without_validation(bytes)?;
+    let mut root = document.into_json();
+    root.extensions_required
+        .retain(|name| name != "KHR_materials_clearcoat");
+    Ok(Gltf {
+        document: Document::from_json(root)?,
+        blob,
+    })
+}
+
+/// JSON fields needed for precise transforms, texture settings and material extensions.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Raw {
@@ -78,10 +91,27 @@ impl RawNode {
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawMaterial {
+    extensions: MaterialExtensions,
     pbr_metallic_roughness: RawPbr,
     normal_texture: Option<RawTexture>,
     occlusion_texture: Option<RawTexture>,
     emissive_texture: Option<RawTexture>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct MaterialExtensions {
+    #[serde(rename = "KHR_materials_clearcoat", default)]
+    coat: RawCoat,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCoat {
+    clearcoat_factor: f32,
+    clearcoat_roughness_factor: f32,
+    clearcoat_texture: Option<RawTexture>,
+    clearcoat_roughness_texture: Option<RawTexture>,
+    clearcoat_normal_texture: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -94,6 +124,7 @@ struct RawPbr {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawTexture {
+    index: usize,
     #[serde(default)]
     tex_coord: u32,
     #[serde(default)]
@@ -193,7 +224,7 @@ impl SourceModel {
         config: &ModelConfig,
         visit: impl FnMut(usize, &gltf::Material<'_>),
     ) -> Result<Self> {
-        let Gltf { document, blob } = Gltf::from_slice(bytes)?;
+        let Gltf { document, blob } = document(bytes)?;
         let raw = Raw::read(bytes)?;
         let buffers = gltf::import_buffers(&document, folder, blob)?;
 
@@ -297,7 +328,16 @@ impl SourceModel {
                 self.warnings
                     .push(format!("{label}: ignoring its reflection colour and maps"));
             }
-            let glow = material.emissive_strength().unwrap_or(1.);
+            if maps.coat_normal {
+                self.warnings.push(format!(
+                    "{label}: ignoring the separate clearcoat normal map in deferred lighting"
+                ));
+            }
+            let glow = if material.unlit() {
+                0.
+            } else {
+                material.emissive_strength().unwrap_or(1.)
+            };
             let keep_uvs = name.as_ref().is_some_and(|n| config.keep_uvs.contains(n));
             let read = Material {
                 part_name: part_name(material.extras(), &label)?,
@@ -315,6 +355,11 @@ impl SourceModel {
                 occlusion_texture: image(&maps.occlusion, occlusion)?,
                 emissive: glow * Vec3::from(material.emissive_factor()),
                 emissive_texture: image(&maps.emissive, glows)?,
+                unlit: material.unlit(),
+                clearcoat: maps.coat,
+                clearcoat_roughness: maps.coat_roughness,
+                clearcoat_texture: image(&maps.coat_map, Pixels::Values)?,
+                clearcoat_roughness_texture: image(&maps.coat_roughness_map, Pixels::Values)?,
                 cutoff: masked.then(|| material.alpha_cutoff().unwrap_or(0.5)),
                 double_sided: material.double_sided(),
                 smooth,
@@ -414,6 +459,8 @@ impl SourceModel {
             "KHR_materials_emissive_strength",
             "KHR_materials_ior",
             "KHR_materials_specular",
+            "KHR_materials_clearcoat",
+            "KHR_materials_unlit",
         ];
         for name in raw
             .extensions_used
@@ -480,6 +527,11 @@ struct Maps<'a> {
     metallic_roughness: Option<gltf::Texture<'a>>,
     occlusion: Option<gltf::Texture<'a>>,
     emissive: Option<gltf::Texture<'a>>,
+    coat: f32,
+    coat_roughness: f32,
+    coat_map: Option<gltf::Texture<'a>>,
+    coat_roughness_map: Option<gltf::Texture<'a>>,
+    coat_normal: bool,
     placed: Option<TexturePlacement>,
     sampler: Option<(bool, [Wrap; 2])>,
     /// The material has an occlusion map, but its settings differ from the others.
@@ -489,20 +541,63 @@ struct Maps<'a> {
 impl<'a> Maps<'a> {
     /// Fails if the maps differ in coordinates, transforms or sampling settings. Only the
     /// occlusion map may differ, and is then left out.
-    fn new(material: &gltf::Material<'a>, raw: &RawMaterial, label: &str) -> Result<Self> {
+    fn new(
+        document: &'a Document,
+        material: &gltf::Material<'a>,
+        raw: &RawMaterial,
+        label: &str,
+    ) -> Result<Self> {
         let pbr = material.pbr_metallic_roughness();
         let own = &raw.pbr_metallic_roughness;
+        let coat = &raw.extensions.coat;
+        let map = |info: &Option<RawTexture>| {
+            info.as_ref()
+                .map(|raw| {
+                    document.textures().nth(raw.index).with_context(|| {
+                        format!("{label} references missing clearcoat texture {}", raw.index)
+                    })
+                })
+                .transpose()
+        };
         // A map multiplied by zero has no effect.
-        let glows = material.emissive_factor() != [0.; 3];
+        let lit = !material.unlit();
+        let covered = lit && coat.clearcoat_factor != 0.;
+        let glows = lit
+            && material.emissive_factor() != [0.; 3]
+            && material.emissive_strength() != Some(0.);
         let mut maps = Self {
             color: pbr.base_color_texture().map(|t| t.texture()),
-            normal: material.normal_texture().map(|t| t.texture()),
-            metallic_roughness: pbr.metallic_roughness_texture().map(|t| t.texture()),
-            occlusion: material.occlusion_texture().map(|t| t.texture()),
-            emissive: material.emissive_texture().map(|t| t.texture()),
+            normal: material
+                .normal_texture()
+                .filter(|_| lit)
+                .map(|t| t.texture()),
+            metallic_roughness: pbr
+                .metallic_roughness_texture()
+                .filter(|_| lit)
+                .map(|t| t.texture()),
+            occlusion: material
+                .occlusion_texture()
+                .filter(|_| lit)
+                .map(|t| t.texture()),
+            emissive: material
+                .emissive_texture()
+                .filter(|_| glows)
+                .map(|t| t.texture()),
+            coat: if lit { coat.clearcoat_factor } else { 0. },
+            coat_roughness: if lit {
+                coat.clearcoat_roughness_factor
+            } else {
+                0.
+            },
+            coat_normal: covered && coat.clearcoat_normal_texture.is_some(),
             ..Default::default()
         };
-        maps.emissive = maps.emissive.filter(|_| glows);
+        if covered {
+            maps.coat_map = map(&coat.clearcoat_texture)?;
+            if coat.clearcoat_roughness_factor != 0. {
+                maps.coat_roughness_map = map(&coat.clearcoat_roughness_texture)?;
+            }
+        }
 
         let all = [
             ("colour", &maps.color, &own.base_color_texture),
@@ -513,6 +608,12 @@ impl<'a> Maps<'a> {
                 &own.metallic_roughness_texture,
             ),
             ("glow", &maps.emissive, &raw.emissive_texture),
+            ("clearcoat", &maps.coat_map, &coat.clearcoat_texture),
+            (
+                "clearcoat roughness",
+                &maps.coat_roughness_map,
+                &coat.clearcoat_roughness_texture,
+            ),
             ("occlusion", &maps.occlusion, &raw.occlusion_texture),
         ];
         let mut first = None;
@@ -547,6 +648,8 @@ impl<'a> Maps<'a> {
             &self.metallic_roughness,
             &self.occlusion,
             &self.emissive,
+            &self.coat_map,
+            &self.coat_roughness_map,
         ];
         all.into_iter().flatten().map(|t| t.source().index())
     }
@@ -592,7 +695,7 @@ fn used_materials<'a>(
         .filter(|(id, _)| used.contains(id))
         .map(|(id, (material, raw))| {
             let label = label("material", id, material.name());
-            let maps = Maps::new(&material, raw, &label)?;
+            let maps = Maps::new(document, &material, raw, &label)?;
             Ok((material, maps))
         })
         .collect()

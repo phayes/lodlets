@@ -26,12 +26,16 @@ fn oct(n:vec3f)->u32{
 fn properties(surface:Surface)->u32 {
     let channels=vec3f(surface.reflectance,surface.metallic,surface.occlusion);
     let v=vec3u(saturate(channels)*255.+0.5);
-    return v.x|(v.y<<8u)|(v.z<<16u);
+    let strength=u32(round(saturate(surface.clearcoat)*15.));
+    let roughness=u32(round(clamp(surface.clearcoat_roughness,0.,0.5)*30.));
+    return v.x|(v.y<<8u)|(v.z<<16u)|(strength<<24u)|(roughness<<28u);
 }
 // The desktop deferred pass reads colour and roughness, glow, surface properties,
 // then a 24-bit normal and the flags for receiving shadows.
 fn gbuffer(color:vec3f, surface:Surface)->vec4u{
-    let base=pack4x8unorm(vec4f(pow(color,vec3f(1./2.2)),surface.roughness));
-    let props=properties(surface);
-    return vec4u(base,pack_rgb9e5ufloat(surface.glow),props,oct(surface.normal)|(6u<<24u));
+    let lit=select(pow(color,vec3f(1./2.2)),vec3f(0.),surface.unlit);
+    let base=pack4x8unorm(vec4f(lit,surface.roughness));
+    let glow=select(surface.glow,color,surface.unlit);
+    let flags=6u|u32(surface.unlit);
+    return vec4u(base,pack_rgb9e5ufloat(glow),properties(surface),oct(surface.normal)|(flags<<24u));
 }

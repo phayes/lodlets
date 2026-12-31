@@ -18,7 +18,7 @@ pub(super) fn wear<M: Material>(check: &mut Check, material: M) -> LodModelMater
     LodModelMaterials::default().with(NAME, materials.add(material))
 }
 
-/// Compares roughness, reflectance, metal, occlusion and glow.
+/// Compares roughness, reflectance, metal, occlusion, glow, clearcoat and unlit colour.
 fn same_finish(a: &[u32; 16], b: &[u32; 16]) -> bool {
     let close = |a: u32, b: u32| {
         let pairs = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
@@ -31,7 +31,13 @@ fn same_finish(a: &[u32; 16], b: &[u32; 16]) -> bool {
     };
     let [bright, other] = [a, b].map(|p| glow(p[9]));
     let apart = (bright - other).abs().max_element();
-    close(a[8], b[8]) && close(a[10], b[10]) && apart <= 0.01 + 0.02 * bright.max_element()
+    let flag = 1 << 24;
+    let same_glow = apart <= 0.01 + 0.02 * bright.max_element();
+    if (a[11] | b[11]) & flag != 0 {
+        // Bevy reads only the emissive word for an unlit surface.
+        return (a[11] & b[11]) & flag != 0 && same_glow;
+    }
+    close(a[8], b[8]) && close(a[10], b[10]) && same_glow
 }
 
 /// Models with every kind of finish that a file can describe, and the same for Bevy.
@@ -52,6 +58,37 @@ fn finished(images: &mut Assets<Image>) -> Result<Vec<(&'static str, Subject)>> 
         let mut own = rock(12, false);
         own.material.emissive = Vec3::new(3., 0.8, 0.1);
         own.base.emissive = LinearRgba::rgb(3., 0.8, 0.1);
+        own
+    };
+
+    let varnish = {
+        let mut own = rock(12, false);
+        (own.material.clearcoat, own.material.clearcoat_roughness) = (0.8, 0.2);
+        (own.base.clearcoat, own.base.clearcoat_perceptual_roughness) = (0.8, 0.2);
+        own
+    };
+    let unlit = {
+        let mut own = rock(12, false);
+        own.material.unlit = true;
+        own.base.unlit = true;
+        own
+    };
+    let coated = {
+        let mut own = trunk(images)?;
+        let values = painted(8, false, |x, y| {
+            [40 + 30 * x as u8, 44 + 24 * y as u8, 0, 255]
+        });
+        let map = Some(images.add(picture(&values)));
+        let id = own.images.len();
+        own.images.push(values);
+        own.material.clearcoat = 1.;
+        own.material.clearcoat_roughness = 0.45;
+        own.material.clearcoat_texture = Some(id);
+        own.material.clearcoat_roughness_texture = Some(id);
+        own.base.clearcoat = 1.;
+        own.base.clearcoat_perceptual_roughness = 0.45;
+        own.base.clearcoat_texture = map.clone();
+        own.base.clearcoat_roughness_texture = map;
         own
     };
 
@@ -113,6 +150,9 @@ fn finished(images: &mut Assets<Image>) -> Result<Vec<(&'static str, Subject)>> 
         ("glossy", glossy),
         ("metal", metal),
         ("glowing", glowing),
+        ("varnish", varnish),
+        ("unlit", unlit),
+        ("mapped varnish", coated),
         ("only a roughness map", only_values),
         ("every map", everything),
     ])
@@ -156,11 +196,11 @@ fn finishes(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 "{title}: only {ignored} pixels show the finish"
             );
         }
-        if matches!(name, "metal" | "glossy" | "glowing") {
+        if matches!(name, "metal" | "glossy" | "glowing" | "varnish" | "unlit") {
             voxel_finish(check, baker, &subject, name)?;
         }
     }
-    println!("Glossy, metal, glowing and textured models match Bevy's meshes.");
+    println!("Glossy, metal, glowing, varnished, unlit and textured models match Bevy's meshes.");
     Ok(())
 }
 
@@ -176,6 +216,19 @@ fn voxel_finish(
     let pose = [Transform::IDENTITY];
     let expected = check.reference(subject, &pose)?;
     let reference = *expected.iter().find(|p| p[0] != 0).unwrap();
+    if subject.material.unlit {
+        ensure!(
+            reference[11] & (1 << 24) != 0 && reference[9] != 0,
+            "no unlit reference colour"
+        );
+    }
+    if subject.material.clearcoat > 0. {
+        ensure!(
+            reference[10] >> 24 == 0x6c,
+            "unexpected clearcoat reference {:x}",
+            reference[10]
+        );
+    }
     let settings = "voxlets: { finest: 0.025, levels: 3 }\ndefaults: { lod: [meshlets, voxlets], compact: true }";
     let model = subject.bake_with(baker, settings)?;
     let bytes = baker.read(&model, [5; 16])?.to_bytes()?;
@@ -186,6 +239,10 @@ fn voxel_finish(
         .spawn(far::far_group(0.05, f32::INFINITY))
         .id();
     for grouped in [false, true] {
+        if grouped && subject.material.unlit {
+            // A far mesh has no unlit flag.
+            continue;
+        }
         let models = far::spawn(check, &asset, &pose, &[73], grouped.then_some(group));
         check
             .app

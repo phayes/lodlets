@@ -1,6 +1,6 @@
 // Draw meshlets into Bevy's G-buffer with a plain matte surface.
-import package::bevy::{Output, gbuffer};
-import lodlets::surface::{Surface, matte};
+import package::bevy::{Output, oct};
+import lodlets::surface::Surface;
 import lodlets::draw::meshlets::{
     Corner, ShadowCorner, casts_no_shadow, clamped_shadow_corner, corner, given_away, is_hole, motion,
     plain_normal, shadow_corner, surface,
@@ -56,7 +56,10 @@ fn shade(in: Corner, front: bool) -> Surface {
 fn output(in: Corner, front: bool, own: Surface) -> Output {
     // Ambient occlusion uses the original surface normal without normal map detail.
     let plain = plain_normal(in, front);
-    return Output(gbuffer(own.color, matte(own.color, own.normal)), 1u, vec4f(plain * 0.5 + 0.5, 1.), motion(in));
+    // The debug material uses the same two words for every surface.
+    let base=pack4x8unorm(vec4f(pow(own.color,vec3f(1./2.2)),0.82));
+    let words=vec4u(base,batch.words,oct(own.normal)|(6u<<24u));
+    return Output(words, 1u, vec4f(plain * 0.5 + 0.5, 1.), motion(in));
 }
 
 @fragment

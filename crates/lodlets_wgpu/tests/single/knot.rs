@@ -40,10 +40,20 @@ impl App {
 
     /// The same for a mesh of your own. Pass its vertices and triangles.
     pub fn with_mesh(
+        gpu: (&w::Device, &w::Queue),
+        program: Program,
+        size: UVec2,
+        mesh: (Vec<Vertex>, Vec<[u32; 3]>),
+    ) -> Result<Self> {
+        Self::with_finish(gpu, program, size, mesh, |_| {})
+    }
+
+    pub fn with_finish<'a>(
         (device, queue): (&w::Device, &w::Queue),
         program: Program,
         size: UVec2,
         (vertices, faces): (Vec<Vertex>, Vec<[u32; 3]>),
+        finish: impl FnOnce(&mut Surface<'a>),
     ) -> Result<Self> {
         let pipelines = pipelines(device, program)?;
         for kind in Kind::all() {
@@ -81,7 +91,7 @@ impl App {
         // Describe how the mesh looks, and place it once in the object.
         let tables = MeshletTables::new(&lod.hierarchy, 0.)?;
         let tables = GpuTables::upload(&tables, device, queue)?;
-        let surface = Surface {
+        let mut surface = Surface {
             color: Vec4::new(0.8, 0.35, 0.12, 1.),
             cutoff: None,
             normal_scale: 1.,
@@ -92,8 +102,14 @@ impl App {
             double_sided: false,
             color_map: None,
             normal_map: None,
+            clearcoat: 0.,
+            clearcoat_roughness: 0.,
+            unlit: false,
+            clearcoat_map: None,
+            clearcoat_roughness_map: None,
             sampler: device.create_sampler(&Default::default()),
         };
+        finish(&mut surface);
         let packed = lodlets::PackedVertices::pack(&lodlets::Material::default(), &vertices)?;
         let draw = buffer(
             bytemuck::cast_slice(packed.words()),

@@ -339,7 +339,7 @@ the [`lodlets` crate](rust.md).
 #### Choose which material wins in a voxel
 
 A voxel blends the colours of all its covered samples. The material with the most samples
-supplies roughness, metal, reflectance and glow. The first material in the part wins a tie.
+supplies roughness, metal, reflectance, glow, clearcoat and the unlit flag. The first material in the part wins a tie.
 To keep a small bright detail visible, give its glTF material a higher priority.
 
 ```yaml
@@ -467,8 +467,24 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 ### 6. Use your own materials
 
 Triangles use Bevy's `StandardMaterial`, made from each glTF material with its colour,
-roughness, metal, glow, occlusion and normal map. To replace one, give its name and any
-Bevy material:
+roughness, metal, glow, occlusion and normal map. Two glTF extensions also work on
+triangles and voxels.
+
+- **`KHR_materials_clearcoat`** adds a glossy layer, as on painted metal. Its strength
+  uses the red channel of the strength map. Its roughness uses the green channel of
+  the roughness map. Both maps are linear and share the material's other texture
+  coordinates and sampler. Bevy's deferred lighting stores each value in four bits
+  and limits the coating's roughness to 0.5. It uses the surface normal for both
+  layers. The baker warns about a separate clearcoat normal map and leaves it out.
+- **`KHR_materials_unlit`** shows the base colour without lighting. This works for a
+  sign whose colour should stay the same in the shade. The baked voxels use the
+  same unlit flag and their blended base colour.
+
+Use `far_mesh: false` on these parts and any shared set that replaces them if
+the finish must survive at long distances. A far mesh always receives light and
+has no clearcoat.
+
+To replace a material, give its name and any Bevy material.
 
 ```rust
 use bevy::prelude::*;
@@ -835,7 +851,7 @@ pine took 1.7 s with frames of up to 64 ms. Bake while a loading screen is up if
   [let triangles move](#7-let-triangles-move).
 - **Materials are opaque or masked.** Blended transparency is an error. The
   opacity of vertex colours is ignored with a warning, or an error on a masked material.
-- **Voxels average roughness, metal and glow maps** in linear space before applying the
+- **Voxels average roughness, metal, glow and clearcoat maps** in linear space before applying the
   material factors. Far meshes keep averaged roughness and metal, use a fixed reflectance
   and lose glow. Use `far_mesh: false` on parts that must stay luminous.
 - **Set the metal value of every glTF material.** The format treats a missing

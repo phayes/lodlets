@@ -2,7 +2,7 @@
 // vertex shader and `surface` in the pixel shader. Shadow maps use `shadow_corner`. To move
 // vertices, start with `rest` instead.
 import pecania::meshlets::draw::{NO_POSITION, NO_VERTEX};
-import package::layout::drawing::{COLOR_MAP, NORMAL_MAP, PAINTED, Placed, TWO_SIDED};
+import package::layout::drawing::{COLOR_MAP, NORMAL_MAP, COAT_MAP, COAT_ROUGHNESS_MAP, UNLIT, PAINTED, Placed, TWO_SIDED};
 import package::layout::fetch::{Source, batch, facing, source, position_at, normal_at, tangent_at, uv_at, vertex_color};
 import package::layout::movement::{into_mesh, offset_before, offset_now};
 import package::layout::mesh_view::{objects, previous, relinquished, view};
@@ -13,6 +13,8 @@ import package::surface::{MESHLET_PAINT, Surface, painted, screen};
 @group(1) @binding(5) var colors: texture_2d<f32>;
 @group(1) @binding(6) var normals: texture_2d<f32>;
 @group(1) @binding(7) var around: sampler;
+@group(1) @binding(8) var coat_strength: texture_2d<f32>;
+@group(1) @binding(9) var coat_roughness: texture_2d<f32>;
 
 public struct Corner {
     // The pixel's position and depth in the pixel shader.
@@ -167,7 +169,7 @@ public fn casts_no_shadow(in: ShadowCorner) -> bool {
 // Whether a masked material leaves out a pixel with this opacity.
 public fn is_hole(alpha: f32) -> bool { return alpha < batch.cutoff; }
 
-// Reads the material's colour and normal maps. Multiplies the material, vertex and placement
+// Reads the material's colour, normal and clearcoat maps. Multiplies the material, vertex and placement
 // colours before capping each RGB channel at 1. Call this before any `discard` so texture
 // sampling can use neighbouring pixels.
 public fn surface(in: Corner, front: bool) -> Surface {
@@ -182,10 +184,17 @@ public fn surface(in: Corner, front: bool) -> Surface {
         let across = in.tangent.w * cross(in.normal, in.tangent.xyz);
         n = mapped.x * batch.normal_scale * in.tangent.xyz + mapped.y * batch.normal_scale * across + mapped.z * n;
     }
+    var coat = batch.coat;
+    if (batch.flags & COAT_MAP) != 0u {
+        coat.x *= textureSampleBias(coat_strength, around, in.uv, batch.sharpness).r;
+    }
+    if (batch.flags & COAT_ROUGHNESS_MAP) != 0u {
+        coat.y *= textureSampleBias(coat_roughness, around, in.uv, batch.sharpness).g;
+    }
     let shown = select(color.xyz, painted(color.xyz, MESHLET_PAINT), (batch.flags & PAINTED) != 0u);
     return Surface(
         shown, color.w, side(front) * normalize(n), batch.roughness, batch.metallic, batch.reflectance, 1.,
-        batch.glow,
+        batch.glow, coat.x, coat.y, (batch.flags & UNLIT) != 0u,
     );
 }
 

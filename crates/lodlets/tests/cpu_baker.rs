@@ -400,6 +400,10 @@ fn mapped_voxel_finishes_survive_a_compact_file() {
     let mut model = grid(1);
     model.scene.materials[0] = Material {
         name: Some("Window".into()),
+        clearcoat: 0.8,
+        clearcoat_roughness: 0.2,
+        clearcoat_texture: Some(0),
+        clearcoat_roughness_texture: Some(0),
         roughness: 0.4,
         metallic: 0.8,
         reflectance: 0.6,
@@ -425,6 +429,8 @@ fn mapped_voxel_finishes_survive_a_compact_file() {
     assert_eq!(p, &file.layout().parts[0].palette);
     assert_eq!(p.len(), 4);
     assert_eq!(p[0].metallic, 0.4);
+    assert_eq!(p[0].clearcoat, 0.4);
+    assert!((p[0].clearcoat_roughness - 0.2 * 128. / 255.).abs() < 1e-6);
     assert_eq!(p[0].reflectance, 0.6);
     assert!((p[0].roughness - 0.4 * 128. / 255.).abs() < 1e-6);
     assert!((p[0].glow - Vec3::new(1., 0.21586, 0.)).length() < 1e-4);

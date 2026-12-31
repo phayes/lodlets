@@ -272,6 +272,15 @@ fn approximations(material: &Material, far: bool) -> Vec<&'static str> {
     if material.emissive_texture.is_some() {
         changes.push("whose glow map is averaged in voxels");
     }
+    if material.clearcoat_texture.is_some() || material.clearcoat_roughness_texture.is_some() {
+        changes.push("whose clearcoat maps are averaged in voxels");
+    }
+    if far && material.clearcoat > 0. {
+        changes.push("whose clearcoat is lost on far meshes");
+    }
+    if far && material.unlit {
+        changes.push("which is unlit but receives light on far meshes");
+    }
     if far && material.emissive != Vec3::ZERO {
         changes.push("whose glow is lost on far meshes");
     }

@@ -22,7 +22,8 @@ pub const VOXEL_ROUGHNESS: f32 = 0.82;
 pub const VOXEL_REFLECTANCE: f32 = 77. / 255.;
 
 /// How a surface looks and where it has holes. Voxels blend colours and choose one
-/// material for the finish. They use the mean of each roughness, metal and glow map.
+/// material for the finish, including its unlit flag. They use the mean of each
+/// roughness, metal, clearcoat and glow map.
 ///
 /// Texture fields are indices into the model's images or GPU texture views. All textures
 /// of a material share the mesh's texture coordinates, [`Self::smooth`] and [`Self::wrap`].
@@ -56,6 +57,16 @@ pub struct Material {
     pub emissive: Vec3,
     /// An sRGB texture, multiplied with [`Self::emissive`].
     pub emissive_texture: Option<usize>,
+    /// Strength of the transparent reflective coating, from zero to one.
+    pub clearcoat: f32,
+    /// Perceptual roughness of the coating. Bevy deferred lighting caps it at 0.5.
+    pub clearcoat_roughness: f32,
+    /// Linear red channel multiplies `clearcoat`.
+    pub clearcoat_texture: Option<usize>,
+    /// Linear green channel multiplies `clearcoat_roughness`.
+    pub clearcoat_roughness_texture: Option<usize>,
+    /// Show the base colour without lighting.
+    pub unlit: bool,
     /// Surfaces less opaque than this are holes. `None` ignores opacity.
     pub cutoff: Option<f32>,
     pub double_sided: bool,
@@ -69,7 +80,7 @@ pub struct Material {
 }
 
 impl Default for Material {
-    /// White, opaque and visible from the front only, with the matte finish of voxels.
+    /// White, opaque and visible from the front only, with a plain matte finish.
     fn default() -> Self {
         Self {
             name: None,
@@ -85,6 +96,11 @@ impl Default for Material {
             occlusion_texture: None,
             emissive: Vec3::ZERO,
             emissive_texture: None,
+            clearcoat: 0.,
+            clearcoat_roughness: 0.,
+            clearcoat_texture: None,
+            clearcoat_roughness_texture: None,
+            unlit: false,
             cutoff: None,
             double_sided: false,
             smooth: true,
@@ -113,6 +129,8 @@ impl Material {
             self.normal_texture,
             self.metallic_roughness_texture,
             self.occlusion_texture,
+            self.clearcoat_texture,
+            self.clearcoat_roughness_texture,
         ];
         textures.into_iter().flatten()
     }
@@ -135,10 +153,16 @@ impl Material {
             color.all() && self.normal_scale.is_finite(),
             "material {name} has a colour outside 0 to 1 or an invalid normal map strength"
         );
-        let fractions = [self.metallic, self.roughness, self.reflectance];
+        let fractions = [
+            self.metallic,
+            self.roughness,
+            self.reflectance,
+            self.clearcoat,
+            self.clearcoat_roughness,
+        ];
         anyhow::ensure!(
             fractions.iter().all(|x| (0. ..=1.).contains(x)),
-            "material {name} has a metallic, roughness or reflectance value outside 0 to 1"
+            "material {name} has a metallic, roughness, clearcoat or reflectance value outside 0 to 1"
         );
         anyhow::ensure!(
             self.emissive.is_finite() && self.emissive.cmpge(Vec3::ZERO).all(),

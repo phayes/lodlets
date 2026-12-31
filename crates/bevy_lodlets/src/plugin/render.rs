@@ -14,7 +14,8 @@ pub(super) fn formats() -> Formats {
     Formats {
         colors: TARGETS.to_vec(),
         depth: CORE_3D_DEPTH_FORMAT,
-        words: [0; 2],
+        // Glow and material properties for the plain meshlet shader.
+        words: [0, 0x00ff004d],
     }
 }
 

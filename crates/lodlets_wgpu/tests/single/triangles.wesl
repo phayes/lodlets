@@ -25,3 +25,10 @@ fn lit(own: Surface) -> vec4f {
     let light = max(dot(own.normal, normalize(vec3f(0.4, 0.8, 0.5))), 0.);
     return vec4f(own.color * (0.15 + 0.85 * light) + own.glow, 1.);
 }
+
+// Read back the material supplied to custom renderers without applying any light.
+@fragment
+fn finish(in: Corner, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let own = surface(in,front);
+    return vec4f(own.clearcoat,own.clearcoat_roughness,f32(own.unlit),1.);
+}

@@ -15,7 +15,7 @@ import package::voxlets::{
 @group(0) @binding(18) var<storage, read> lists: array<vec2u>;
 @group(0) @binding(19) var<uniform> list_start: vec4u;
 
-struct Finish { pbr: vec4f, glow: vec4f }
+struct Finish { pbr: vec4f, glow: vec3f, coat_flags: u32 }
 @group(0) @binding(20) var<storage, read> finishes: array<Finish>;
 
 public struct Box {
@@ -139,7 +139,10 @@ public fn camera_hit(in: Box, stop: f32) -> VoxelHit {
     result.roughness = finish.pbr.x;
     result.metallic = finish.pbr.y;
     result.reflectance = finish.pbr.z;
-    result.glow = finish.glow.xyz;
+    result.glow = finish.glow;
+    result.clearcoat = finish.pbr.w;
+    result.clearcoat_roughness = bitcast<f32>(finish.coat_flags & 0x7fffffffu);
+    result.unlit = (finish.coat_flags >> 31u) != 0u;
     return VoxelHit(clip.z / clip.w, place.xyz, velocity, result);
 }
 

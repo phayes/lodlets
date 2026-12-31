@@ -183,6 +183,11 @@ fn source<'a>(
         double_sided: material.double_sided,
         color_map: texture(material.color_texture)?,
         normal_map: texture(material.normal_texture)?,
+        clearcoat: material.clearcoat,
+        clearcoat_roughness: material.clearcoat_roughness,
+        unlit: material.unlit,
+        clearcoat_map: texture(material.clearcoat_texture)?,
+        clearcoat_roughness_map: texture(material.clearcoat_roughness_texture)?,
         sampler: sampler(device, (material.wrap, material.smooth)),
     };
     let mut source = MeshSource::new(&lod.meshlets, tables, &lod.vertices, look)?;

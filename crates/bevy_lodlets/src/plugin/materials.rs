@@ -294,12 +294,18 @@ impl MaterialSet {
             let id = handle.id().try_typed::<StandardMaterial>().ok()?;
             let material = materials.get(id)?;
             let surface = &self.surfaces()[*i];
-            let bumps = [&material.normal_map_texture, &material.depth_map];
+            let bumps = [
+                &material.normal_map_texture,
+                &material.depth_map,
+                &material.clearcoat_normal_texture,
+            ];
             let flat = [
                 &material.base_color_texture,
                 &material.emissive_texture,
                 &material.metallic_roughness_texture,
                 &material.occlusion_texture,
+                &material.clearcoat_texture,
+                &material.clearcoat_roughness_texture,
             ];
             let missing = if bumps.iter().any(|t| t.is_some()) && !surface.has_tangents() {
                 "tangents, which its normal map needs"
@@ -458,7 +464,11 @@ pub fn surface_material(
         occlusion_texture: surface.occlusion_texture.map(&mut picture),
         emissive: LinearRgba::rgb(red, green, blue),
         emissive_texture: surface.emissive_texture.map(&mut picture),
-        clearcoat_perceptual_roughness: 0.,
+        unlit: surface.unlit,
+        clearcoat: surface.clearcoat,
+        clearcoat_perceptual_roughness: surface.clearcoat_roughness,
+        clearcoat_texture: surface.clearcoat_texture.map(&mut picture),
+        clearcoat_roughness_texture: surface.clearcoat_roughness_texture.map(&mut picture),
         double_sided: surface.double_sided,
         cull_mode: (!surface.double_sided).then_some(w::Face::Back),
         alpha_mode: surface.cutoff.map_or(AlphaMode::Opaque, AlphaMode::Mask),
