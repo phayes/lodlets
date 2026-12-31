@@ -184,7 +184,8 @@ public fn surface(in: Corner, front: bool) -> Surface {
         let across = in.tangent.w * cross(in.normal, in.tangent.xyz);
         n = mapped.x * batch.normal_scale * in.tangent.xyz + mapped.y * batch.normal_scale * across + mapped.z * n;
     }
-    var coat = batch.coat;
+    var coat = unpack2x16unorm(batch.coat);
+    let transmission = unpack4x8unorm(batch.transmission);
     if (batch.flags & COAT_MAP) != 0u {
         coat.x *= textureSampleBias(coat_strength, around, in.uv, batch.sharpness).r;
     }
@@ -194,7 +195,7 @@ public fn surface(in: Corner, front: bool) -> Surface {
     let shown = select(color.xyz, painted(color.xyz, MESHLET_PAINT), (batch.flags & PAINTED) != 0u);
     return Surface(
         shown, color.w, side(front) * normalize(n), batch.roughness, batch.metallic, batch.reflectance, 1.,
-        batch.glow, coat.x, coat.y, (batch.flags & UNLIT) != 0u,
+        batch.glow, coat.x, coat.y, transmission.w, transmission.rgb, (batch.flags & UNLIT) != 0u,
     );
 }
 

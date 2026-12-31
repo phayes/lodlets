@@ -1,5 +1,6 @@
 // Bevy's G-buffer.
 import lodlets::surface::Surface;
+import package::transmission::{encode_transmission, LEAF_PASS};
 import nibe_gpu::encoding::texture_format::pack_rgb9e5ufloat;
 
 // Locations match the order of Bevy's G-buffer targets.
@@ -32,10 +33,17 @@ fn properties(surface:Surface)->u32 {
 }
 // The desktop deferred pass reads colour and roughness, glow, surface properties,
 // then a 24-bit normal and the flags for receiving shadows.
+fn lighting_id(surface: Surface) -> u32 {
+    return select(1u, LEAF_PASS, surface.diffuse_transmission > 0. && !surface.unlit);
+}
 fn gbuffer(color:vec3f, surface:Surface)->vec4u{
     let lit=select(pow(color,vec3f(1./2.2)),vec3f(0.),surface.unlit);
     let base=pack4x8unorm(vec4f(lit,surface.roughness));
     let glow=select(surface.glow,color,surface.unlit);
     let flags=6u|u32(surface.unlit);
-    return vec4u(base,pack_rgb9e5ufloat(glow),properties(surface),oct(surface.normal)|(flags<<24u));
+    let words=vec4u(base,pack_rgb9e5ufloat(glow),properties(surface),oct(surface.normal)|(flags<<24u));
+    if lighting_id(surface)==LEAF_PASS {
+        return encode_transmission(words, surface.diffuse_transmission, surface.transmission_color);
+    }
+    return words;
 }

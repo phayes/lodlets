@@ -13,7 +13,7 @@ use bevy::{
     prelude::*,
     render::{RenderApp, renderer::RenderDevice},
 };
-use bevy_lodlets::StepTimes;
+use bevy_lodlets::{LodQuality, StepTimes};
 use std::path::Path;
 use wgpu::{self as w, BufferUsages as U};
 
@@ -319,14 +319,25 @@ pub fn frame_times(gpu: &mut [f64], cpu: &mut [f64]) {
     }
 }
 
+/// Parses the preset name supplied with `--quality`.
+pub fn quality(text: &str) -> Result<LodQuality, String> {
+    match text {
+        "max" => Ok(LodQuality::MAX),
+        "high" => Ok(LodQuality::HIGH),
+        "medium" => Ok(LodQuality::MEDIUM),
+        "low" => Ok(LodQuality::LOW),
+        _ => Err("use max, high, medium or low".into()),
+    }
+}
+
 pub fn report(what: &str, [a, b]: [Vec<f64>; 2]) -> Result<()> {
     ensure!(a.len() == b.len() && !a.is_empty());
     let delta: Vec<_> = b.iter().zip(&a).map(|(y, x)| y - x).collect();
-    println!("{} paired frames, {what} median / p95 in ms", a.len());
+    println!("{} paired frames, {what} median / p95 / max in ms", a.len());
     for (label, mut data) in [("empty", a), ("foliage", b), ("delta", delta)] {
         data.sort_by(f64::total_cmp);
         let p = |q: usize| data[(data.len() * q).div_ceil(100) - 1];
-        println!("{label} {:.3} / {:.3}", p(50), p(95));
+        println!("{label} {:.3} / {:.3} / {:.3}", p(50), p(95), p(100));
     }
     Ok(())
 }

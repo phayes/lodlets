@@ -22,6 +22,7 @@ use bevy::{
         RenderApp, RenderPlugin,
         pipelined_rendering::PipelinedRenderingPlugin,
         renderer::{RenderContext, RenderDevice, ViewQuery},
+        view::ViewTarget,
     },
     window::ExitCondition,
     winit::WinitPlugin,
@@ -54,7 +55,7 @@ impl Probe {
         let buffer = |usage| {
             d.create_buffer(&w::BufferDescriptor {
                 label: Some("probe"),
-                size: (SIDE * SIDE * 64) as u64,
+                size: (SIDE * SIDE * 80) as u64,
                 usage,
                 mapped_at_creation: false,
             })
@@ -69,12 +70,18 @@ impl Probe {
     /// NVIDIA's Vulkan driver can return either sign for identical inputs.
     fn raw(&self, d: &w::Device) -> Result<Vec<[u32; 16]>> {
         let mut pixels = read_words(d, &self.read)?;
+        pixels.truncate((SIDE * SIDE) as usize);
         for motion in pixels.iter_mut().flat_map(|p| &mut p[1..3]) {
             if *motion == (-0f32).to_bits() {
                 *motion = 0;
             }
         }
         Ok(pixels)
+    }
+    /// Linear RGBA before post-processing.
+    fn lit(&self, device: &w::Device) -> Result<Vec<[f32; 4]>> {
+        let pixels = read_words(device, &self.read)?;
+        Ok(bytemuck::cast_slice(&pixels[(SIDE * SIDE) as usize..]).to_vec())
     }
 }
 
@@ -95,13 +102,13 @@ fn read_words(d: &w::Device, buffer: &w::Buffer) -> Result<Vec<[u32; 16]>> {
 struct ReadShadow(usize);
 
 fn capture(
-    camera: ViewQuery<(&ViewLightEntities, &ViewPrepassTextures)>,
+    camera: ViewQuery<(&ViewLightEntities, &ViewPrepassTextures, &ViewTarget)>,
     shadows: Query<&ShadowView>,
     d: Res<RenderDevice>,
     (probe, pick): (Res<Probe>, Res<ReadShadow>),
     mut ctx: RenderContext,
 ) {
-    let (lights, pre) = camera.into_inner();
+    let (lights, pre, target) = camera.into_inner();
     // One check removes this prepass for a moment.
     let Some(normal) = pre.normal_view() else {
         return;
@@ -140,6 +147,10 @@ fn capture(
     entries.push(w::BindGroupEntry {
         binding: 6,
         resource: w::BindingResource::TextureView(normal),
+    });
+    entries.push(w::BindGroupEntry {
+        binding: 7,
+        resource: w::BindingResource::TextureView(target.main_texture_view()),
     });
     let group = d.wgpu_device().create_bind_group(&w::BindGroupDescriptor {
         label: Some("probe"),
@@ -186,7 +197,7 @@ impl<S: tracing::Subscriber> Layer<S> for Errors {
 }
 
 /// Whether to run a part of the checks. Set `CHECK_PARTS` to a comma-separated list to run
-/// only some: `surfaces`, `voxels`, `looks`, `custom`, `joined`, `streamed`, `small`, `far`,
+/// only some: `surfaces`, `voxels`, `looks`, `leaves`, `custom`, `joined`, `streamed`, `small`, `far`,
 /// `quality`, `hidden`, `moves`, `colors` and `reload`.
 fn wanted(part: &str) -> bool {
     let parts = std::env::var("CHECK_PARTS");

@@ -1,8 +1,5 @@
-// This app's own settings for leaves. Triangles, voxels and far meshes all read them, so that
-// leaves look the same after they change from one to another.
+// A detail drawn by the example's custom meshlet shader.
 struct Leaf {
-    // How much light shines through, from 0 to 1.
-    thin: f32,
     // How much lighter the vein is than the rest of the leaf.
     vein: f32,
 }

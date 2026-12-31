@@ -16,6 +16,10 @@ pub struct VoxelMaterial {
     /// Linear RGB. Channels can exceed one.
     pub glow: Vec3,
     pub clearcoat: f32,
+    /// Fraction of diffuse light arriving from the back.
+    pub diffuse_transmission: f32,
+    /// Linear RGB multiplier for transmitted light.
+    pub transmission_color: Vec3,
     pub clearcoat_roughness: f32,
     pub unlit: bool,
 }
@@ -37,6 +41,8 @@ impl VoxelMaterial {
             glow: m.emissive * mean(m.emissive_texture),
             clearcoat: m.clearcoat * mean(m.clearcoat_texture).x,
             clearcoat_roughness: m.clearcoat_roughness * mean(m.clearcoat_roughness_texture).y,
+            diffuse_transmission: if m.unlit { 0. } else { m.diffuse_transmission },
+            transmission_color: m.transmission_color,
             unlit: m.unlit,
         }
     }
@@ -47,6 +53,10 @@ impl VoxelMaterial {
             self.metallic,
             self.reflectance,
             self.clearcoat,
+            self.diffuse_transmission,
+            self.transmission_color.x,
+            self.transmission_color.y,
+            self.transmission_color.z,
             self.clearcoat_roughness,
         ]
         .into_iter()

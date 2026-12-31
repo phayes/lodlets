@@ -13,7 +13,7 @@ const KERNELS: [(&str, &[u32]); 4] = [
     ("connect", &[0, 18, 34, 40, 41]),
 ];
 /// Temporary storage in bytes per vertex for the sums of corner samples.
-const SUMS: u64 = 80;
+const SUMS: u64 = 84;
 /// Values in each row of [`ColoredMesh::values`].
 pub const VALUES: usize = 15;
 /// Bytes in each row of [`ColoredMesh::packed`].
@@ -50,7 +50,8 @@ pub struct ColoredMesh {
     /// Drawing data in [`PACKED`] bytes per vertex. The first three `f32` values give the
     /// position. The next eight unsigned normalized bytes store linear RGB without coverage
     /// weighting, then `A.xx, A.yy, A.zz, N.xx, N.yy` from [`Self::values`]. The last eight
-    /// bytes store `A.yz, A.zx, A.xy, roughness, 2*N.yz, 2*N.zx, 2*N.xy, metallic`.
+    /// bytes store `A.yz, A.zx, A.xy, finish low, 2*N.yz, 2*N.zx, 2*N.xy, finish high`.
+    /// Finish packs roughness, metal and diffuse transmission into 6, 4 and 6 bits.
     /// The matrix values are signed normalized and the finish is unsigned normalized.
     /// Recover `N.zz` as `1 - N.xx - N.yy`.
     pub packed: w::Buffer,

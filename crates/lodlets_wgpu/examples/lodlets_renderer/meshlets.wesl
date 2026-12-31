@@ -20,7 +20,7 @@ fn vertex(@builtin(instance_index) instance: u32, @builtin(vertex_index) index: 
 // For triangles that cover all of their pixels.
 @fragment
 fn solid(in: Corner, @builtin(front_facing) front: bool) -> Output {
-    return store(surface(in, front), 0., motion(in));
+    return store(surface(in, front), motion(in));
 }
 
 // For triangles with holes, and for those that are turning into voxels.
@@ -28,7 +28,7 @@ fn solid(in: Corner, @builtin(front_facing) front: bool) -> Output {
 fn tested(in: Corner, @builtin(front_facing) front: bool) -> Output {
     let own = surface(in, front);
     if is_hole(own.alpha) || given_away(in) { discard; }
-    return store(own, 0., motion(in));
+    return store(own, motion(in));
 }
 
 // The same for leaves, which let light through and have a lighter line along the middle.
@@ -36,7 +36,7 @@ fn tested(in: Corner, @builtin(front_facing) front: bool) -> Output {
 fn leaf_solid(in: Corner, @builtin(front_facing) front: bool) -> Output {
     var own = surface(in, front);
     own.color *= vein(in.uv);
-    return store(own, leaf.thin, motion(in));
+    return store(own, motion(in));
 }
 
 @fragment
@@ -44,7 +44,7 @@ fn leaf_tested(in: Corner, @builtin(front_facing) front: bool) -> Output {
     var own = surface(in, front);
     if is_hole(own.alpha) || given_away(in) { discard; }
     own.color *= vein(in.uv);
-    return store(own, leaf.thin, motion(in));
+    return store(own, motion(in));
 }
 
 fn vein(uv: vec2f) -> f32 { return 1. + leaf.vein * (1. - smoothstep(0., 0.06, abs(uv.x - 0.5))); }

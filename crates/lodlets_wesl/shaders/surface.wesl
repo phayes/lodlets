@@ -19,6 +19,9 @@ public struct Surface {
     // Strength of a second reflective layer and its perceptual roughness.
     clearcoat:f32,
     clearcoat_roughness:f32,
+    // Fraction of diffuse light transmitted from the back, and its linear RGB tint.
+    diffuse_transmission:f32,
+    transmission_color:vec3f,
     // Use the base colour alone, without lighting.
     unlit:bool,
 }
@@ -28,7 +31,7 @@ public const VOXEL_ROUGHNESS=0.82;
 public const VOXEL_REFLECTANCE=77./255.;
 // A plain matte surface.
 public fn matte(color:vec3f,normal:vec3f)->Surface{
-    return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.),0.,0.,false);
+    return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.),0.,0.,0.,vec3f(1.),false);
 }
 
 // Debug colours distinguish meshlets, voxels and far meshes.

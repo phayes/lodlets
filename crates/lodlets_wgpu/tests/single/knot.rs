@@ -102,6 +102,8 @@ impl App {
             double_sided: false,
             color_map: None,
             normal_map: None,
+            diffuse_transmission: 0.,
+            transmission_color: glam::Vec3::ONE,
             clearcoat: 0.,
             clearcoat_roughness: 0.,
             unlit: false,

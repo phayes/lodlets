@@ -12,6 +12,14 @@ struct Plane {
 }
 struct Crossing { z:f32, face:u32 }
 
+// Keep both sides of an interval in one word. Same 6/4/6 layout as the final vertices.
+fn pack_finish(finish:vec3f)->u32 {
+    let v=vec3u(round(saturate(finish)*vec3f(63.,15.,63.)));
+    return v.x|(v.y<<6u)|(v.z<<10u);
+}
+fn unpack_finish(bits:u32)->vec3f {
+    return vec3f(f32(bits&63u)/63.,f32((bits>>6u)&15u)/15.,f32((bits>>10u)&63u)/63.);
+}
 struct Span {
     entry:f32, exit:f32, lo:f32, hi:f32,
     front:u32, back:u32, rgba:u32, shape:u32,
@@ -173,7 +181,7 @@ fn trace_line(p:vec2u,mode:u32){
         s.alpha=a.coverage;
         s.rgba=a.rgba; s.shape=a.shape|(b.shape<<16u);
         s.back_rgba=b.rgba;
-        s.finishes=pack4x8unorm(vec4f(a.finish,b.finish));
+        s.finishes=pack_finish(a.finish)|(pack_finish(b.finish)<<16u);
         spans[j]=s;
     }
 }
@@ -268,7 +276,7 @@ fn bin_bricks(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index
         }
     }
 }
-struct Material { rgb:vec3f, diag:vec3f, off:vec3f, k:f32, finish:vec2f }
+struct Material { rgb:vec3f, diag:vec3f, off:vec3f, k:f32, finish:vec3f }
 fn material(c:Cell,d:vec3f)->Material {
     let i=c.owner;
     let item=child(i);
@@ -288,7 +296,7 @@ fn material(c:Cell,d:vec3f)->Material {
     return Material(unpack4x8unorm(word(color)).xyz,vec3f(m[0].x,m[1].y,m[2].z)*scale,
         vec3f(m[1].z,m[2].x,m[0].y)*scale,k,finish_at(i,item.field,word(color)));
 }
-struct Weight { rgb:vec3f, diag:vec3f, off:vec3f, tau:f32, finish:vec2f }
+struct Weight { rgb:vec3f, diag:vec3f, off:vec3f, tau:f32, finish:vec3f }
 fn sum_light(a:Weight,m:Material,t:f32)->Weight {
     return Weight(a.rgb+t*m.rgb,a.diag+t*m.diag,a.off+t*m.off,a.tau+t,a.finish+t*m.finish);
 }
@@ -305,7 +313,7 @@ fn store_light(idx:u32,a:Weight) {
     spans[idx].rgba=rgb;spans[idx].back_rgba=rgb;
     spans[idx].shape=shape|(shape<<16u);
     let finish=a.finish/a.tau;
-    spans[idx].finishes=pack4x8unorm(finish.xyxy);
+    spans[idx].finishes=pack_finish(finish)*65537u;
 }
 @compute @workgroup_size(8,8)
 fn brick_source(@builtin(global_invocation_id) id:vec3u){
@@ -360,7 +368,7 @@ struct Accumulator {
     color:array<atomic<u32>,3>,
     diag:array<atomic<u32>,3>,
     off:array<atomic<i32>,3>,
-    finish:array<atomic<u32>,2>,
+    finish:array<atomic<u32>,3>,
 }
 @group(0) @binding(26) var<storage,read_write> acc:array<Accumulator>;
 struct Rect {
@@ -405,7 +413,7 @@ const SCALE:f32=65536.;
         // Leave room for signed sums. Overflow invalidates the entire projection.
         if tau>16384. || before>=0x40000000u {atomicStore(&stats[6],1u);}
         for(var k=0u;k<3u;k++){
-            if k<2u {atomicAdd(&acc[j].finish[k],u32(round(w*m.finish[k])));}
+            atomicAdd(&acc[j].finish[k],u32(round(w*m.finish[k])));
             atomicAdd(&acc[j].color[k],u32(round(w*m.rgb[k])));
             atomicAdd(&acc[j].diag[k],u32(round(w*m.diag[k])));
             atomicAdd(&acc[j].off[k],i32(round(w*m.off[k])));
@@ -425,7 +433,7 @@ fn resolve_cells(@builtin(global_invocation_id) id:vec3u){
         w.tau=f32(atomicLoad(&acc[j].tau))/SCALE;
         for(var k=0u;k<3u;k++){
             let e=vec3f(axis(k));
-            if k<2u {w.finish+=e.xy*f32(atomicLoad(&acc[j].finish[k]))/SCALE;}
+            w.finish+=e*f32(atomicLoad(&acc[j].finish[k]))/SCALE;
             w.rgb+=e*f32(atomicLoad(&acc[j].color[k]))/SCALE;
             w.diag+=e*f32(atomicLoad(&acc[j].diag[k]))/SCALE;
             w.off+=e*f32(atomicLoad(&acc[j].off[k]))/SCALE;
@@ -447,7 +455,7 @@ fn repair_bins(@builtin(global_invocation_id) id:vec3u){
 // Check which face owns each of four nearby samples. Store the weight separately
 // so a transparent sample remains distinct from a missing observation.
 struct Evidence {
-    values:array<u32,7>, unused:u32,
+    values:array<u32,7>, transmission:f32,
     rgb:vec3f, weight:f32, diag:vec3f, roughness:f32, off:vec3f, metallic:f32,
 }
 @group(0) @binding(27) var<storage,read_write> evidence:array<Evidence>;
@@ -529,8 +537,8 @@ fn gather_layer(idx:u32) {
             let m=moment(select(s.shape>>16u,s.shape&65535u,front));
             let mass=w*s.alpha;
             e.rgb+=mass*unpack4x8unorm(select(s.back_rgba,s.rgba,front)).xyz;
-            let pair=unpack4x8unorm(s.finishes);
-            let finish=mass*select(pair.zw,pair.xy,front);
+            let finish=mass*unpack_finish(select(s.finishes>>16u,s.finishes,front));
+            e.transmission+=finish.z;
             e.roughness+=finish.x;
             e.metallic+=finish.y;
             e.diag+=mass*vec3f(m[0].x,m[1].y,m[2].z);
@@ -895,6 +903,6 @@ fn merge_jobs(@builtin(global_invocation_id) id:vec3u) {
         spans[j].alpha=a.coverage;
         spans[j].rgba=a.rgba; spans[j].shape=a.shape|(b.shape<<16u);
         spans[j].back_rgba=b.rgba;
-        spans[j].finishes=pack4x8unorm(vec4f(a.finish,b.finish));
+        spans[j].finishes=pack_finish(a.finish)|(pack_finish(b.finish)<<16u);
     }
 }

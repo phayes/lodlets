@@ -63,6 +63,7 @@ pub fn tree() -> SourceModel {
             color_texture: Some(0),
             cutoff: Some(0.5),
             double_sided: true,
+            diffuse_transmission: 0.6,
             wrap: [Wrap::Clamp; 2],
             ..Default::default()
         },

@@ -72,7 +72,9 @@ compact the finer levels. The same reader handles triangle-only and mixed models
 Use `model.recipe()` to recover the `ModelConfig` used for the bake, including
 presets, ordered part rules and explicit overrides. Both full and streamed reads
 load the recipe with the model description. For raw voxel data,
-`ModelFile::from_voxels` derives a recipe from the stored levels.
+`ModelFile::from_voxels` derives a recipe from the stored levels and uses one matte
+finish. To extract a voxel part with its materials intact, use
+`ModelFile::from_voxels_with_palette` with that part's palette.
 
 Inspect `layout()`, `vertices()`, `colors()`, `lods()`, `voxels()` and `images()`
 or assemble a model from baked data with `ModelFile::new`. Rust validates

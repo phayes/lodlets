@@ -532,12 +532,14 @@ parts:
     fn broken_layouts_are_errors() {
         let good = layout("parts: { Wood: {}, Leaf: {}, Rock: {} }");
         ModelLayout::new(good.scene.clone(), good.parts.clone(), good.recipe.clone()).unwrap();
-        let breaks: [fn(&mut ModelLayout); 27] = [
+        let breaks: [fn(&mut ModelLayout); 29] = [
             |l| l.scene.placements[0].color = Some(Vec3::new(1., -0.1, 1.)),
             |l| l.scene.placements[0].color = Some(Vec3::splat(f32::NAN)),
             |l| l.parts[0].policy.color_weight = f32::INFINITY,
             |l| l.scene.materials[0].metallic = 1.5,
             |l| l.scene.materials[0].roughness = f32::NAN,
+            |l| l.scene.materials[0].diffuse_transmission = 1.1,
+            |l| l.scene.materials[0].transmission_color.x = -0.1,
             |l| l.scene.materials[0].clearcoat = 1.5,
             |l| l.scene.materials[0].clearcoat_roughness = -0.5,
             |l| l.scene.materials[0].clearcoat_texture = Some(1),

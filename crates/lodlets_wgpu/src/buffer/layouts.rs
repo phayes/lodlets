@@ -78,7 +78,7 @@ fn triangles_and_far_meshes_share_object_and_batch_layouts() {
         &[frame, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], views, &[0, 1]],
         1,
     );
-    interface(&far, &[frame, &[0, 1, 2, 3, 4], views, &[0]], 1);
+    interface(&far, &[frame, &[0, 1, 2, 3, 4], views], 1);
 
     macro_rules! offsets {
         ($ty:ty, $($field:ident),+) => { &[$(offset_of!($ty, $field)),+] };
@@ -127,7 +127,8 @@ fn triangles_and_far_meshes_share_object_and_batch_layouts() {
                 first_left_out,
                 first_vertex_color,
                 first_placement_color,
-                coat
+                coat,
+                transmission
             ),
         );
     }
@@ -137,7 +138,7 @@ fn triangles_and_far_meshes_share_object_and_batch_layouts() {
 fn voxel_capability_variants_have_the_same_bindings() {
     for early in [false, true] {
         let shader = compile("voxels", early);
-        interface(&shader, &[&[0, 1, 2, 4, 18, 19, 20], &[0], &[], &[0]], 2);
+        interface(&shader, &[&[0, 1, 2, 4, 18, 19, 20], &[0]], 2);
         let fragments = shader
             .entry_points
             .iter()

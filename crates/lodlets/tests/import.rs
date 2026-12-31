@@ -1006,3 +1006,63 @@ fn glob_rules_cover_explicit_tags_and_group_copies() {
             .contains("NoRule")
     );
 }
+
+#[test]
+fn diffuse_transmission_distinguishes_leaves_from_wood() {
+    let glb = square(|scene| {
+        scene["extensionsUsed"] = json!([
+            "KHR_materials_diffuse_transmission",
+            "KHR_materials_clearcoat"
+        ]);
+        scene["extensionsRequired"] = scene["extensionsUsed"].clone();
+        scene["materials"][1]["extensions"] = json!({
+            "KHR_materials_diffuse_transmission":{
+                "diffuseTransmissionFactor":0.65,"diffuseTransmissionColorFactor":[0.25,1.,0.5],
+                "diffuseTransmissionTexture":{"index":0}
+            },
+            "KHR_materials_clearcoat":{"clearcoatFactor":1.,"clearcoatTexture":{"index":4}}
+        });
+    });
+    let model = import(&glb).unwrap();
+    let warnings = model.warnings.join(" ");
+    assert!(
+        warnings.contains("takes precedence over clearcoat")
+            && warnings.contains("without their texture maps"),
+        "{warnings}"
+    );
+    let m = &model.scene.materials[1];
+    assert_eq!((m.clearcoat, m.clearcoat_texture), (0., None));
+    assert_eq!(m.diffuse_transmission, 0.65);
+    assert_eq!(m.transmission_color.to_array(), [0.25, 1., 0.5]);
+    let cfg = ModelConfig::from_yaml(
+        "voxlets: { finest: 0.5, levels: 2 }\ndefaults: { lod: [meshlets, voxlets] }",
+    )
+    .unwrap();
+    let plan = ModelPlan::new(&model.scene, &cfg).unwrap();
+    let palette = &plan.parts[0].palette;
+    assert_eq!(palette[0].diffuse_transmission, 0.);
+    assert_eq!(palette[0].transmission_color.to_array(), [1.; 3]);
+    assert_eq!(palette[1].diffuse_transmission, 0.65);
+    assert_eq!(palette[1].transmission_color, m.transmission_color);
+    assert!(plan.warnings(&model.scene).join(" ").contains("luminance"));
+}
+
+#[test]
+fn invalid_diffuse_transmission_is_rejected() {
+    for item in [
+        json!({"diffuseTransmissionFactor":1.1}),
+        json!({"diffuseTransmissionColorFactor":[0.,0.,-0.1]}),
+    ] {
+        let glb = square(|scene| {
+            scene["materials"][0]["extensions"] =
+                json!({"KHR_materials_diffuse_transmission":item});
+        });
+        assert!(
+            import(&glb)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("transmission")
+        );
+    }
+}

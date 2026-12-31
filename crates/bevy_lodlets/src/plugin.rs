@@ -67,6 +67,7 @@ use scene::{Kept, Placed, Scene, object_id};
 mod components;
 mod diagnostics;
 mod extract;
+mod lighting;
 mod loading;
 mod render;
 mod views;
@@ -153,6 +154,7 @@ pub(crate) fn install(app: &mut App) {
             ExtractComponentPlugin::<LodWireframe>::default(),
         ));
     materials::install(app);
+    lighting::install(app);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         install_render(render);
     }

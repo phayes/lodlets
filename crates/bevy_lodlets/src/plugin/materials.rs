@@ -23,6 +23,7 @@ type Id = AssetId<LodModelAsset>;
 
 const VERTEX: Handle<Shader> = uuid_handle!("6f0b1c52-6a53-4c0e-9d0f-0c6a3a5d7e11");
 const FADE: Handle<Shader> = uuid_handle!("a3f5e2d8-7f0c-4b8e-8f3a-51c2d9b0e422");
+const TRANSMISSION: Handle<Shader> = uuid_handle!("b2fcffd3-ab40-412b-a97e-759dc518e9c3");
 const FADING: Handle<Shader> = uuid_handle!("d81c7b96-2e4d-4f6a-b7c1-93e08a6f2b33");
 
 /// Draws parts of a [`LodModel`] with an app's own materials. Add it to the model's entity.
@@ -142,6 +143,7 @@ pub(super) struct FadingMaterials(HashSet<TypeId>);
 pub(super) struct Own {
     id: Id,
     asset: LodModelAsset,
+    transmitting: bool,
     /// In the order of the model's materials. Materials that no meshlets use are missing.
     materials: Vec<Option<UntypedHandle>>,
     pictures: Vec<Picture>,
@@ -288,6 +290,18 @@ impl MaterialSet {
         }
     }
 
+    pub fn transmitting(&self, materials: &Assets<StandardMaterial>) -> bool {
+        self.own.transmitting
+            || self.swaps.iter().any(|(_, handle)| {
+                handle
+                    .id()
+                    .try_typed::<StandardMaterial>()
+                    .ok()
+                    .and_then(|id| materials.get(id))
+                    .is_some_and(|m| m.diffuse_transmission > 0. && !m.unlit)
+            })
+    }
+
     /// Explains why a replacement can't work with what the model keeps of its meshes.
     pub fn lacks(&self, materials: &Assets<StandardMaterial>) -> Option<String> {
         self.swaps.iter().find_map(|(i, handle)| {
@@ -353,6 +367,13 @@ pub(super) fn install(app: &mut App) {
             Shader::from_wesl(fade, "embedded://bevy_lodlets/fade.wesl"),
         ),
         (
+            TRANSMISSION,
+            Shader::from_wesl(
+                include_str!("../../shaders/transmission.wesl"),
+                "embedded://bevy_lodlets/transmission.wesl",
+            ),
+        ),
+        (
             FADING,
             Shader::from_wesl(fading, "embedded://bevy_lodlets/fading.wesl"),
         ),
@@ -415,6 +436,16 @@ impl Own {
         Self {
             id,
             asset: asset.clone(),
+            transmitting: layout
+                .scene
+                .materials
+                .iter()
+                .any(|m| m.diffuse_transmission > 0. && !m.unlit)
+                || layout
+                    .parts
+                    .iter()
+                    .flat_map(|p| &p.palette)
+                    .any(|m| m.diffuse_transmission > 0. && !m.unlit),
             materials: own.collect(),
             pictures,
         }
@@ -465,6 +496,17 @@ pub fn surface_material(
         emissive: LinearRgba::rgb(red, green, blue),
         emissive_texture: surface.emissive_texture.map(&mut picture),
         unlit: surface.unlit,
+        diffuse_transmission: if surface.unlit {
+            0.
+        } else {
+            surface.diffuse_transmission
+        },
+        // The deferred shader reads the tint through Bevy's existing colour uniform.
+        attenuation_color: Color::linear_rgb(
+            surface.transmission_color.x,
+            surface.transmission_color.y,
+            surface.transmission_color.z,
+        ),
         clearcoat: surface.clearcoat,
         clearcoat_perceptual_roughness: surface.clearcoat_roughness,
         clearcoat_texture: surface.clearcoat_texture.map(&mut picture),

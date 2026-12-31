@@ -33,8 +33,12 @@ const COLOR: &str = "bake_color";
 pub(crate) fn document(bytes: &[u8]) -> Result<Gltf> {
     let Gltf { document, blob } = Gltf::from_slice_without_validation(bytes)?;
     let mut root = document.into_json();
-    root.extensions_required
-        .retain(|name| name != "KHR_materials_clearcoat");
+    root.extensions_required.retain(|name| {
+        !matches!(
+            name.as_str(),
+            "KHR_materials_clearcoat" | "KHR_materials_diffuse_transmission"
+        )
+    });
     Ok(Gltf {
         document: Document::from_json(root)?,
         blob,
@@ -102,6 +106,17 @@ struct RawMaterial {
 struct MaterialExtensions {
     #[serde(rename = "KHR_materials_clearcoat", default)]
     coat: RawCoat,
+    #[serde(rename = "KHR_materials_diffuse_transmission", default)]
+    transmission: RawTransmission,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTransmission {
+    diffuse_transmission_factor: f32,
+    diffuse_transmission_color_factor: Option<[f32; 3]>,
+    diffuse_transmission_texture: Option<serde::de::IgnoredAny>,
+    diffuse_transmission_color_texture: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -328,6 +343,16 @@ impl SourceModel {
                 self.warnings
                     .push(format!("{label}: ignoring its reflection colour and maps"));
             }
+            if maps.lost_coat {
+                self.warnings.push(format!(
+                    "{label}: diffuse transmission takes precedence over clearcoat"
+                ));
+            }
+            if maps.transmission_maps {
+                self.warnings.push(format!(
+                    "{label}: using diffuse transmission factors without their texture maps"
+                ));
+            }
             if maps.coat_normal {
                 self.warnings.push(format!(
                     "{label}: ignoring the separate clearcoat normal map in deferred lighting"
@@ -356,6 +381,8 @@ impl SourceModel {
                 emissive: glow * Vec3::from(material.emissive_factor()),
                 emissive_texture: image(&maps.emissive, glows)?,
                 unlit: material.unlit(),
+                diffuse_transmission: maps.transmission,
+                transmission_color: maps.tint,
                 clearcoat: maps.coat,
                 clearcoat_roughness: maps.coat_roughness,
                 clearcoat_texture: image(&maps.coat_map, Pixels::Values)?,
@@ -460,6 +487,7 @@ impl SourceModel {
             "KHR_materials_ior",
             "KHR_materials_specular",
             "KHR_materials_clearcoat",
+            "KHR_materials_diffuse_transmission",
             "KHR_materials_unlit",
         ];
         for name in raw
@@ -532,6 +560,10 @@ struct Maps<'a> {
     coat_map: Option<gltf::Texture<'a>>,
     coat_roughness_map: Option<gltf::Texture<'a>>,
     coat_normal: bool,
+    transmission: f32,
+    tint: Vec3,
+    transmission_maps: bool,
+    lost_coat: bool,
     placed: Option<TexturePlacement>,
     sampler: Option<(bool, [Wrap; 2])>,
     /// The material has an occlusion map, but its settings differ from the others.
@@ -561,7 +593,14 @@ impl<'a> Maps<'a> {
         };
         // A map multiplied by zero has no effect.
         let lit = !material.unlit();
-        let covered = lit && coat.clearcoat_factor != 0.;
+        let thin = &raw.extensions.transmission;
+        let transmission = if lit {
+            thin.diffuse_transmission_factor
+        } else {
+            0.
+        };
+        let coated = lit && transmission == 0.;
+        let covered = coated && coat.clearcoat_factor != 0.;
         let glows = lit
             && material.emissive_factor() != [0.; 3]
             && material.emissive_strength() != Some(0.);
@@ -583,8 +622,20 @@ impl<'a> Maps<'a> {
                 .emissive_texture()
                 .filter(|_| glows)
                 .map(|t| t.texture()),
-            coat: if lit { coat.clearcoat_factor } else { 0. },
-            coat_roughness: if lit {
+            transmission,
+            tint: if lit {
+                thin.diffuse_transmission_color_factor
+                    .unwrap_or([1.; 3])
+                    .into()
+            } else {
+                Vec3::ONE
+            },
+            transmission_maps: transmission > 0.
+                && (thin.diffuse_transmission_texture.is_some()
+                    || thin.diffuse_transmission_color_texture.is_some()),
+            lost_coat: transmission > 0. && coat.clearcoat_factor > 0.,
+            coat: if coated { coat.clearcoat_factor } else { 0. },
+            coat_roughness: if coated {
                 coat.clearcoat_roughness_factor
             } else {
                 0.

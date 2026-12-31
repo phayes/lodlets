@@ -123,15 +123,16 @@ fn encode(m:mat3x3f)->u32 {
     return xy.x|(xy.y<<6u)|(u32(round(15.*spread))<<12u);
 }
 
-// Each pair after the shared bounding box gives roughness and metallic strength.
-fn finish_at(i:u32,count:u32,color:u32)->vec2f {
+// Each pair after the shared bounding box gives roughness, metallic strength and diffuse transmission.
+fn finish_at(i:u32,count:u32,color:u32)->vec3f {
     let at=bounds_record(i);
-    if count==0u || at==0u { return vec2f(0.82,0.); }
+    if count==0u || at==0u { return vec3f(0.82,0.,0.); }
     let base=at+4u;
-    return bitcast<vec2f>(fields[base+min(count-1u,color>>24u)]);
+    let pair=fields[base+min(count-1u,color>>24u)];
+    return vec3f(unpack2x16unorm(pair.x),bitcast<f32>(pair.y));
 }
 struct Sample {
-    coverage:f32, near:f32, rgba:u32, shape:u32, finish:vec2f,
+    coverage:f32, near:f32, rgba:u32, shape:u32, finish:vec3f,
 }
 // Measure how much light the voxels block along a ray. Estimate the visible colour and
 // distribution of surface normals from four samples. If all miss, use the first voxel hit.
@@ -181,16 +182,16 @@ fn probe(k:u32,p:vec3u,o:vec3f,d:vec3f,end:f32,seed:u32,material:bool)->Sample {
         owners=select(owners,vec4u(i),win);
     }
     let a=1.-exp(-tau);
-    if !material {return Sample(a,near,0u,0u,vec2f());}
+    if !material {return Sample(a,near,0u,0u,vec3f());}
     return finish_probe(a,near,first,owner,records,owners);
 }
 fn finish_probe(a:f32,near:f32,first:u32,owner:u32,hits:vec4u,sources:vec4u)->Sample {
-    if first==EMPTY {return Sample(a,near,0u,0u,vec2f());}
+    if first==EMPTY {return Sample(a,near,0u,0u,vec3f());}
     var records=hits;
     var owners=sources;
     if all(records==vec4u(EMPTY)) {records.x=first;owners.x=owner;}
     var rgb=vec3f();
-    var finish=vec2f();
+    var finish=vec3f();
     var moment=mat3x3f();
     var mass=0.;
     for(var j=0u;j<4u;j++){
@@ -420,7 +421,7 @@ fn through(at:vec3f, k:u32, normal:vec3f, seed:u32) -> Sample {
     if !occupied(mid) {
         if occupied(col-off){mid=col-off;}
         else if occupied(col+off){mid=col+off;}
-        else {return Sample(0.,0.,0u,0u,vec2f());}
+        else {return Sample(0.,0.,0u,0u,vec3f());}
     }
     var lo=mid; var hi=mid;
     while occupied(lo-unit) {lo-=unit;}
@@ -468,7 +469,7 @@ fn directional_chart(i:u32,j:u32){
     let n=sign*select(cross(p3-p0,p2-p0),cross(p1-p0,p3-p0),st.x>st.y);
     let key=g.seed+index_of(q.xyz,g.dims)*31337u+(q.w&7u)*61u+j;
     var alpha=vec3f();
-    var best=Sample(0.,0.,0u,0u,vec2f());
+    var best=Sample(0.,0.,0u,0u,vec3f());
     var rgb=vec3f();
     for(var h=0u;h<3u;h++){
         // A ray along a cell boundary must sample the cell on the inside of the surface.

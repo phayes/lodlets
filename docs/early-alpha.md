@@ -14,7 +14,7 @@ inviting testers. Progress is tracked in [issue 16](https://github.com/phayes/lo
 - **Shadows from directional lights.**
 - **Opaque and masked materials.** Triangles use your own Bevy materials. Voxels keep a
   [palette of finishes](models.md#choose-which-material-wins-in-a-voxel). Far meshes
-  keep roughness and metal.
+  keep roughness, metal and diffuse transmission.
 
 See also the [limits of combined models](models.md#limits).
 

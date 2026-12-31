@@ -339,7 +339,7 @@ the [`lodlets` crate](rust.md).
 #### Choose which material wins in a voxel
 
 A voxel blends the colours of all its covered samples. The material with the most samples
-supplies roughness, metal, reflectance, glow, clearcoat and the unlit flag. The first material in the part wins a tie.
+supplies roughness, metal, reflectance, glow, clearcoat, diffuse transmission and the unlit flag. The first material in the part wins a tie.
 To keep a small bright detail visible, give its glTF material a higher priority.
 
 ```yaml
@@ -467,7 +467,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 ### 6. Use your own materials
 
 Triangles use Bevy's `StandardMaterial`, made from each glTF material with its colour,
-roughness, metal, glow, occlusion and normal map. Two glTF extensions also work on
+roughness, metal, glow, occlusion and normal map. Three glTF extensions also work on
 triangles and voxels.
 
 - **`KHR_materials_clearcoat`** adds a glossy layer, as on painted metal. Its strength
@@ -476,6 +476,14 @@ triangles and voxels.
   coordinates and sampler. Bevy's deferred lighting stores each value in four bits
   and limits the coating's roughness to 0.5. It uses the surface normal for both
   layers. The baker warns about a separate clearcoat normal map and leaves it out.
+- **`KHR_materials_diffuse_transmission`** lets the sun light leaves from behind.
+  Set `diffuseTransmissionFactor` between 0 and 1 and `metallicFactor` to 0 on
+  the leaves. Use `diffuseTransmissionColorFactor` to tint the transmitted light
+  in linear RGB. White is the default. The baker uses the factors and warns if
+  the material has transmission maps. When the amount is positive, it takes
+  precedence over clearcoat and the baker warns about the conflict.
+  Voxels retain the winning material, so neighbouring wood can stay opaque.
+  Far meshes keep the amount multiplied by the luminance of the tint.
 - **`KHR_materials_unlit`** shows the base colour without lighting. This works for a
   sign whose colour should stay the same in the shade. The baked voxels use the
   same unlit flag and their blended base colour.
@@ -483,6 +491,11 @@ triangles and voxels.
 Use `far_mesh: false` on these parts and any shared set that replaces them if
 the finish must survive at long distances. A far mesh always receives light and
 has no clearcoat.
+
+The Bevy plugin reserves deferred lighting ID 2 for transmitting pixels. Use
+the default ID 1 for ordinary materials. Bevy's standard pass and the extra
+pass share lighting, fog, ambient occlusion and tone mapping. Scenes without
+transmitting models skip the extra pass. [Measurements and limits](leaf-lighting.md).
 
 To replace a material, give its name and any Bevy material.
 
@@ -852,7 +865,7 @@ pine took 1.7 s with frames of up to 64 ms. Bake while a loading screen is up if
 - **Materials are opaque or masked.** Blended transparency is an error. The
   opacity of vertex colours is ignored with a warning, or an error on a masked material.
 - **Voxels average roughness, metal, glow and clearcoat maps** in linear space before applying the
-  material factors. Far meshes keep averaged roughness and metal, use a fixed reflectance
+  material factors. Far meshes average roughness, metal and diffuse transmission, use a fixed reflectance
   and lose glow. Use `far_mesh: false` on parts that must stay luminous.
 - **Set the metal value of every glTF material.** The format treats a missing
   `metallicFactor` as fully metal. If a model looks too dark or mirror-like, check this first.

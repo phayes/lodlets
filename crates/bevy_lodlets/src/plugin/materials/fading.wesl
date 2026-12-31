@@ -1,7 +1,8 @@
-// Bevy's deferred and shadow shaders for `StandardMaterial`, for parts that can fade. Apart
-// from the calls to `fade`, keep these the same as `pbr.wesl` and `pbr_prepass.wesl` in Bevy.
+// Match Bevy's StandardMaterial shaders, adding fades and transmission.
 import bevy_pbr::prepass::io::VertexOutput;
 import bevy_lodlets::fade::fade;
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+import bevy_lodlets::transmission::{encode_transmission,LEAF_PASS};
 @if(PREPASS_FRAGMENT)
 import bevy_pbr::prepass::io::FragmentOutput;
 @if(DEFERRED_PREPASS)
@@ -22,7 +23,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     pbr.material.base_color = alpha_discard(
         pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
     apply_decals(&pbr);
-    return deferred_output(in, pbr);
+    var out=deferred_output(in, pbr);
+    @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+    if pbr.material.diffuse_transmission>0. && (out.deferred.w & (1u << 24u))==0u {
+        out.deferred=encode_transmission(out.deferred,pbr.material.diffuse_transmission,pbr.material.attenuation_color.rgb);
+        out.deferred_lighting_pass_id=LEAF_PASS;
+    }
+    return out;
 }
 
 // Shadows need a fragment output only on GPUs that can't turn off depth clipping.

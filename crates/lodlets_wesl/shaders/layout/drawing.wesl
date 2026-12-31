@@ -85,7 +85,8 @@ public struct Batch {
     // Matrix index of the first group of tints in `placements`, or zero if absent.
     first_placement_color: u32,
     // Strength and roughness of the clearcoat.
-    coat: vec2f,
+    coat: u32,
+    transmission: u32,
 }
 
 // An object in a view.

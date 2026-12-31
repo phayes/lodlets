@@ -10,6 +10,8 @@ struct Output {
     @location(2) motion: vec2f,
 }
 
-fn store(own: Surface, thin: f32, motion: vec2f) -> Output {
+fn store(own: Surface, motion: vec2f) -> Output {
+    // This renderer has one channel for transmitted light, just like far meshes.
+    let thin = own.diffuse_transmission * dot(own.transmission_color, vec3f(0.2126, 0.7152, 0.0722));
     return Output(vec4f(own.color, own.roughness), vec4f(0.5 * own.normal + 0.5, thin), motion);
 }

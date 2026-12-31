@@ -59,6 +59,10 @@ pub struct Material {
     pub emissive_texture: Option<usize>,
     /// Strength of the transparent reflective coating, from zero to one.
     pub clearcoat: f32,
+    /// Fraction of diffuse light arriving from the back.
+    pub diffuse_transmission: f32,
+    /// Linear RGB multiplier for transmitted light.
+    pub transmission_color: Vec3,
     /// Perceptual roughness of the coating. Bevy deferred lighting caps it at 0.5.
     pub clearcoat_roughness: f32,
     /// Linear red channel multiplies `clearcoat`.
@@ -97,6 +101,8 @@ impl Default for Material {
             emissive: Vec3::ZERO,
             emissive_texture: None,
             clearcoat: 0.,
+            diffuse_transmission: 0.,
+            transmission_color: Vec3::ONE,
             clearcoat_roughness: 0.,
             clearcoat_texture: None,
             clearcoat_roughness_texture: None,
@@ -158,11 +164,15 @@ impl Material {
             self.roughness,
             self.reflectance,
             self.clearcoat,
+            self.diffuse_transmission,
+            self.transmission_color.x,
+            self.transmission_color.y,
+            self.transmission_color.z,
             self.clearcoat_roughness,
         ];
         anyhow::ensure!(
             fractions.iter().all(|x| (0. ..=1.).contains(x)),
-            "material {name} has a metallic, roughness, clearcoat or reflectance value outside 0 to 1"
+            "material {name} has a metallic, roughness, clearcoat, transmission or reflectance value outside 0 to 1"
         );
         anyhow::ensure!(
             self.emissive.is_finite() && self.emissive.cmpge(Vec3::ZERO).all(),

@@ -1,6 +1,5 @@
-// Draws voxels. This app treats everything that turns into voxels as leaves.
+// Draws voxels.
 import package::gbuffer::{Output, store};
-import package::thin::leaf;
 import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit};
 
 struct DepthOutput {
@@ -28,7 +27,7 @@ fn clipped(in: Box) -> DepthOutput { return output(camera_hit(in, drawn_depth(in
 fn clipped(in: Box) -> DepthOutput { return output(camera_hit(in, drawn_depth(in))); }
 
 fn output(hit: VoxelHit) -> DepthOutput {
-    let own = store(hit.surface, leaf.thin, hit.motion);
+    let own = store(hit.surface, hit.motion);
     return DepthOutput(own.color, own.normal, own.motion, hit.depth);
 }
 

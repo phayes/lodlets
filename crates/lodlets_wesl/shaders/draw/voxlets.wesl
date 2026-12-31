@@ -140,8 +140,13 @@ public fn camera_hit(in: Box, stop: f32) -> VoxelHit {
     result.metallic = finish.pbr.y;
     result.reflectance = finish.pbr.z;
     result.glow = finish.glow;
-    result.clearcoat = finish.pbr.w;
-    result.clearcoat_roughness = bitcast<f32>(finish.coat_flags & 0x7fffffffu);
+    if (finish.coat_flags & 0x40000000u) != 0u {
+        result.diffuse_transmission = finish.pbr.w;
+        result.transmission_color = unpack4x8unorm(finish.coat_flags).xyz;
+    } else {
+        result.clearcoat = finish.pbr.w;
+        result.clearcoat_roughness = bitcast<f32>(finish.coat_flags & 0x7fffffffu);
+    }
     result.unlit = (finish.coat_flags >> 31u) != 0u;
     return VoxelHit(clip.z / clip.w, place.xyz, velocity, result);
 }

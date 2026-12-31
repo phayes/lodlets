@@ -445,8 +445,11 @@ fn coarse_shadow_maps_load_no_pieces() {
 fn plain_voxels_can_be_drawn_alone() {
     let (device, queue) = open();
     let file = ModelFile::from_bytes(&saved(&device, &queue)).unwrap();
-    let voxels = file.voxels().iter().flatten().next().unwrap();
-    let model = ModelFile::from_voxels(voxels.clone()).unwrap();
+    let index = file.voxels().iter().position(Option::is_some).unwrap();
+    let voxels = file.voxels()[index].as_ref().unwrap();
+    let palette = &file.layout().parts[index].palette;
+    let model = ModelFile::from_voxels_with_palette(voxels.clone(), palette.clone()).unwrap();
+    assert_eq!(model.layout().parts[0].palette[0].diffuse_transmission, 0.6);
     let bytes = model.to_bytes().unwrap();
     let start = Instant::now();
     let (mut bed, _) = Bed::with((device, queue), bytes, true);

@@ -1168,6 +1168,16 @@ impl Frame {
                 m.clearcoat_roughness.abs(),
             ]
             .map(f32::to_bits);
+            // In [0, 1] the next bit is also free. Transmitting rows use
+            // the two coat fields for the amount and an RGB8 tint.
+            if m.diffuse_transmission > 0. && !m.unlit {
+                row[3] = m.diffuse_transmission.to_bits();
+                let [r, g, b] = m
+                    .transmission_color
+                    .to_array()
+                    .map(|v| (v * 255.).round() as u8);
+                row[7] = u32::from_le_bytes([r, g, b, 64]);
+            }
             row[7] |= u32::from(m.unlit) << 31;
             row
         };

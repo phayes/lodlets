@@ -185,6 +185,8 @@ fn source<'a>(
         normal_map: texture(material.normal_texture)?,
         clearcoat: material.clearcoat,
         clearcoat_roughness: material.clearcoat_roughness,
+        diffuse_transmission: material.diffuse_transmission,
+        transmission_color: material.transmission_color,
         unlit: material.unlit,
         clearcoat_map: texture(material.clearcoat_texture)?,
         clearcoat_roughness_map: texture(material.clearcoat_roughness_texture)?,

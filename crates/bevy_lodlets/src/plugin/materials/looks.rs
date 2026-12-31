@@ -590,7 +590,16 @@ impl Materials {
             )),
             "the material uses a second set of texture coordinates, which models don't have"
         );
-        if *fades {
+        // Even a meshlet-only part needs the extra G-buffer fields for leaf lighting.
+        let transmitting = camera
+            && key.type_id == TypeId::of::<StandardMaterial>()
+            && fragment.is_some_and(|f| {
+                f.shader_defs.iter().any(|d| {
+                    matches!(d,
+                ShaderDefVal::Bool(name, true) if name == "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION")
+                })
+            });
+        if *fades || transmitting {
             self.fade(&mut pipeline, key.type_id, missing)?;
         }
         let entry = match (camera, world.pipelines.unclipped) {

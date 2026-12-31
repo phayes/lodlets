@@ -1344,12 +1344,13 @@ impl Input {
                         let (low, high) = coarsest.bounds;
                         tables.extend(bounds::record_box(grid, low, high));
                         // Follows the bounds header and three pairs of limits.
-                        tables.extend(
-                            coarsest
-                                .palette
-                                .iter()
-                                .map(|m| [m.roughness.to_bits(), m.metallic.to_bits()]),
-                        );
+                        tables.extend(coarsest.palette.iter().map(|m| {
+                            let finish = (m.roughness * 65535.).round() as u32
+                                | (((m.metallic * 65535.).round() as u32) << 16);
+                            let amount = m.diffuse_transmission
+                                * m.transmission_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                            [finish, amount.to_bits()]
+                        }));
                         *entry.insert(at)
                     }
                 };

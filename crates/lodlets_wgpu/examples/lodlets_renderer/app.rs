@@ -21,9 +21,8 @@ use wgpu::{self as w, util::DeviceExt};
 const VIEW: u32 = 512;
 const _: () = assert!(size_of::<ViewUniform>() == VIEW as usize);
 const SHADERS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/lodlets_renderer");
-/// How much light shines through leaves, and how much lighter their veins are. Must match
-/// `Leaf` in `thin.wesl`.
-pub const LEAF: [f32; 2] = [0.6, 0.35];
+/// Vein brightness in `thin.wesl`. The material supplies transmission.
+const VEIN: f32 = 0.35;
 /// The furthest that the function in `wind.wesl` moves anything, in world units.
 pub const SWAY: f32 = 0.4;
 
@@ -455,7 +454,7 @@ pub fn programs(device: &w::Device) -> Result<Shaders> {
         ],
     });
     // Uniform buffers need whole blocks of 16 bytes on some devices.
-    let [leaf, wind] = [LEAF, [0.; 2]].map(|own| {
+    let [leaf, wind] = [[VEIN, 0.], [0.; 2]].map(|own| {
         device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&[own, [0.; 2]]),
@@ -485,7 +484,7 @@ pub fn programs(device: &w::Device) -> Result<Shaders> {
             clamped_depth: "shadow_depth",
         }),
         always_fades: false,
-        resources: resources.clone(),
+        resources,
     };
     let leaf = Program {
         vertex: "vertex",
@@ -503,7 +502,7 @@ pub fn programs(device: &w::Device) -> Result<Shaders> {
             tested: "camera",
             shadow: None,
             always_fades: true,
-            resources: resources.clone(),
+            resources: None,
         },
         voxels: VoxelProgram {
             source: compile("voxels")?.into(),
@@ -512,7 +511,7 @@ pub fn programs(device: &w::Device) -> Result<Shaders> {
             clipped: "clipped",
             camera: "camera",
             shadow: "shadow",
-            resources,
+            resources: None,
         },
     };
     Ok(Shaders {

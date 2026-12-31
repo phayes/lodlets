@@ -88,7 +88,7 @@ struct Args {
     #[arg(long, default_value_t = -53., allow_hyphen_values = true)]
     azimuth: f32,
     /// Choose the initial level of detail for models and shadows (max, high, medium or low).
-    #[arg(long, default_value = "max", value_parser = quality)]
+    #[arg(long, default_value = "max", value_parser = measure::quality)]
     quality: LodQuality,
     /// GPU memory for all voxels, in MiB.
     #[arg(long, default_value_t = 256)]
@@ -108,17 +108,6 @@ struct Args {
     /// Save a PNG image of each view in this folder and print GPU times, without a window.
     #[arg(long)]
     capture: Option<PathBuf>,
-}
-
-/// Parses the preset name supplied with `--quality`.
-fn quality(text: &str) -> Result<LodQuality, String> {
-    match text {
-        "max" => Ok(LodQuality::MAX),
-        "high" => Ok(LodQuality::HIGH),
-        "medium" => Ok(LodQuality::MEDIUM),
-        "low" => Ok(LodQuality::LOW),
-        _ => Err("use max, high, medium or low".into()),
-    }
 }
 
 /// Reads a width and a height, such as 1920x1080.

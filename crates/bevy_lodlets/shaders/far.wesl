@@ -1,5 +1,5 @@
 // Draw far meshes into Bevy's G-buffer.
-import package::bevy::{Output, gbuffer};
+import package::bevy::{Output, gbuffer, lighting_id};
 import lodlets::draw::far::{FarCorner, far_corner, far_motion, far_surface};
 import lodlets::layout::fetch::batch;
 @if(recolor) import lodlets::layout::drawing::PAINTED;
@@ -25,5 +25,5 @@ fn far(in: FarCorner) -> Output {
         // Pass zeros for `custom` because a far mesh combines several models.
         color = max(recolor(color, in.world, n, vec2u(), values), vec3f());
     }
-    return Output(gbuffer(color, own), 1u, vec4f(n * 0.5 + 0.5, 1.), far_motion(in));
+    return Output(gbuffer(color, own), lighting_id(own), vec4f(n * 0.5 + 0.5, 1.), far_motion(in));
 }

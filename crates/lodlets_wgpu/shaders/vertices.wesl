@@ -1,7 +1,7 @@
 // Turns a painted net into an ordinary indexed mesh with colours on its vertices. Faces that
 // meet in a point share a vertex. Run `number`, read back how many vertices there are, then
 // run `add_corners`, `finish` and `connect`. Each face must have 2 by 2 texels, one per corner.
-import package::paint::{Evidence, evidence, faces, fit_coverage, in_range, matrix, mean_coverage, plane, planes};
+import package::paint::{pack_finish, Evidence, evidence, faces, fit_coverage, in_range, matrix, mean_coverage, plane, planes};
 import package::proxy_bake::g;
 import package::proxy_common::{axis, index_of, lattice, tangents};
 import package::paint::vertices as points;
@@ -30,7 +30,8 @@ const MASS: u32 = 16u;
 const POINT: u32 = 17u;
 const ROUGHNESS: u32 = 18u;
 const METALLIC: u32 = 19u;
-const WORDS: u32 = 20u;
+const TRANSMISSION: u32 = 20u;
+const WORDS: u32 = 21u;
 const SCALE: f32 = 65536.;
 
 const VALUES: u32 = 15u;
@@ -78,6 +79,7 @@ fn add_corners(@builtin(global_invocation_id) id: vec3u) {
     add(at + MASS, own.weight);
     add(at + ROUGHNESS, own.roughness);
     add(at + METALLIC, own.metallic);
+    add(at + TRANSMISSION, own.transmission);
     atomicStore(&sums[at + POINT], i32(p));
 }
 
@@ -121,10 +123,9 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
     packed[out + 2u] = bitcast<u32>(position.z);
     packed[out + 3u] = pack4x8unorm(vec4f(all[0], all[1].x));
     packed[out + 4u] = pack4x8unorm(vec4f(all[1].yz, all[3].xy));
-    let finish = vec2f(sum(at + ROUGHNESS), sum(at + METALLIC)) / max(mass, 1e-6);
-    let bytes = vec2u(round(255. * saturate(finish)));
-    packed[out + 5u] = pack4x8snorm(vec4f(all[2], 0.)) | (bytes.x << 24u);
-    packed[out + 6u] = pack4x8snorm(vec4f(2. * all[4], 0.)) | (bytes.y << 24u);
+    let bits = pack_finish(sum3(at + ROUGHNESS) / max(mass, 1e-6));
+    packed[out + 5u] = pack4x8snorm(vec4f(all[2], 0.)) | (bits << 24u);
+    packed[out + 6u] = pack4x8snorm(vec4f(2. * all[4], 0.)) | ((bits >> 8u) << 24u);
 }
 
 @compute @workgroup_size(64)

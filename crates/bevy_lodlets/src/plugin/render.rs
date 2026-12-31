@@ -125,7 +125,12 @@ impl Canvas for Screen<'_> {
 pub(super) fn draw_models(
     camera: ViewQuery<CameraData>,
     shadows: Query<(&ShadowView, &ExtractedView, &ViewUniformOffset), Without<Camera3d>>,
-    (scene, number, times): (Res<Scene>, Res<FrameCount>, Option<Res<StepTimes>>),
+    (scene, number, times, lighting): (
+        Res<Scene>,
+        Res<FrameCount>,
+        Option<Res<StepTimes>>,
+        lighting::Lighting,
+    ),
     (mut models, mut stats): (ResMut<Models>, ResMut<LodModelStats>),
     (views, last_views): (Res<ViewUniforms>, Res<PreviousViewUniforms>),
     (bevy_views, groups): (Res<PrepassViewBindGroup>, Res<MaterialBindGroupAllocators>),
@@ -142,7 +147,7 @@ pub(super) fn draw_models(
         msaa,
         resolution,
         bias,
-        (skip, paint, matte, wire, quality),
+        (skip, paint, matte, wire, builtin_lighting, quality),
     ) = camera.into_inner();
     if *msaa != Msaa::Off || scene.is_empty() {
         return;
@@ -194,8 +199,12 @@ pub(super) fn draw_models(
         })
     };
     let mut all_looks: Vec<_> = (0..scene.sets.end()).map(|_| None).collect();
+    let ready = !builtin_lighting || scene.transmitting.is_empty() || lighting.ready(view);
     for (number, set, _) in scene.sets.drawn() {
-        all_looks[number] = looks(number, set);
+        // Wait for the lighting shader along with the other material pipelines.
+        if ready || !scene.transmitting.contains(&number) {
+            all_looks[number] = looks(number, set);
+        }
     }
     if all_looks.iter().all(Option::is_none) {
         return;

@@ -314,6 +314,16 @@ impl ModelFile {
     /// that block all light. If that level is unloaded or stored in compact form, the model
     /// defaults to `solid = true`. This hint affects drawing speed without changing the voxels.
     pub fn from_voxels(voxels: StoredVoxels) -> Result<Self> {
+        Self::from_voxels_with_palette(voxels, vec![Default::default()])
+    }
+
+    /// Like [`Self::from_voxels`], with the surface finishes that go with the
+    /// colour words. When extracting one part, pass its palette in the original order.
+    /// Returns an error if the palette is empty, invalid or larger than 256 entries.
+    pub fn from_voxels_with_palette(
+        voxels: StoredVoxels,
+        palette: Vec<crate::VoxelMaterial>,
+    ) -> Result<Self> {
         let levels = voxels.levels();
         let mut recipe = ModelConfig::default();
         recipe.voxlets.finest = Some(levels[0].entry.grid.edge);
@@ -324,7 +334,7 @@ impl ModelFile {
         // The solid hint can slow down drawing when rays pass through many translucent voxels.
         recipe.defaults.opaque = voxels.is_opaque();
         let part = Part {
-            palette: vec![Default::default()],
+            palette,
             part_name: None,
             policy: recipe.policy(None),
             placements: vec![],

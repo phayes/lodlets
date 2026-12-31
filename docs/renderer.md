@@ -112,13 +112,19 @@ Each draw module exposes `view_words(in)` for the two values in `Formats::words`
 are drawn, and each pixel belongs to one of them. Without the call, those pixels are drawn twice.
 The functions for voxels and far meshes check this themselves.
 
+All three shapes expose `diffuse_transmission` on `Surface`. Use it to weight light
+from behind the surface. Multiply the transmitted light by `transmission_color`
+in linear RGB. Far meshes fold the tint's luminance into the amount and return white
+as the tint. Their two material bytes store roughness, metal and the transmission
+amount in 6, 4 and 6 bits.
+
 Triangles and voxels expose `clearcoat`, `clearcoat_roughness` and `unlit` on `Surface`.
 For an unlit pixel, use `color` directly. The triangle shader samples the clearcoat maps at
 bindings 8 and 9 of group 1. A voxel hit returns the winning material's roughness, metal,
-reflectance, linear glow, clearcoat and unlit values. The colour still blends all covered samples. The renderer binds the palette for
+reflectance, linear glow, clearcoat, transmission and unlit values. The colour still blends all covered samples. The renderer binds the palette for
 the camera pass at binding 20. If you create a standalone `VoxelSource`, give it the palette
 that matches the colour words or pass `&[]` for a single matte finish. Far meshes interpolate
-roughness and metal, use fixed reflectance and omit glow, clearcoat and unlit shading.
+roughness, metal and diffuse transmission, use fixed reflectance and omit glow, clearcoat and unlit shading.
 Both set occlusion to one.
 
 For voxels, supply portable WGSL in `VoxelProgram::source`. You can also compile
@@ -169,11 +175,11 @@ For a fully custom layout, [use value functions and your own bindings](shaders.m
 ### Use different shaders for different materials
 
 Compile a `Program` into a `Shader`, and pass one `Material` for each of the model's meshes in
-`Look::materials`. The example draws leaves this way, so that light shines through them.
+`Look::materials`. The example uses a custom shader to draw the vein on each leaf.
 
 Bind group 3 is yours. Put your own textures and buffers in `Program::resources`, and read them
-in the shader with `@group(3)`. The example reads the same leaf settings in its shaders for
-voxels and far meshes, so leaves keep their look when they change. Use a uniform buffer for data
+in the shader with `@group(3)`. The example reads the vein brightness from a uniform buffer.
+It gets the amount of transmitted light from the model in all three shaders. Use a uniform buffer for data
 that vertex shaders read, because LODlets already uses all eight storage buffers that wgpu allows
 there by default.
 

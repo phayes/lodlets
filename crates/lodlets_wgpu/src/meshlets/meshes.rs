@@ -74,7 +74,9 @@ pub struct Batch {
     /// has no tinted placements.
     pub first_placement_color: u32,
     /// Clearcoat strength and perceptual roughness.
-    pub coat: [f32; 2],
+    pub coat: u32,
+    /// RGB transmission tint and amount, in four normalized bytes.
+    pub transmission: u32,
 }
 const _: () = assert!(size_of::<Batch>() == 256);
 
@@ -111,6 +113,8 @@ pub struct Surface<'a> {
     pub normal_map: Option<&'a w::TextureView>,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
+    pub diffuse_transmission: f32,
+    pub transmission_color: Vec3,
     pub unlit: bool,
     pub clearcoat_map: Option<&'a w::TextureView>,
     pub clearcoat_roughness_map: Option<&'a w::TextureView>,
@@ -433,7 +437,15 @@ impl DrawMesh {
                     COAT_ROUGHNESS_MAP,
                 )
                 | set(surface.unlit, UNLIT),
-            coat: [surface.clearcoat, surface.clearcoat_roughness],
+            coat: (surface.clearcoat * 65535.).round() as u32
+                | (((surface.clearcoat_roughness * 65535.).round() as u32) << 16),
+            transmission: u32::from_le_bytes(
+                surface
+                    .transmission_color
+                    .extend(surface.diffuse_transmission)
+                    .to_array()
+                    .map(|v| (v * 255.).round() as u8),
+            ),
             width: limits.width,
             corners: 3 * mesh.triangles,
             words: pipelines.formats.words,

@@ -107,6 +107,33 @@ fn saved(voxels: &StoredVoxels) -> Vec<u8> {
 }
 
 #[test]
+fn standalone_voxels_preserve_their_own_palette() -> anyhow::Result<()> {
+    let stored = StoredVoxels::new(&sample(false), true);
+    let build = |palette| ModelFile::from_voxels_with_palette(stored.clone(), palette);
+    let matte = lodlets::VoxelMaterial::default();
+    let plain = ModelFile::from_voxels(stored.clone())?;
+    assert_eq!(plain.layout().parts[0].palette, [matte]);
+    let leaf = lodlets::VoxelMaterial {
+        diffuse_transmission: 0.6,
+        transmission_color: Vec3::Y,
+        ..matte
+    };
+    let file = build(vec![leaf, matte])?;
+    let copy = ModelFile::from_bytes(&file.to_bytes()?)?;
+    assert_eq!(copy.layout().parts[0].palette, [leaf, matte]);
+    assert!(build(vec![]).is_err());
+    assert!(build(vec![matte; 257]).is_err());
+    assert!(
+        build(vec![lodlets::VoxelMaterial {
+            diffuse_transmission: f32::NAN,
+            ..matte
+        }])
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn a_voxel_model_knows_whether_it_is_opaque() {
     let grid = Grid {
         dims: UVec3::splat(4),

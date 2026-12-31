@@ -33,6 +33,7 @@ pub(super) type CameraData = (
         Has<ShowRepresentations>,
         Has<MatteMeshlets>,
         Has<LodWireframe>,
+        Has<bevy::pbr::deferred::DeferredLightingPipeline>,
         Option<&'static CameraQuality>,
     ),
 );

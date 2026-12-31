@@ -147,10 +147,14 @@ pub(super) fn extract(
         sets.any(|(_, set)| set.asset().is(asset))
     };
     models.replaced.retain(|(asset, _)| worn(asset));
+    scene.transmitting.clear();
     let mut lacks = vec![None; scene.sets.end()];
     if let Some(materials) = materials {
         for (number, set) in scene.sets.iter() {
             lacks[number] = set.lacks(materials);
+            if set.transmitting(materials) {
+                scene.transmitting.insert(number);
+            }
         }
     }
     scene.lacks = lacks;

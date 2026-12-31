@@ -91,6 +91,12 @@ struct Args {
     /// Shrink centre spacing to stress interleaved instances.
     #[arg(long, default_value_t = 1.)]
     spacing: f32,
+    /// Choose the level of detail for models and shadows (max, high, medium or low).
+    #[arg(long, default_value = "max", value_parser = measure::quality)]
+    quality: LodQuality,
+    /// Put the sun behind the trees to compare light transmitted by leaves.
+    #[arg(long)]
+    backlit: bool,
     /// Exclude the trees from the light passes, retaining the same Bevy setup.
     #[arg(long)]
     no_shadows: bool,
@@ -196,6 +202,7 @@ fn main() -> Result<()> {
     app.finish();
     app.cleanup();
     let w = app.world_mut();
+    w.insert_resource(a.quality);
     w.insert_resource(ClearColor(Color::srgb(0.77, 0.86, 0.94)));
     w.insert_resource(DirectionalLightShadowMap { size: 1024 });
     w.resource_mut::<LodDrawSettings>().voxel_passes = a.passes;
@@ -240,7 +247,8 @@ fn main() -> Result<()> {
             illuminance: 42000.,
             ..default()
         },
-        Transform::from_xyz(0.3, 0.7, 0.8).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(0.3, 0.7, if a.backlit { -0.8 } else { 0.8 })
+            .looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
             num_cascades: 2,
             minimum_distance: 0.05,

@@ -50,6 +50,8 @@ pub(super) struct Scene {
     pub sets: Sets<MaterialSet>,
     /// For each set, why the model's meshes can't be drawn with it.
     pub lacks: Vec<Option<String>>,
+    /// Material sets that need the extra lighting pass.
+    pub transmitting: HashSet<usize>,
     /// Entities whose wanted materials were never ready.
     unsettled: HashSet<Entity>,
     /// How many models of each asset have no materials yet.
