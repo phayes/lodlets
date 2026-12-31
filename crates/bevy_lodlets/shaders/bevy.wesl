@@ -1,4 +1,6 @@
 // Bevy's G-buffer.
+import lodlets::surface::Surface;
+import nibe_gpu::encoding::texture_format::pack_rgb9e5ufloat;
 
 // Locations match the order of Bevy's G-buffer targets.
 struct Output {
@@ -20,7 +22,16 @@ fn oct(n:vec3f)->u32{
     let v=vec2u(round((select(a,b,n.z<0.)*0.5+0.5)*4095.));
     return v.x|(v.y<<12u);
 }
-// Pass linear RGB, the surface normal and the two G-buffer words shared by all surfaces.
-fn gbuffer(color:vec3f,n:vec3f,fixed:vec2u)->vec4u{
-    return vec4u(pack4x8unorm(vec4f(pow(color,vec3f(1./2.2)),0.82)),fixed,oct(n)|(6u<<24u));
+// Use Bevy's conversion to bytes, including its rounding at half steps.
+fn properties(surface:Surface)->u32 {
+    let channels=vec3f(surface.reflectance,surface.metallic,surface.occlusion);
+    let v=vec3u(saturate(channels)*255.+0.5);
+    return v.x|(v.y<<8u)|(v.z<<16u);
+}
+// The desktop deferred pass reads colour and roughness, glow, surface properties,
+// then a 24-bit normal and the flags for receiving shadows.
+fn gbuffer(color:vec3f, surface:Surface)->vec4u{
+    let base=pack4x8unorm(vec4f(pow(color,vec3f(1./2.2)),surface.roughness));
+    let props=properties(surface);
+    return vec4u(base,pack_rgb9e5ufloat(surface.glow),props,oct(surface.normal)|(6u<<24u));
 }

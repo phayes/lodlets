@@ -70,3 +70,8 @@ parts:
 # Materials that keep texture coordinates and tangents they don't need themselves, because the
 # app will replace them. Empty by default.
 keep_uvs: []
+
+# Exact material names take precedence over globs. The first matching glob wins.
+materials:
+  Window_Glow:
+    priority: 1                   # Multiply coverage before choosing a voxel's finish

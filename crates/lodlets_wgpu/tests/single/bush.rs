@@ -52,6 +52,7 @@ impl App {
         let scene = baker.upload(&source)?;
         let voxels = baker.start(&scene, &EDGES, Default::default())?.finish()?;
         let part = VoxelSource {
+            palette: &[],
             voxels: Some(Voxels::Loaded(&voxels)),
             switch: 1.,
             grouped: false,

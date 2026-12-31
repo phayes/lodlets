@@ -79,9 +79,10 @@ impl Importer {
         // Reserve a contiguous range of texels for each material.
         let mut conversions = vec![];
         let mut total = 0;
-        for &id in &contents.materials {
+        let votes = part.votes(&source.scene, config, &contents.materials);
+        for (&id, vote) in contents.materials.iter().zip(votes) {
             let material = &source.scene.materials[id];
-            let conversion = shared.conversion(
+            let mut conversion = shared.conversion(
                 material,
                 &source.textures,
                 config.voxlets.max_texture,
@@ -90,6 +91,7 @@ impl Importer {
             let UVec2 { x, y } = conversion.params.size;
             let count = x.checked_mul(y).and_then(|n| n.checked_add(total));
             total = count.context("the part's textures are too large")?;
+            conversion.material.vote = vote;
             conversions.push(conversion);
         }
         let texels = shared
@@ -174,6 +176,7 @@ impl Shared {
             },
             maps,
             material: GpuMaterial {
+                vote: Default::default(),
                 first_texel: base,
                 width: size.x,
                 height: size.y,

@@ -1129,7 +1129,7 @@ fn compare_bounds(
 
     // Reuse the mesh to isolate changes in ray tracing.
     let (mesh, faces) = net(&with_bounds(None))?;
-    let measure = |shape: Option<Shape>| -> Result<([u32; 2], Vec<[u32; 10]>)> {
+    let measure = |shape: Option<Shape>| -> Result<([u32; 2], Vec<[u32; 11]>)> {
         let levels = with_bounds(shape);
         assert_eq!(net(&levels)?.1, faces, "{shape:?} changed the net");
         let input = Resident {
@@ -1153,7 +1153,7 @@ fn compare_bounds(
                 (job.counters(), 256),
                 (&audit, audit.size()),
                 (&job.lines, 4 * pixels),
-                (&job.spans, 640 * pixels),
+                (&job.spans, 704 * pixels),
             ];
             let data = read(e, &sources)?;
             let (head, data) = data.split_at(256);
@@ -1167,13 +1167,13 @@ fn compare_bounds(
                 assert!(peak < 1e-4, "{shape:?} interval error {peak}");
             }
             let counts = counts.as_chunks::<4>().0;
-            for (line, n) in spans.as_chunks::<640>().0.iter().zip(counts) {
+            for (line, n) in spans.as_chunks::<704>().0.iter().zip(counts) {
                 let n = u32::from_ne_bytes(*n) as usize;
-                let line = line.as_chunks::<40>().0;
+                let line = line.as_chunks::<44>().0;
                 intervals.extend(
                     line[..n]
                         .iter()
-                        .map(|s| bytemuck::pod_read_unaligned::<[u32; 10]>(s)),
+                        .map(|s| bytemuck::pod_read_unaligned::<[u32; 11]>(s)),
                 );
             }
         }
@@ -1191,9 +1191,9 @@ fn compare_bounds(
         // of words 6 and 9). All other values must match exactly.
         assert_eq!(intervals.len(), expected.len());
         for (a, b) in intervals.iter().zip(&expected) {
-            let exact = |s: &[u32; 10]| {
+            let exact = |s: &[u32; 11]| {
                 let rgb = [s[6], s[9]].map(|c| c & 0xffffff);
-                ([s[0], s[1], s[2], s[3], s[4], s[5], s[7]], rgb)
+                ([s[0], s[1], s[2], s[3], s[4], s[5], s[7], s[10]], rgb)
             };
             assert_eq!(exact(a), exact(b), "{shape:?} changed a hit");
             let [x, y] = [a[8], b[8]].map(f32::from_bits);

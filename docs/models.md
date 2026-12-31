@@ -336,6 +336,38 @@ A misspelled setting stops the bake with an error. So does a `bake_part` that is
 settings under `voxlets` and `meshlets`, see `VoxletSettings` and `MeshletSettings` in
 the [`lodlets` crate](rust.md).
 
+#### Choose which material wins in a voxel
+
+A voxel blends the colours of all its covered samples. The material with the most samples
+supplies roughness, metal, reflectance and glow. The first material in the part wins a tie.
+To keep a small bright detail visible, give its glTF material a higher priority.
+
+```yaml
+materials:
+  Window_Glow: { priority: 20 }
+  "*_Trim": { priority: 4 }
+```
+
+The baker multiplies the sample count by `priority`, a positive number that defaults to 1.
+Against a single wall with priority 1, the window wins with just 5% of the samples. Its
+glow keeps the window's own colour. With space in the palette, a glowing material gets
+three extra entries for partial coverage. Below 25%, 50% and 75% coverage the voxel emits
+one eighth, three eighths and five eighths of the light respectively. At 75% or more it
+emits the full amount. Materials without room for those entries always use full strength.
+
+Use **Voxel materials** in Studio to pick a name, enter a wildcard, change priorities and
+see how many materials use each rule. Exact names win, followed by the first matching
+wildcard in recipe order. Use **Up** and **Down** to change the order. A rule that matches
+nothing is harmless. These rules apply across all parts, including shared voxels.
+
+Each part with voxels gets its own palette of up to 256 materials. That limit applies to
+merged parts and shared sets too. A voxel's colour word holds its palette index in the high
+byte. Compact voxels can share one colour word only if the colour and index both match.
+Different finishes on the same colour can therefore cost four extra bytes per voxel.
+
+Rebake older files with `lodlets bake --force`. Changing the priority changes the recipe's
+fingerprint and triggers a new bake.
+
 ### 3. Choose the voxel sizes
 
 Set `voxlets.finest` to the smallest width in model units and `voxlets.levels` to a count
@@ -803,9 +835,9 @@ pine took 1.7 s with frames of up to 64 ms. Bake while a loading screen is up if
   [let triangles move](#7-let-triangles-move).
 - **Materials are opaque or masked.** Blended transparency is an error. The
   opacity of vertex colours is ignored with a warning, or an error on a masked material.
-- **Voxels and far meshes are always matte.** They have no metal and don't glow, so shiny
-  parts change as they switch. The bake warns about them. Use `lod: [meshlets]` to keep such a
-  part the same at every distance.
+- **Voxels average roughness, metal and glow maps** in linear space before applying the
+  material factors. Far meshes keep averaged roughness and metal, use a fixed reflectance
+  and lose glow. Use `far_mesh: false` on parts that must stay luminous.
 - **Set the metal value of every glTF material.** The format treats a missing
   `metallicFactor` as fully metal. If a model looks too dark or mirror-like, check this first.
 - **Your app needs forks of Bevy and wgpu.** Copy [these lines](implementation.md#add-to-a-bevy-app)

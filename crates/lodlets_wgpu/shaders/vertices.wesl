@@ -28,7 +28,9 @@ const TURNED: u32 = 13u;
 // Total weight of material samples at this vertex.
 const MASS: u32 = 16u;
 const POINT: u32 = 17u;
-const WORDS: u32 = 18u;
+const ROUGHNESS: u32 = 18u;
+const METALLIC: u32 = 19u;
+const WORDS: u32 = 20u;
 const SCALE: f32 = 65536.;
 
 const VALUES: u32 = 15u;
@@ -74,6 +76,8 @@ fn add_corners(@builtin(global_invocation_id) id: vec3u) {
     add3(at + MOMENTS, own.diag);
     add3(at + TURNED, own.off);
     add(at + MASS, own.weight);
+    add(at + ROUGHNESS, own.roughness);
+    add(at + METALLIC, own.metallic);
     atomicStore(&sums[at + POINT], i32(p));
 }
 
@@ -117,8 +121,10 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
     packed[out + 2u] = bitcast<u32>(position.z);
     packed[out + 3u] = pack4x8unorm(vec4f(all[0], all[1].x));
     packed[out + 4u] = pack4x8unorm(vec4f(all[1].yz, all[3].xy));
-    packed[out + 5u] = pack4x8snorm(vec4f(all[2], 0.));
-    packed[out + 6u] = pack4x8snorm(vec4f(2. * all[4], 0.));
+    let finish = vec2f(sum(at + ROUGHNESS), sum(at + METALLIC)) / max(mass, 1e-6);
+    let bytes = vec2u(round(255. * saturate(finish)));
+    packed[out + 5u] = pack4x8snorm(vec4f(all[2], 0.)) | (bytes.x << 24u);
+    packed[out + 6u] = pack4x8snorm(vec4f(2. * all[4], 0.)) | (bytes.y << 24u);
 }
 
 @compute @workgroup_size(64)

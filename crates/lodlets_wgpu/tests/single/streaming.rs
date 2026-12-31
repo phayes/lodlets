@@ -86,6 +86,7 @@ impl Bed {
 
     fn add_stored(&self, stored: &StoredVoxels) -> Arc<StreamedVoxels> {
         let part = VoxelSource {
+            palette: &[],
             voxels: Some(Voxels::Stored(stored)),
             switch: 1.,
             grouped: false,

@@ -90,6 +90,7 @@ impl DrawModel {
             let outermost = p >= merged;
             merged = merged.max(p + 1 + part.merges);
             VoxelSource {
+                palette: &part.palette,
                 voxels,
                 switch: part.policy.switch_scale,
                 grouped: part.policy.far_mesh && outermost,

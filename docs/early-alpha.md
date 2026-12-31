@@ -12,8 +12,9 @@ inviting testers. Progress is tracked in [issue 16](https://github.com/phayes/lo
 - **Deferred cameras** without MSAA, and as many of them as you like. We recommend temporal
   anti-aliasing (TAA).
 - **Shadows from directional lights.**
-- **Opaque and masked materials.** Triangles use your own Bevy materials. Voxels and far meshes are
-  always matte.
+- **Opaque and masked materials.** Triangles use your own Bevy materials. Voxels keep a
+  [palette of finishes](models.md#choose-which-material-wins-in-a-voxel). Far meshes
+  keep roughness and metal.
 
 See also the [limits of combined models](models.md#limits).
 

@@ -32,6 +32,7 @@ pub struct GpuMesh {
 /// Uses a texture in [`GpuInput::texels`] and the same surface settings as [`Material`].
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMaterial {
+    pub vote: lodlets::bake::Vote,
     /// Offset in [`Texel`] values from the start of the buffer. Rows run from top to bottom.
     pub first_texel: u32,
     pub width: u32,
@@ -205,6 +206,14 @@ impl GpuBaker {
     /// placements, missing buffer usages or buffers that exceed device limits.
     pub fn scene(&self, input: &GpuInput) -> Result<GpuScene> {
         let shared = &self.0;
+        ensure!(
+            input
+                .materials
+                .iter()
+                .enumerate()
+                .all(|(i, m)| m.vote.valid() && (i < 256 || m.vote.priority == 0.)),
+            "invalid material vote or more than 256 voxel materials"
+        );
         let finishes = input
             .materials
             .iter()
@@ -312,15 +321,17 @@ fn finish(m: &GpuMaterial, texels: &w::Buffer) -> Result<Finish> {
         m.cutoff.is_finite() && m.cutoff >= 0.,
         "its cutoff must be zero or more"
     );
+    let mut surface = Surface::new(
+        m.first_texel,
+        [m.width, m.height],
+        m.cutoff,
+        m.bilinear,
+        m.double_sided,
+        m.wrap,
+    );
+    surface.vote = m.vote;
     Ok(Finish {
-        surface: Surface::new(
-            m.first_texel,
-            [m.width, m.height],
-            m.cutoff,
-            m.bilinear,
-            m.double_sided,
-            m.wrap,
-        ),
+        surface,
         opaque: m.double_sided && m.cutoff == 0.,
     })
 }

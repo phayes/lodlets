@@ -15,6 +15,7 @@ mod import;
 mod layout;
 pub mod model;
 mod packed;
+mod palette;
 pub mod places;
 mod plan;
 mod quality;
@@ -33,8 +34,8 @@ pub mod walk;
 
 pub use bake::{Density, KeepFilled, Mesh, Wrap};
 pub use config::{
-    Lod, MeshletSettings, ModelConfig, PartPolicy, PartPreset, Policy, SharedVoxels, Use,
-    VoxletSettings,
+    Lod, MaterialSettings, MeshletSettings, ModelConfig, PartPolicy, PartPreset, Policy,
+    SharedVoxels, Use, VoxletSettings,
 };
 pub use file::{LevelEntry, ModelFile, StoredLevel, StoredVoxels, ranges};
 #[cfg(feature = "import")]
@@ -46,6 +47,7 @@ pub use model::{
     VOXEL_ROUGHNESS,
 };
 pub use packed::{PackedVertices, VertexColor, VertexFormat};
+pub use palette::VoxelMaterial;
 pub use plan::{Assignment, ModelPlan, Part, PartOrigin, PartRules, divide};
 pub use quality::{FarQuality, Quality, ViewQuality};
 pub use rules::HandoffMode;

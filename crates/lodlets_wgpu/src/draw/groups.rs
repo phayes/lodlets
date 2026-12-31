@@ -1343,6 +1343,13 @@ impl Input {
                         tables.push([start, 0]);
                         let (low, high) = coarsest.bounds;
                         tables.extend(bounds::record_box(grid, low, high));
+                        // Follows the bounds header and three pairs of limits.
+                        tables.extend(
+                            coarsest
+                                .palette
+                                .iter()
+                                .map(|m| [m.roughness.to_bits(), m.metallic.to_bits()]),
+                        );
                         *entry.insert(at)
                     }
                 };
@@ -1355,6 +1362,9 @@ impl Input {
                 row[56..59].copy_from_slice(&grid.dims.to_array());
                 row[59] = coarsest.density as u32;
                 row[60] = part_seed(member.seed, part.number);
+                // Far mesh inputs address voxels through the levels table. Instance.field
+                // gives the number of finish pairs following their bounds.
+                row[61] = coarsest.palette.len() as u32;
                 rows.push(row);
                 uses.push(table);
             }
@@ -1362,6 +1372,10 @@ impl Input {
 
         // Each copy of a part points to its field, and that to the box behind it.
         let count = rows.len();
+        ensure!(
+            count.saturating_add(tables.len()) <= 1 << 27,
+            "too many voxel bounds and materials in a far mesh. Use smaller groups"
+        );
         let starts = uses.iter().map(|&at| [(count + at) as u32, 1]);
         let mut levels: Vec<[u32; 2]> = starts.collect();
         for at in fields.into_values() {

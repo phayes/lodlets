@@ -82,6 +82,36 @@ impl ModelBaker {
         self.voxels.uses_ray_tracing()
     }
 
+    // Only generated models lack source pixels. Read each required map once, in one submission.
+    fn generated_means(&self, source: &GpuSource, layout: &ModelLayout) -> Result<Vec<Vec3>> {
+        let shared = &self.importer.0;
+        let mut means = vec![Vec3::ONE; source.textures.len()];
+        let mut copies = std::collections::BTreeMap::new();
+        let mut encoder = shared.device.create_command_encoder(&Default::default());
+        for part in layout.parts.iter().filter(|p| p.policy.lod.own.voxlets()) {
+            for id in part.contents(&source.scene).materials {
+                for i in source.scene.materials[id].finish_maps() {
+                    if let std::collections::btree_map::Entry::Vacant(e) = copies.entry(i) {
+                        let map = source.textures.get(i).context("missing finish map")?;
+                        e.insert(shared.shrink.read(
+                            shared,
+                            &mut encoder,
+                            map,
+                            layout.is_color(i),
+                        )?);
+                    }
+                }
+            }
+        }
+        if !copies.is_empty() {
+            wait_for(&shared.device, &shared.submit(encoder)?)?;
+            for (i, copy) in copies {
+                means[i] = copy.wait()?.linear_mean()?;
+            }
+        }
+        Ok(means)
+    }
+
     /// Builds the meshlets and voxels specified by `plan`. Prepare `source` with this
     /// baker's [`Self::importer`] and create the plan from `source.scene` and `config`.
     /// Invalid settings, an invalid layout or a failed GPU bake return an error. So does a
@@ -108,7 +138,20 @@ impl ModelBaker {
             plan.parts.iter().all(|part| !part.placements.is_empty()),
             "a part has no placements"
         );
-        let layout = ModelLayout::new(source.scene.clone(), plan.parts.clone(), config.clone())?;
+        let mut layout =
+            ModelLayout::new(source.scene.clone(), plan.parts.clone(), config.clone())?;
+        if layout.parts.iter().any(|p| p.policy.lod.own.voxlets()) {
+            let generated;
+            let means = if source.finish_maps.is_empty() {
+                generated = self.generated_means(source, &layout)?;
+                &generated
+            } else {
+                &source.finish_maps
+            };
+            for part in &mut layout.parts {
+                part.set_palette(&layout.scene, means)?;
+            }
+        }
         let shared = &self.importer.0;
         let lods = shared.lods(source, &layout, &config.meshlets)?;
 

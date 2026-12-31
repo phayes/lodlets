@@ -112,8 +112,11 @@ Each draw module exposes `view_words(in)` for the two values in `Formats::words`
 are drawn, and each pixel belongs to one of them. Without the call, those pixels are drawn twice.
 The functions for voxels and far meshes check this themselves.
 
-Voxels and far meshes store only a colour and a normal. Their `Surface` always has the same
-roughness and no metal.
+A voxel hit returns the winning material's roughness, metal, reflectance and linear glow in
+`Surface`. The colour still blends all covered samples. The renderer binds the palette for
+the camera pass at binding 20. If you create a standalone `VoxelSource`, give it the palette
+that matches the colour words or pass `&[]` for a single matte finish. Far meshes interpolate
+roughness and metal, use fixed reflectance and omit glow. Both set occlusion to one.
 
 For voxels, supply portable WGSL in `VoxelProgram::source`. You can also compile
 a version with `@early_depth_test(less_equal)` and pass it as `early_depth`. The

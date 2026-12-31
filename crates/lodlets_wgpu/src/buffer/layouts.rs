@@ -137,7 +137,7 @@ fn triangles_and_far_meshes_share_object_and_batch_layouts() {
 fn voxel_capability_variants_have_the_same_bindings() {
     for early in [false, true] {
         let shader = compile("voxels", early);
-        interface(&shader, &[&[0, 1, 2, 4, 18, 19], &[0], &[], &[0]], 2);
+        interface(&shader, &[&[0, 1, 2, 4, 18, 19, 20], &[0], &[], &[0]], 2);
         let fragments = shader
             .entry_points
             .iter()

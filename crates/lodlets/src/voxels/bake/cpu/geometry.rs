@@ -124,7 +124,7 @@ impl Prepared {
                 })
             },
         );
-        Self::reduce(grid, s, buffer.iter().copied())
+        self.reduce(grid, s, buffer.iter().copied())
     }
 }
 
@@ -285,7 +285,7 @@ mod tests {
                         );
                     }
                 }
-                Prepared::reduce(grid, s, buffer.into_iter())
+                scene.reduce(grid, s, buffer.into_iter())
             })
             .collect();
         let expected = Prepared::pack(grid, s, &ids, &cells).unwrap();

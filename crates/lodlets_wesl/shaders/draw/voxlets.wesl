@@ -9,11 +9,14 @@ import package::voxlets::{
 };
 
 @group(0) @binding(4) var depth_before: texture_depth_2d;
-// Each entry in `lists` is an index into `items`. For this draw, `list_start.x` selects the first
+// Each entry gives an index into `items` and the part’s palette. For this draw, `list_start.x` selects the first
 // entry and `list_start.y` shifts the sampling pattern between frames. Use `view_words` to read
 // the two values the app supplied for this view (`list_start.zw`).
-@group(0) @binding(18) var<storage, read> lists: array<u32>;
+@group(0) @binding(18) var<storage, read> lists: array<vec2u>;
 @group(0) @binding(19) var<uniform> list_start: vec4u;
+
+struct Finish { pbr: vec4f, glow: vec4f }
+@group(0) @binding(20) var<storage, read> finishes: array<Finish>;
 
 public struct Box {
     @builtin(position) at: vec4f,
@@ -23,6 +26,7 @@ public struct Box {
     // the same position w, so the GPU interpolates both endpoints linearly across the box.
     @location(1) near: vec4f,
     @location(2) far: vec4f,
+    @location(3) @interpolate(flat) palette: u32,
 }
 
 // Pass the instance and vertex indices from the vertex shader to get a corner and its ray.
@@ -30,7 +34,8 @@ public fn box_corner(instance: u32, index: u32) -> Box {
     let corners = array<vec2f, 6>(
         vec2f(0., 0.), vec2f(1., 0.), vec2f(0., 1.), vec2f(0., 1.), vec2f(1., 0.), vec2f(1., 1.),
     );
-    let item = lists[list_start.x + instance];
+    let entry = lists[list_start.x + instance];
+    let item = entry.x;
     let corner = corners[index % 6u];
     let axis = index / 6u;
     var at = face_corner(items[item], axis, corner);
@@ -46,7 +51,7 @@ public fn box_corner(instance: u32, index: u32) -> Box {
     var ray = line(items[item], at.xy, select(1., max(1., items[item].nearest), casts));
     let light = view.world[2];
     if casts && light.w != 0. { ray.near = items[item].inv * light; }
-    return Box(at, item, ray.near, ray.far);
+    return Box(at, item, ray.near, ray.far, entry.y);
 }
 
 // Draw individual faces when the larger screen dimension of the box reaches this many pixels. This
@@ -125,9 +130,17 @@ public fn camera_hit(in: Box, stop: f32) -> VoxelHit {
     if PACKED { flags = word(item.field); }
     let normal = sample_normal(hit, item, seed, flags, 0u);
     let color_at = select(hit.offset, item.field + 1u, PACKED && (flags & 1u) != 0u);
-    var color = unpack4x8unorm(word(color_at)).xyz;
+    let rgb = word(color_at);
+    var color = unpack4x8unorm(rgb).xyz;
     if (item.flags & PAINTED_VOXELS) != 0u { color = painted(color, VOXEL_PAINT); }
-    return VoxelHit(clip.z / clip.w, place.xyz, velocity, matte(color, normal));
+    let index = min(rgb >> 24u, in.palette & 255u);
+    let finish = finishes[(in.palette >> 8u) + index];
+    var result = matte(color, normal);
+    result.roughness = finish.pbr.x;
+    result.metallic = finish.pbr.y;
+    result.reflectance = finish.pbr.z;
+    result.glow = finish.glow.xyz;
+    return VoxelHit(clip.z / clip.w, place.xyz, velocity, result);
 }
 
 // The depth to write to a shadow map. Discards the pixel if nothing casts a shadow there.

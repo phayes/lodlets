@@ -136,6 +136,8 @@ pub struct GpuSurface {
 /// and in-range indices. Leave the checked buffers unchanged until baking finishes.
 #[derive(Clone, Debug)]
 pub struct GpuSource {
+    /// Linear averages of uploaded finish maps, before any mip filtering.
+    pub finish_maps: Vec<Vec3>,
     pub scene: ModelScene,
     /// Triangles for each surface, in the same order as [`ModelScene::surfaces`].
     pub surfaces: Vec<GpuSurface>,
@@ -358,6 +360,7 @@ impl Importer {
             shared: self.0.clone(),
             model,
             scene: None,
+            finish_maps: Vec::new(),
             stage: Stage::Inspect(read, reports),
             submission,
         })
@@ -419,6 +422,7 @@ impl Importer {
                 })
                 .collect(),
         })?;
+        import.finish_maps = model.finish_maps()?;
         import.scene = Some(model.scene.clone());
         Ok(import)
     }
@@ -434,6 +438,7 @@ pub struct Import {
     model: GeneratedModel,
     /// Original scene for CPU uploads, including parts absent from the GPU buffers.
     scene: Option<ModelScene>,
+    finish_maps: Vec<Vec3>,
     stage: Stage,
     /// GPU submission to wait for before reading this stage's report.
     submission: w::SubmissionIndex,
@@ -725,6 +730,7 @@ impl Import {
         );
         Ok(GpuSource {
             scene,
+            finish_maps: self.finish_maps.clone(),
             surfaces,
             textures: self.model.textures.clone(),
         })

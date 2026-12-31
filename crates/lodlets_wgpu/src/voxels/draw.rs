@@ -62,6 +62,7 @@ struct LevelRow {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
 struct PartRow {
+    palette: u32,
     first_level: u32,
     levels: u32,
     flags: u32,
@@ -174,6 +175,8 @@ pub enum Voxels<'a> {
 
 /// The voxels of one part, such as all the leaves of a tree.
 pub struct VoxelSource<'a> {
+    /// Finishes in material index order, or empty for a plain matte field.
+    pub palette: &'a [lodlets::VoxelMaterial],
     /// `None` if the part has no voxels. It still takes a place in the list of parts.
     pub voxels: Option<Voxels<'a>>,
     /// Multiplies the size in pixels at which another representation changes to voxels.
@@ -196,6 +199,7 @@ pub struct VoxelSource<'a> {
 }
 
 struct Part {
+    palette: Arc<[lodlets::VoxelMaterial]>,
     flags: u32,
     switch: f32,
     /// Number of following pieces, from [`VoxelSource::merges`].
@@ -212,6 +216,7 @@ struct Part {
 
 /// Coarsest voxel level used to build far meshes.
 pub struct Coarsest {
+    pub(crate) palette: Arc<[lodlets::VoxelMaterial]>,
     pub grid: Grid,
     pub density: Density,
     /// Model-space bounds of occupied voxels.
@@ -284,8 +289,17 @@ impl ModelVoxels {
                 Some(Voxels::Stored(voxels)) => Self::started(memory, device, pipelines, voxels)?,
             };
             let (fit, levels, loaded, coarsest) = made;
-            let coarsest = coarsest.filter(|_| part.grouped);
+            let mut coarsest = coarsest.filter(|_| part.grouped);
+            ensure!(
+                part.palette.len() <= 256,
+                "a part can have at most 256 voxel materials"
+            );
+            let palette = Arc::<[lodlets::VoxelMaterial]>::from(part.palette);
+            if let Some(coarse) = &mut coarsest {
+                coarse.palette = palette.clone();
+            }
             own.push(Part {
+                palette,
                 // Fine voxels may still contain detail when the coarsest level is empty.
                 // Keep drawing those parts individually during the far mesh transition.
                 flags: fit
@@ -366,6 +380,7 @@ impl ModelVoxels {
         );
         let coarsest = voxels.levels.last().and_then(|level| {
             Some(Coarsest {
+                palette: Arc::default(),
                 grid: level.grid,
                 density: voxels.density,
                 bounds: voxels.profile.occupied_bounds(rows.len() - 1)?,
@@ -422,6 +437,7 @@ impl ModelVoxels {
         fields[k] = Some(Field::new(pipelines, (&buffer, packed), memory));
         let joins = k + 1 == rows.len() && !packed;
         let coarsest = joins.then(|| Coarsest {
+            palette: Arc::default(),
             grid: level.entry.grid,
             density: fit,
             bounds,
@@ -700,9 +716,10 @@ impl Pipelines {
             },
             count: None,
         };
+        let finishes = buffer_entry(20, FRAGMENT, READ, None);
         let previous = buffer_entry(1, FRAGMENT, uniform, Some(PREVIOUS));
         let views = [
-            group(&[&common[..], &[previous, depth]].concat()),
+            group(&[&common[..], &[previous, depth, finishes]].concat()),
             group(&common),
         ];
         let field = group(&[buffer_entry(0, FRAGMENT, READ, None)]);
@@ -831,6 +848,7 @@ fn compute(
 pub struct Uploads {
     eyes: Growing,
     parts: Growing,
+    palettes: Growing,
     levels: Growing,
     sights: Growing,
     spreads: Growing,
@@ -849,9 +867,9 @@ impl Uploads {
         self.history.knows(places, since)
     }
 
-    /// Allocated bytes for voxel instances and their draw lists.
+    /// Allocated bytes for voxel instances, palettes and draw lists.
     pub fn list_bytes(&self) -> u64 {
-        self.items.size() + self.lists.size()
+        self.items.size() + self.lists.size() + self.palettes.size()
     }
 }
 
@@ -1010,7 +1028,7 @@ impl Lists {
                 STRIDE * lists.starts.len() as u64,
                 size_of::<[u32; 4]>() as u64 * lists.counts as u64,
                 256 * lists.items,
-                4 * lists.entries,
+                8 * lists.entries,
                 (size_of::<Sight>() * (lists.sights.len() + spread)) as u64,
             ] {
                 check(device, bytes)?;
@@ -1136,11 +1154,37 @@ impl Frame {
         // Store each model's parts and levels once for all its placements.
         let fields = pipelines.pool.flush(device, queue)?;
         let (mut parts, mut levels, mut first_part) = (vec![], vec![], vec![]);
+        // One palette per part shared by all placements, views and resident levels.
+        let row = |m: &lodlets::VoxelMaterial| {
+            [
+                m.roughness,
+                m.metallic,
+                m.reflectance,
+                0.,
+                m.glow.x,
+                m.glow.y,
+                m.glow.z,
+                0.,
+            ]
+        };
+        let mut palettes = vec![row(&Default::default())];
         let mut kinds: Vec<Kind> = vec![];
         for model in &models {
             first_part.push(parts.len() as u32);
             for (p, part) in model.parts.iter().enumerate() {
+                let palette = if part.palette.is_empty() {
+                    0
+                } else {
+                    ensure!(
+                        palettes.len() < (1 << 24),
+                        "too many visible voxel materials"
+                    );
+                    let first = palettes.len() as u32;
+                    palettes.extend(part.palette.iter().map(row));
+                    (first << 8) | (part.palette.len() as u32 - 1)
+                };
                 parts.push(PartRow {
+                    palette,
                     first_level: levels.len() as u32,
                     levels: part.levels.len() as u32,
                     flags: part.flags | if model.lags(p) { LAGS } else { 0 },
@@ -1180,7 +1224,7 @@ impl Frame {
             Lists::new(device, draws, objects, (shares, far), seen)
         };
         let mut lists = list(&cuts);
-        let long = |lists: &Lists| 4 * lists.entries > SLICED_BYTES;
+        let long = |lists: &Lists| 8 * lists.entries > SLICED_BYTES;
         if cuts.iter().any(|cuts| slices::count(cuts) > 1) && lists.as_ref().map_or(true, long) {
             // Use one slice per view to avoid reserving space for every box repeatedly.
             cuts.fill(Cuts::default());
@@ -1280,6 +1324,7 @@ impl Frame {
         let indirect = U::INDIRECT | U::COPY_SRC;
         let eyes = upload(&mut uploads.eyes, cast(&eye_rows), U::UNIFORM)?;
         let starts = upload(&mut uploads.starts, cast(&starts), U::UNIFORM)?;
+        let palettes = upload(&mut uploads.palettes, cast(&palettes), none)?;
         let parts = upload(&mut uploads.parts, cast(&parts), none)?;
         let levels = upload(&mut uploads.levels, cast(&levels), none)?;
         // Shaders fill in the rows of crowds, so only make room for them.
@@ -1290,7 +1335,7 @@ impl Frame {
         let spreads = upload(&mut uploads.spreads, cast(&lists.spreads), none)?;
         let counts = upload(&mut uploads.counts, cast(&commands), indirect)?;
         let items = uploads.items.fit(device, 256 * lists.items, none)?;
-        let entries = uploads.lists.fit(device, 4 * lists.entries, none)?;
+        let entries = uploads.lists.fit(device, 8 * lists.entries, none)?;
 
         let bind = |layout, entries: &[w::BindGroupEntry]| {
             device.create_bind_group(&w::BindGroupDescriptor {
@@ -1327,6 +1372,7 @@ impl Frame {
             bind(&pipelines.views[1], &entries)
         });
         let mut camera = shadow.clone();
+        camera.push(whole(&(20, &palettes)));
         camera.push(part_of(1, targets.previous, PREVIOUS));
         camera.push(w::BindGroupEntry {
             binding: 4,
@@ -1584,6 +1630,7 @@ mod tests {
     #[test]
     fn reports_tell_what_was_drawn_and_wanted() {
         let part = |levels| Part {
+            palette: Arc::default(),
             flags: 0,
             switch: 1.,
             merges: 0,

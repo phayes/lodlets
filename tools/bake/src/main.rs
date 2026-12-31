@@ -192,6 +192,7 @@ fn cards(a: &Args) -> Result<Source> {
         vertices,
         g.i.as_chunks::<3>().0.to_vec(),
         Material {
+            vote: Default::default(),
             width: color.width(),
             height: color.height(),
             texels,

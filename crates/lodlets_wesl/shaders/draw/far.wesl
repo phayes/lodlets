@@ -29,6 +29,7 @@ public struct FarCorner {
     @location(7) @interpolate(flat) tag: u32,
     // Vary the sample pattern between overlapping triangles.
     @location(8) @interpolate(flat) salt: u32,
+    @location(9) finish: vec2f,
 }
 
 public fn far_corner(instance: u32, index: u32) -> FarCorner {
@@ -48,6 +49,7 @@ public fn far_corner(instance: u32, index: u32) -> FarCorner {
     // Weight colours by coverage so an empty corner cannot tint its neighbours.
     let weight = (a.w + b.x + b.y) / 3.;
     out.color = vec4f(weight * a.xyz, weight);
+    out.finish = (weight / 255.) * vec2f(f32(packed[at + 5u] >> 24u), f32(packed[at + 6u] >> 24u));
     // Increase coverage to compensate for area lost during simplification.
     // Values above one keep every sample.
     let area = areas[from_.meshlet];
@@ -138,7 +140,11 @@ public fn far_surface(in: FarCorner) -> Surface {
     let n = seen_normal(in.facing, in.facing_across, eye, vec2f(unit(mix(random)), unit(mix(~random))));
     var color = max(in.color.xyz / max(in.color.w, 1e-5), vec3f());
     if (batch.flags & PAINTED) != 0u { color = painted(color, FAR_PAINT); }
-    return matte(color, n);
+    let finish = saturate(in.finish / max(in.color.w, 1e-5));
+    var result = matte(color, n);
+    result.roughness = finish.x;
+    result.metallic = finish.y;
+    return result;
 }
 
 // How far this point moved across the image since the last frame, as a fraction of its size.

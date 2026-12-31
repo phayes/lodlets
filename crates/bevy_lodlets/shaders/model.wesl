@@ -1,6 +1,6 @@
 // Draw a combined model's voxels into Bevy's G-buffer and shadow maps.
 import package::bevy::{DepthOutput, gbuffer};
-import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit, view_words};
+import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit};
 import lodlets::voxlets::items;
 import lodlets::scene::WIREFRAME;
 @if(recolor) import lodlets::scene::PAINTED_VOXELS;
@@ -47,7 +47,7 @@ fn output(in: Box, hit: VoxelHit) -> DepthOutput {
         let edge = max(min(d.x, d.y), min(d.z, max(d.x, d.y)));
         color = mix(vec3f(0.01, 0.03, 0.05), vec3f(0.22, 0.67, 0.84), smoothstep(0.015, 0.045, edge));
     }
-    let words = gbuffer(color, n, view_words(in));
+    let words = gbuffer(color, hit.surface);
     return DepthOutput(hit.depth, words, 1u, vec4f(n * 0.5 + 0.5, 1.), hit.motion);
 }
 

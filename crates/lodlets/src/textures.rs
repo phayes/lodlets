@@ -10,7 +10,7 @@ struct Pixels {
     values: Vec<Vec4>,
 }
 
-fn linear(value: u8) -> f32 {
+pub(crate) fn linear(value: u8) -> f32 {
     static VALUES: std::sync::LazyLock<[f32; 256]> =
         std::sync::LazyLock::new(|| std::array::from_fn(|i| decode_srgb(i as u8)));
     VALUES[value as usize]
@@ -209,6 +209,7 @@ impl SourceModel {
             })
             .collect();
         Ok(crate::voxels::bake::Material {
+            vote: Default::default(),
             width: size.x,
             height: size.y,
             texels,

@@ -1,7 +1,7 @@
 //! Matches parts to settings and divides a model into parts.
 use crate::voxels::bake::Source;
 use crate::{
-    Material, ModelConfig, ModelScene, Policy, SourceModel, Use, VOXEL_ROUGHNESS, model::label,
+    Material, ModelConfig, ModelScene, Policy, SourceModel, Use, VoxelMaterial, model::label,
 };
 use anyhow::{Result, ensure};
 use glam::{BVec3, Vec3, Vec3A};
@@ -50,6 +50,8 @@ impl fmt::Display for PartOrigin {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
+    /// Surface finishes indexed by the high byte of a voxel's colour. Empty for triangles alone.
+    pub palette: Vec<VoxelMaterial>,
     /// `None` for placements without a part name.
     pub part_name: Option<String>,
     pub policy: Policy,
@@ -119,6 +121,7 @@ impl ModelPlan {
                 let mut placements: Vec<_> = single.flat_map(|p| &p.placements).copied().collect();
                 placements.sort_unstable();
                 parts.push(Part {
+                    palette: vec![],
                     part_name: None,
                     policy: config.shared_voxlets[&name].policy(),
                     placements,
@@ -136,6 +139,9 @@ impl ModelPlan {
                 part.label()
             );
         }
+        for part in &mut parts {
+            part.set_palette(scene, &[])?;
+        }
         Ok(Self { parts, origins })
     }
 
@@ -148,6 +154,7 @@ impl ModelPlan {
         parts: &mut Vec<Part>,
     ) {
         let part = |policy, placements, merges| Part {
+            palette: vec![],
             part_name: part_name.clone(),
             policy,
             placements,
@@ -209,23 +216,16 @@ impl ModelPlan {
         text
     }
 
-    /// Lists materials that will look different as voxels, because voxels are always matte,
-    /// have no metal and don't glow. Pass the scene used to make this plan. Mismatched
-    /// indices can panic.
+    /// Lists texture details averaged by the palette and properties lost at distance.
+    /// Pass the scene used to make this plan. Mismatched indices can panic.
     pub fn warnings(&self, scene: &ModelScene) -> Vec<String> {
         let mut found = BTreeSet::new();
         for part in self.parts.iter().filter(|p| p.policy.lod.own.voxlets()) {
             for id in part.contents(scene).materials {
                 let material = &scene.materials[id];
-                let lost = lost_as_voxels(material);
-                if !lost.is_empty() {
-                    let name = label("material", id, material.name.as_deref());
-                    let lost = lost.join(", ");
-                    found.insert(format!(
-                        "{} uses voxels, which can't show this about {name}: {lost}. \
-                         \"lod: [meshlets]\" keeps it at every distance",
-                        part.label(),
-                    ));
+                let name = label("material", id, material.name.as_deref());
+                for detail in approximations(material, part.policy.far_mesh) {
+                    found.insert(format!("{} uses {name}, {detail}", part.label()));
                 }
             }
         }
@@ -264,32 +264,22 @@ fn compact(
         && crate::voxels::Grid::covering(low, high, edge).is_ok()
 }
 
-/// Describes what stands out about a material that voxels don't store.
-fn lost_as_voxels(material: &Material) -> Vec<&'static str> {
-    // Smaller differences are hard to see at the distance where voxels take over.
-    const NOTICEABLE: f32 = 0.2;
-    let mapped = material.metallic_roughness_texture.is_some();
-    let mut lost = vec![];
-    if material.metallic > NOTICEABLE {
-        lost.push(if mapped {
-            "it may be metallic"
-        } else {
-            "it is metallic"
-        });
+fn approximations(material: &Material, far: bool) -> Vec<&'static str> {
+    let mut changes = vec![];
+    if material.metallic_roughness_texture.is_some() {
+        changes.push("whose metal and roughness map is averaged in voxels");
     }
-    if material.emissive != Vec3::ZERO {
-        lost.push("it glows");
+    if material.emissive_texture.is_some() {
+        changes.push("whose glow map is averaged in voxels");
     }
-    if mapped {
-        lost.push("it has a roughness map");
-    } else if material.roughness < VOXEL_ROUGHNESS - NOTICEABLE {
-        lost.push("it is shiny");
+    if far && material.emissive != Vec3::ZERO {
+        changes.push("whose glow is lost on far meshes");
     }
-    lost
+    changes
 }
 
 impl Part {
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match (&self.set, &self.part_name) {
             (Some(set), _) => format!("shared voxels \"{set}\""),
             (None, Some(part_name)) => format!("part \"{part_name}\""),
@@ -302,11 +292,16 @@ impl Part {
     pub fn source(&self, model: &SourceModel, config: &ModelConfig) -> Result<Source> {
         let contents = self.contents(&model.scene);
         let limit = config.voxlets.max_texture;
-        let materials = contents.materials.iter();
+        let votes = self.votes(&model.scene, config, &contents.materials);
+        let materials = contents.materials.iter().zip(votes);
         let meshes = contents.surfaces.iter();
         Ok(Source {
             materials: materials
-                .map(|&id| model.bake_material(id, limit))
+                .map(|(&id, vote)| {
+                    let mut m = model.bake_material(id, limit)?;
+                    m.vote = vote;
+                    Ok(m)
+                })
                 .collect::<Result<_>>()?,
             meshes: meshes
                 .map(|&(id, material)| crate::voxels::bake::Mesh {
@@ -508,25 +503,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn warnings_name_what_voxels_lose() {
-        let matte = Material {
-            roughness: 1.,
+    fn warnings_cover_only_approximated_materials() {
+        let mut m = Material {
+            roughness: 0.4,
+            metallic: 1.,
+            emissive: Vec3::Z,
             ..Default::default()
         };
-        let lost = |change: fn(&mut Material)| {
-            let mut material = matte.clone();
-            change(&mut material);
-            lost_as_voxels(&material).join(", ")
-        };
-        assert_eq!(lost(|_| ()), "");
-        assert_eq!(lost(|m| m.roughness = 0.4), "it is shiny");
-        assert_eq!(lost(|m| m.metallic = 1.), "it is metallic");
-        assert_eq!(lost(|m| m.emissive.z = 3.), "it glows");
-        let map = lost(|m| {
-            m.metallic = 1.;
-            m.metallic_roughness_texture = Some(0);
-        });
-        assert_eq!(map, "it may be metallic, it has a roughness map");
+        assert!(approximations(&m, false).is_empty());
+        assert_eq!(
+            approximations(&m, true),
+            ["whose glow is lost on far meshes"]
+        );
+        m.metallic_roughness_texture = Some(0);
+        m.emissive_texture = Some(1);
+        assert_eq!(
+            approximations(&m, false),
+            [
+                "whose metal and roughness map is averaged in voxels",
+                "whose glow map is averaged in voxels"
+            ]
+        );
     }
 
     #[test]

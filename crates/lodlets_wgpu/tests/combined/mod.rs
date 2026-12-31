@@ -536,6 +536,22 @@ fn both_workflows_give_the_same_model() {
     let merges: Vec<_> = models[0].layout.parts.iter().map(|p| p.merges).collect();
     assert_eq!(merges, [2, 0, 0, 0]);
     assert_eq!(models[0].voxels.iter().flatten().count(), 3);
+    let parts = &models[0].layout.parts;
+    let leaf = &parts[0].palette;
+    assert_eq!(leaf.len(), 4);
+    assert!((leaf[0].roughness - 0.4 * 170. / 255.).abs() < 1e-6);
+    let mean = lodlets::Image {
+        width: 2,
+        height: 2,
+        srgb: true,
+        rgba: LEAF.concat(),
+    }
+    .linear_mean()
+    .unwrap();
+    assert_eq!(leaf[0].glow, Vec3::new(0.5, 0.25, 0.) * mean);
+    assert_eq!(&parts[1].palette, leaf);
+    assert_eq!(&parts[2].palette, leaf);
+    assert!(parts[3].palette.is_empty());
     let [a, b] = models.each_ref().map(|m| baker.read(m, [7; 16]).unwrap());
     assert!(a == b, "the workflows differ");
 
@@ -605,6 +621,14 @@ parts:
         (Some("tree"), 4)
     );
     assert_eq!(sizes(0).unwrap(), [0.2, 0.4]);
+    assert_eq!(parts[0].palette.len(), 5);
+    assert!(
+        parts[0]
+            .palette
+            .iter()
+            .any(|m| m.metallic == 0.25 && m.roughness == 0.9)
+    );
+    assert!(parts[0].palette.iter().any(|m| m.glow.y > 0.));
     let wood = parts
         .iter()
         .position(|p| p.part_name.as_deref() == Some("Wood"));

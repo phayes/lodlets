@@ -128,6 +128,7 @@ impl App {
                     device,
                     &pipelines.voxels,
                     [VoxelSource {
+                        palette: &[],
                         voxels: None,
                         switch: 1.,
                         grouped: false,

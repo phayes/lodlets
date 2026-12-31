@@ -71,8 +71,31 @@ impl Wrap {
     }
 }
 
+/// Coverage multiplier and index of three dimmer glow levels. A zero priority
+/// selects the single matte finish for a standalone field without a palette.
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+#[repr(C)]
+pub struct Vote {
+    pub priority: f32,
+    /// Zero for an unscaled finish. Otherwise the variants are at `dim..dim+3`.
+    pub dim: u32,
+}
+
+impl Vote {
+    pub fn valid(self) -> bool {
+        (self.priority == 0. || Self::valid_priority(self.priority)) && self.dim <= 253
+    }
+
+    /// Ensure a positive vote survives GPU flush-to-zero and up to 3 × 32²
+    /// samples of this material cannot overflow the score.
+    pub fn valid_priority(value: f32) -> bool {
+        (f32::MIN_POSITIVE..=f32::MAX / 4096.).contains(&value)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Material {
+    pub vote: Vote,
     pub width: u32,
     pub height: u32,
     /// Provide the mip appropriate for this specimen or bake scale.
@@ -94,6 +117,7 @@ impl Material {
             width: 1,
             height: 1,
             texels: vec![Texel::new(color.extend(1.), Vec3::ZERO)],
+            vote: Vote::default(),
             cutoff: 0.,
             bilinear: false,
             double_sided: true,

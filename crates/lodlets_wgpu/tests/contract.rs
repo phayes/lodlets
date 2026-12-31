@@ -767,3 +767,11 @@ fn gpu_keeps_hits_on_nearly_flat_placements() {
         assert!(mean < 0.002 && peak < 0.05);
     }
 }
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn gpu_priority_picks_the_finish_and_blends_the_colour() {
+    for gpu in open_gpu() {
+        verify_finishes(|s, grid, opts| gpu.level(s, grid, opts).unwrap());
+    }
+}

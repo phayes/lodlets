@@ -151,6 +151,7 @@ pub fn card(
         .collect();
     ensure!((0.0..=1.).contains(&cutoff), "invalid alpha cutoff");
     Ok(Material {
+        vote: Default::default(),
         width,
         height,
         texels,

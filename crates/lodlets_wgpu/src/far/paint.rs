@@ -392,10 +392,10 @@ impl Painter {
         let max = limits
             .max_buffer_size
             .min(limits.max_storage_buffer_binding_size);
-        // Budget 16 intervals of 40 bytes per pixel. Shrink the batch to fit
+        // Budget 16 intervals of 44 bytes per pixel. Shrink the batch to fit
         // while preserving the tile and sampling grid.
         while batch > 1
-            && (peak(batch, false) * 640 > max
+            && (peak(batch, false) * 16 * if source == Source::Cells { 48 } else { 44 } > max
                 || peak(batch, false).div_ceil(64)
                     > u64::from(limits.max_compute_workgroups_per_dimension))
         {
@@ -416,7 +416,7 @@ impl Painter {
         } else {
             4
         };
-        let [line_size, span_size, evidence_size] = [4 * samples, 16 * 40 * samples, 80 * texels];
+        let [line_size, span_size, evidence_size] = [4 * samples, 16 * 44 * samples, 80 * texels];
         let queue_sizes = (source == Source::Queue).then(|| {
             let capacity = (samples * 4)
                 .min(u64::from(settings.ray_budget))
@@ -492,7 +492,7 @@ impl Painter {
                     B::empty(),
                 )?,
                 buf("splat draw arguments", 16, B::INDIRECT | B::COPY_DST)?,
-                buf("optical sums", 16 * 40 * samples, B::COPY_DST)?,
+                buf("optical sums", 16 * 48 * samples, B::COPY_DST)?,
             ))
         } else {
             None
@@ -813,7 +813,7 @@ impl Painting {
                 }
             }
             Source::Cells => {
-                e.clear_buffer(&self.cells.as_ref().unwrap().2, 0, Some(16 * 40 * pixels));
+                e.clear_buffer(&self.cells.as_ref().unwrap().2, 0, Some(16 * 48 * pixels));
                 self.raster(e, &batch[..self.layers], true);
                 run(e, "resolve_cells", groups);
                 run(e, "repair_cells", groups);

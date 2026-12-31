@@ -51,7 +51,8 @@ pub struct Surface {
     pub height: u32,
     pub flags: u32,
     pub cutoff: f32,
-    pub pad: [u32; 3],
+    pub vote: Vote,
+    pub pad: u32,
 }
 impl Surface {
     /// Pass the first texel index, texture dimensions in pixels and wrap modes in U, V order.
@@ -73,7 +74,8 @@ impl Surface {
             height,
             flags,
             cutoff,
-            pad: [0; 3],
+            vote: Vote::default(),
+            pad: 0,
         }
     }
 }
@@ -424,6 +426,8 @@ impl Prepared {
                 m.width > 0
                     && m.height > 0
                     && u64::from(m.width) * u64::from(m.height) == m.texels.len() as u64
+                    && m.vote.valid()
+                    && (m.vote.priority == 0. || remap[i] < 256)
                     && m.cutoff.is_finite()
                     && m.cutoff >= 0.
                     && m.texels.iter().all(|t| t.rgba.is_finite()
@@ -432,14 +436,16 @@ impl Prepared {
                         && t.rgba.max_element() <= 1.),
                 "invalid material"
             );
-            surfaces.push(Surface::new(
+            let mut surface = Surface::new(
                 texels.len().try_into()?,
                 [m.width, m.height],
                 m.cutoff,
                 m.bilinear,
                 m.double_sided,
                 m.wrap,
-            ));
+            );
+            surface.vote = m.vote;
+            surfaces.push(surface);
             texels.extend_from_slice(&m.texels);
         }
 

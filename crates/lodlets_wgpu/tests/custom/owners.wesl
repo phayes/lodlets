@@ -5,8 +5,8 @@ import lodlets::draw::voxlets::{Box, box_corner, shadow_hit};
 import lodlets::layout::voxel_view::{Line, line, trace};
 import lodlets::voxlets::{EMPTY, items, owns};
 
-// Indices into `items` in the order used by `box_corner`.
-@group(0) @binding(18) var<storage, read> lists: array<u32>;
+// Indices into `items` and the palette in the order used by `box_corner`.
+@group(0) @binding(18) var<storage, read> lists: array<vec2u>;
 // As in `camera_hit`, `start.x` selects the first entry in `lists` and `start.y` shifts the
 // sampling pattern between frames.
 @group(0) @binding(19) var<uniform> start: vec4u;
@@ -49,12 +49,13 @@ fn rest_box(in: Box) -> Output { return cover(in, REST); }
 // Draw a single rectangle enclosing each box for comparison with the individual faces.
 @vertex
 fn flat_vertex(@builtin(instance_index) instance: u32, @builtin(vertex_index) index: u32) -> Box {
-    let item = lists[start.x + instance];
+    let entry = lists[start.x + instance];
+    let item = entry.x;
     let corner = vec2f((vec2u(0x32u, 0x2cu) >> vec2u(min(index, 5u))) & vec2u(1u));
     let rect = items[item].rect;
     let xy = select(mix(rect.xy, rect.zw, corner), rect.zw, index > 5u);
     let ray = line(items[item], xy, 1.);
-    return Box(vec4f(xy, items[item].nearest, 1.), item, ray.near, ray.far);
+    return Box(vec4f(xy, items[item].nearest, 1.), item, ray.near, ray.far, entry.y);
 }
 
 // Mark only pixels where the ray hits a shared tree voxel.

@@ -1,6 +1,6 @@
 // Paint the far mesh from several views. Each projection method uses the same
 // sorted entry and exit points to decide which parts of a ray to sample.
-import package::proxy_bake::{g,fields,present,child,coarse,probe,encode,bins,Sample,finish_probe,bounds_record,box_at,occupied_box,bin_pad};
+import package::proxy_bake::{g,fields,present,child,coarse,probe,encode,bins,Sample,finish_probe,finish_at,bounds_record,box_at,occupied_box,bin_pad};
 import package::proxy_common::{axis,index_of,lattice,tangents};
 import lodlets::voxlets::{EMPTY,word,PACKED,descriptor,rate,compact_rate,factor,Events,Ray,RayBounds,walk,transfer,Transfer};
 
@@ -15,7 +15,7 @@ struct Crossing { z:f32, face:u32 }
 struct Span {
     entry:f32, exit:f32, lo:f32, hi:f32,
     front:u32, back:u32, rgba:u32, shape:u32,
-    alpha:f32, back_rgba:u32,
+    alpha:f32, back_rgba:u32, finishes:u32,
 }
 @group(0) @binding(16) var<uniform> planes:array<Plane,7>;
 var<private> plane:Plane;
@@ -124,7 +124,7 @@ fn pair_pixel(id:vec3u)->vec4u{
         if i>0u {lo=max(lo,0.5*(get_hit(p,i-1u).z+a.z));}
         if i+2u<n {hi=min(hi,0.5*(get_hit(p,i+2u).z+b.z));}
         if hi<=lo {return vec4u(1u,0u,1u,0u);}
-        spans[16u*p+i/2u]=Span(a.z,b.z,lo,hi,a.face,b.face^BACK,0u,0u,0.,0u);
+        spans[16u*p+i/2u]=Span(a.z,b.z,lo,hi,a.face,b.face^BACK,0u,0u,0.,0u,0u);
     }
     atomicStore(&lines[p],n/2u);
     return vec4u(1u,0u,0u,n/2u);
@@ -173,6 +173,7 @@ fn trace_line(p:vec2u,mode:u32){
         s.alpha=a.coverage;
         s.rgba=a.rgba; s.shape=a.shape|(b.shape<<16u);
         s.back_rgba=b.rgba;
+        s.finishes=pack4x8unorm(vec4f(a.finish,b.finish));
         spans[j]=s;
     }
 }
@@ -267,7 +268,7 @@ fn bin_bricks(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index
         }
     }
 }
-struct Material { rgb:vec3f, diag:vec3f, off:vec3f, k:f32 }
+struct Material { rgb:vec3f, diag:vec3f, off:vec3f, k:f32, finish:vec2f }
 fn material(c:Cell,d:vec3f)->Material {
     let i=c.owner;
     let item=child(i);
@@ -285,11 +286,11 @@ fn material(c:Cell,d:vec3f)->Material {
     let m=l*transpose(l);
     let scale=1./max(m[0].x+m[1].y+m[2].z,1e-20);
     return Material(unpack4x8unorm(word(color)).xyz,vec3f(m[0].x,m[1].y,m[2].z)*scale,
-        vec3f(m[1].z,m[2].x,m[0].y)*scale,k);
+        vec3f(m[1].z,m[2].x,m[0].y)*scale,k,finish_at(i,item.field,word(color)));
 }
-struct Weight { rgb:vec3f, diag:vec3f, off:vec3f, tau:f32 }
+struct Weight { rgb:vec3f, diag:vec3f, off:vec3f, tau:f32, finish:vec2f }
 fn sum_light(a:Weight,m:Material,t:f32)->Weight {
-    return Weight(a.rgb+t*m.rgb,a.diag+t*m.diag,a.off+t*m.off,a.tau+t);
+    return Weight(a.rgb+t*m.rgb,a.diag+t*m.diag,a.off+t*m.off,a.tau+t,a.finish+t*m.finish);
 }
 fn matrix(diag:vec3f,off:vec3f)->mat3x3f {
     return mat3x3f(vec3f(diag.x,off.z,off.y),vec3f(off.z,diag.y,off.x),vec3f(off.y,off.x,diag.z));
@@ -303,6 +304,8 @@ fn store_light(idx:u32,a:Weight) {
     spans[idx].alpha=alpha;
     spans[idx].rgba=rgb;spans[idx].back_rgba=rgb;
     spans[idx].shape=shape|(shape<<16u);
+    let finish=a.finish/a.tau;
+    spans[idx].finishes=pack4x8unorm(finish.xyxy);
 }
 @compute @workgroup_size(8,8)
 fn brick_source(@builtin(global_invocation_id) id:vec3u){
@@ -357,6 +360,7 @@ struct Accumulator {
     color:array<atomic<u32>,3>,
     diag:array<atomic<u32>,3>,
     off:array<atomic<i32>,3>,
+    finish:array<atomic<u32>,2>,
 }
 @group(0) @binding(26) var<storage,read_write> acc:array<Accumulator>;
 struct Rect {
@@ -401,6 +405,7 @@ const SCALE:f32=65536.;
         // Leave room for signed sums. Overflow invalidates the entire projection.
         if tau>16384. || before>=0x40000000u {atomicStore(&stats[6],1u);}
         for(var k=0u;k<3u;k++){
+            if k<2u {atomicAdd(&acc[j].finish[k],u32(round(w*m.finish[k])));}
             atomicAdd(&acc[j].color[k],u32(round(w*m.rgb[k])));
             atomicAdd(&acc[j].diag[k],u32(round(w*m.diag[k])));
             atomicAdd(&acc[j].off[k],i32(round(w*m.off[k])));
@@ -420,6 +425,7 @@ fn resolve_cells(@builtin(global_invocation_id) id:vec3u){
         w.tau=f32(atomicLoad(&acc[j].tau))/SCALE;
         for(var k=0u;k<3u;k++){
             let e=vec3f(axis(k));
+            if k<2u {w.finish+=e.xy*f32(atomicLoad(&acc[j].finish[k]))/SCALE;}
             w.rgb+=e*f32(atomicLoad(&acc[j].color[k]))/SCALE;
             w.diag+=e*f32(atomicLoad(&acc[j].diag[k]))/SCALE;
             w.off+=e*f32(atomicLoad(&acc[j].off[k]))/SCALE;
@@ -442,7 +448,7 @@ fn repair_bins(@builtin(global_invocation_id) id:vec3u){
 // so a transparent sample remains distinct from a missing observation.
 struct Evidence {
     values:array<u32,7>, unused:u32,
-    rgb:vec3f, weight:f32, diag:vec3f, off:vec3f,
+    rgb:vec3f, weight:f32, diag:vec3f, roughness:f32, off:vec3f, metallic:f32,
 }
 @group(0) @binding(27) var<storage,read_write> evidence:array<Evidence>;
 @group(0) @binding(28) var direct_map:texture_2d<u32>;
@@ -523,6 +529,10 @@ fn gather_layer(idx:u32) {
             let m=moment(select(s.shape>>16u,s.shape&65535u,front));
             let mass=w*s.alpha;
             e.rgb+=mass*unpack4x8unorm(select(s.back_rgba,s.rgba,front)).xyz;
+            let pair=unpack4x8unorm(s.finishes);
+            let finish=mass*select(pair.zw,pair.xy,front);
+            e.roughness+=finish.x;
+            e.metallic+=finish.y;
             e.diag+=mass*vec3f(m[0].x,m[1].y,m[2].z);
             e.off+=mass*vec3f(m[1].z,m[2].x,m[0].y);
             e.weight+=mass;
@@ -885,5 +895,6 @@ fn merge_jobs(@builtin(global_invocation_id) id:vec3u) {
         spans[j].alpha=a.coverage;
         spans[j].rgba=a.rgba; spans[j].shape=a.shape|(b.shape<<16u);
         spans[j].back_rgba=b.rgba;
+        spans[j].finishes=pack4x8unorm(vec4f(a.finish,b.finish));
     }
 }

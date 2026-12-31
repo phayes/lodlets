@@ -1,4 +1,6 @@
 use super::*;
+mod finishes;
+pub use finishes::verify_finishes;
 
 pub fn quad(z: f32, mat: usize) -> Mesh {
     Mesh {
@@ -18,6 +20,7 @@ pub fn quad(z: f32, mat: usize) -> Mesh {
 
 pub fn cards(behind: bool, filtered: bool) -> Source {
     let m = Material {
+        vote: Default::default(),
         width: 2,
         height: 1,
         texels: vec![
@@ -82,6 +85,7 @@ pub fn strip(wrap: Wrap, start: f32, tiles: f32) -> Source {
         card.vertices,
         card.faces,
         Material {
+            vote: Default::default(),
             width: 4,
             height: 1,
             texels: texels.to_vec(),

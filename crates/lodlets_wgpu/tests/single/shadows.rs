@@ -95,6 +95,7 @@ fn show(device: &w::Device, queue: &w::Queue, app: &mut App, plates: &[[Vertex; 
     let voxels = baker.start(&scene, &[EDGE], settings).unwrap();
     let voxels = voxels.finish().unwrap();
     let part = VoxelSource {
+        palette: &[],
         voxels: Some(Voxels::Loaded(&voxels)),
         switch: 1.,
         grouped: false,

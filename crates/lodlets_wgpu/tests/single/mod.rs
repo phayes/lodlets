@@ -86,6 +86,7 @@ fn look(meshes: Arc<Meshes>, coarse: Arc<ModelVoxels>, kind: Use) -> Look {
     let mut policy = ModelConfig::default().policy(None);
     policy.lod = kind.into();
     let part = Part {
+        palette: vec![Default::default()],
         policy,
         part_name: None,
         placements: vec![],

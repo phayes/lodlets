@@ -324,6 +324,7 @@ impl ModelFile {
         // The solid hint can slow down drawing when rays pass through many translucent voxels.
         recipe.defaults.opaque = voxels.is_opaque();
         let part = Part {
+            palette: vec![Default::default()],
             part_name: None,
             policy: recipe.policy(None),
             placements: vec![],

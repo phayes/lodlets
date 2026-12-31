@@ -281,7 +281,7 @@ impl Prepared {
     fn ray_cell(&self, grid: Grid, s: Settings, id: u32) -> Cell {
         let count = s.samples * s.samples;
         let lower = grid.lower + grid.coords(id).as_vec3() * grid.edge;
-        Self::reduce(
+        self.reduce(
             grid,
             s,
             (0..3 * count).map(|i| {
@@ -307,9 +307,29 @@ impl Prepared {
         )
     }
 
-    fn reduce(grid: Grid, s: Settings, samples: impl Iterator<Item = Hit>) -> Cell {
+    // Each covered sample contributes one vote. A tie goes to the first material.
+    fn finish_index(&self, coverage: &[u32; 256], total: u32) -> u32 {
+        let (mut best, mut score) = (0, 0.);
+        for (i, (m, &n)) in self.surfaces.iter().zip(coverage).enumerate() {
+            let own = n as f32 * m.vote.priority;
+            if own > score {
+                best = i;
+                score = own;
+            }
+        }
+        let dim = self.surfaces[best].vote.dim;
+        let scale = coverage[best] * 4 / total;
+        if dim > 0 && scale < 3 {
+            dim + scale
+        } else {
+            best as u32
+        }
+    }
+
+    fn reduce(&self, grid: Grid, s: Settings, samples: impl Iterator<Item = Hit>) -> Cell {
         // For each axis, `hits` counts covered samples in both directions.
         // `back` counts just the covered samples in the reverse view.
+        let mut coverage = [0u32; 256];
         let mut hits = [0u32; 3];
         let mut back = [0u32; 3];
         let mut directional = false;
@@ -323,6 +343,10 @@ impl Prepared {
             let reversed = !(i as u32 % count).is_multiple_of(2);
             if hit.weight == 0. {
                 continue;
+            }
+            let material = self.faces[hit.winner.1 as usize][3] as usize;
+            if material < coverage.len() {
+                coverage[material] += 1;
             }
             hits[axis] += 1;
             back[axis] += u32::from(reversed);
@@ -348,8 +372,9 @@ impl Prepared {
             u32::from(f16::from_f32(x).to_bits()) | (u32::from(f16::from_f32(y).to_bits()) << 16)
         };
         let rgb = (color / weight * 255.).round().as_uvec3();
+        let finish = self.finish_index(&coverage, hits.iter().sum());
         let mut out = [
-            rgb.x | (rgb.y << 8) | (rgb.z << 16),
+            rgb.x | (rgb.y << 8) | (rgb.z << 16) | (finish << 24),
             pair(a, b),
             pair(c, e),
             pair(f, g),

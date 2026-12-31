@@ -355,3 +355,81 @@ fn worker_count_does_not_change_saved_data() {
         assert!(serial == parallel, "{baker:?}");
     }
 }
+
+#[cfg(feature = "import")]
+#[test]
+fn each_voxel_part_has_a_separate_palette_limit() {
+    let mut scene = grid(1).scene;
+    scene.placements[0].node_part = Some("City".into());
+    scene.materials[0].emissive = Vec3::Y;
+    for i in 1..=256 {
+        scene.materials.push(Material::default());
+        scene.surfaces.push(Surface {
+            material: i,
+            ..scene.surfaces[0].clone()
+        });
+        scene.placements.push(Placement {
+            surface: i,
+            node: i,
+            ..scene.placements[0].clone()
+        });
+    }
+    let settings = "voxlets: { finest: 0.25, levels: 3 }\nshared_voxlets: { town: { finest: 0.5 } }\nparts:\n  City: ";
+    for (policy, label) in [
+        ("{ lod: [voxlets] }", "City"),
+        ("{ lod: [meshlets, voxlets], split: 1 }", "City"),
+        ("{ lod: [meshlets, town], split: 1 }", "town"),
+    ] {
+        let cfg = ModelConfig::from_yaml(&format!("{settings}{policy}")).unwrap();
+        let error = ModelPlan::new(&scene, &cfg).expect_err("must reject 257 materials");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(label) && message.contains("257") && message.contains("256"),
+            "{message}"
+        );
+    }
+    scene.placements.pop();
+    let cfg = ModelConfig::from_yaml(&format!("{settings}{{ lod: [voxlets] }}")).unwrap();
+    let plan = ModelPlan::new(&scene, &cfg).unwrap();
+    assert_eq!(plan.parts[0].palette.len(), 256);
+}
+
+#[cfg(feature = "import")]
+#[test]
+fn mapped_voxel_finishes_survive_a_compact_file() {
+    let mut model = grid(1);
+    model.scene.materials[0] = Material {
+        name: Some("Window".into()),
+        roughness: 0.4,
+        metallic: 0.8,
+        reflectance: 0.6,
+        metallic_roughness_texture: Some(0),
+        emissive: Vec3::new(2., 1., 0.),
+        emissive_texture: Some(1),
+        ..Default::default()
+    };
+    let pixels = |srgb| Image {
+        width: 2,
+        height: 1,
+        srgb,
+        rgba: vec![255, 128, 0, 0, 0, 128, 255, 255],
+    };
+    model.images = vec![pixels(false), pixels(true)];
+    let cfg = ModelConfig::from_yaml("voxlets: { finest: 0.25, levels: 2 }\ndefaults: { lod: [voxlets], compact: true }\nmaterials: { Window: { priority: 20 } }").unwrap();
+    let plan = ModelPlan::new(&model.scene, &cfg).unwrap();
+    let votes = plan.parts[0].votes(&model.scene, &cfg, &[0]);
+    assert_eq!((votes[0].priority, votes[0].dim), (20., 1));
+    let file = CpuBaker::Rust.bake(&model, &plan, &cfg, [0; 16]).unwrap();
+    let loaded = ModelFile::from_bytes(&file.to_bytes().unwrap()).unwrap();
+    let p = &loaded.layout().parts[0].palette;
+    assert_eq!(p, &file.layout().parts[0].palette);
+    assert_eq!(p.len(), 4);
+    assert_eq!(p[0].metallic, 0.4);
+    assert_eq!(p[0].reflectance, 0.6);
+    assert!((p[0].roughness - 0.4 * 128. / 255.).abs() < 1e-6);
+    assert!((p[0].glow - Vec3::new(1., 0.21586, 0.)).length() < 1e-4);
+    for (entry, scale) in p[1..].iter().zip([0.125, 0.375, 0.625]) {
+        assert_eq!(entry.glow, p[0].glow * scale);
+        assert_eq!(entry.metallic, p[0].metallic);
+    }
+}

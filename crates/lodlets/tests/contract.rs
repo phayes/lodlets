@@ -583,3 +583,9 @@ fn fine_grid_preserves_samples_on_card_edges() {
     assert!(reference.record(cell).is_some());
     assert_eq!(level.rate(cell, Vec3::Z), reference.rate(cell, Vec3::Z));
 }
+
+#[test]
+fn priority_picks_the_finish_and_blends_the_colour() {
+    verify_finishes(|s, grid, opts| s.cpu_level(grid, opts).unwrap());
+    verify_finishes(|s, grid, opts| s.ray_level(grid, opts).unwrap());
+}

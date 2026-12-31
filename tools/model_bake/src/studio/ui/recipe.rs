@@ -162,6 +162,9 @@ pub(super) fn panel(ui: &mut Ui, studio: &mut Studio) {
     section(ui, "Whole model");
     let needed = policy.lod.own.voxlets() || policy.lod.shared.is_some();
     voxels(ui, &mut next, width, needed);
+    ui.collapsing("Voxel materials", |ui| {
+        materials(ui, doc.scene(), &mut edit.material_name, &mut next);
+    });
     ui.collapsing("Meshlets", |ui| {
         let m = &mut next.meshlets;
         ui.add(Slider::new(&mut m.max_vertices, 3..=256).text("Vertices"));
@@ -251,6 +254,80 @@ fn apply_preset(recipe: &mut ModelConfig, key: Option<&str>, preset: PartPreset,
         recipe.voxlets.finest = Some(width);
         recipe.voxlets.levels = Some(4);
     }
+}
+
+fn materials(ui: &mut Ui, scene: &lodlets::ModelScene, name: &mut String, next: &mut ModelConfig) {
+    ui.weak("Priority multiplies coverage when a voxel picks its finish. Colour still blends. Exact names win, then the first matching glob.");
+    let len = next.materials.len();
+    let mut counts = vec![0; len];
+    let mut names = std::collections::BTreeSet::new();
+    for m in &scene.materials {
+        if let Some(n) = m.name.as_deref() {
+            names.insert(n);
+        }
+        if let Some((key, _)) = next.material_rule(m.name.as_deref()) {
+            counts[next.materials.get_index_of(key).unwrap()] += 1;
+        }
+    }
+    let mut change = None;
+    for (i, (key, rule)) in next.materials.iter_mut().enumerate() {
+        ui.push_id(key, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(Label::new(RichText::new(key).strong()).truncate())
+                    .on_hover_text(key);
+                ui.weak(format!("{} matched", counts[i]));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Priority");
+                ui.add(
+                    DragValue::new(&mut rule.priority)
+                        .speed(0.1)
+                        .range(f32::MIN_POSITIVE..=f32::MAX / 4096.),
+                );
+                if ui.add_enabled(i > 0, Button::new("Up").small()).clicked() {
+                    change = Some((i, Some(i - 1)));
+                }
+                if ui
+                    .add_enabled(i + 1 < len, Button::new("Down").small())
+                    .clicked()
+                {
+                    change = Some((i, Some(i + 1)));
+                }
+                if ui.small_button("Remove").clicked() {
+                    change = Some((i, None));
+                }
+            });
+        });
+    }
+    if let Some((i, target)) = change {
+        if let Some(j) = target {
+            next.materials.move_index(i, j);
+        } else {
+            next.materials.shift_remove_index(i);
+        }
+    }
+    ui.horizontal(|ui| {
+        let input = ui.add(
+            TextEdit::singleline(name)
+                .hint_text("Window or *_Trim")
+                .desired_width(ui.available_width() - 110.),
+        );
+        ui.menu_button("Pick", |ui| {
+            for key in names {
+                if ui.button(key).clicked() {
+                    *name = key.to_owned();
+                    ui.close();
+                }
+            }
+        });
+        let valid = !name.trim().is_empty() && !next.materials.contains_key(name.as_str());
+        if ui.add_enabled(valid, Button::new("Add")).clicked()
+            || valid && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+        {
+            next.materials
+                .insert(std::mem::take(name), Default::default());
+        }
+    });
 }
 
 fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig) {

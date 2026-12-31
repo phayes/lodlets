@@ -9,13 +9,12 @@ const TARGETS: [w::TextureFormat; 4] = [
     DEFERRED_LIGHTING_PASS_ID_FORMAT,
 ];
 
-/// What Bevy's cameras draw to. In the last field, the first word disables glow. The second
-/// packs reflectance, metallic strength, occlusion and coat.
+/// Render targets for Bevy's deferred pass.
 pub(super) fn formats() -> Formats {
     Formats {
         colors: TARGETS.to_vec(),
         depth: CORE_3D_DEPTH_FORMAT,
-        words: [0, 0x00ff004d],
+        words: [0; 2],
     }
 }
 

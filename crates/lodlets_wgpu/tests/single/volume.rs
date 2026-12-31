@@ -154,6 +154,7 @@ fn jumps_over_empty_blocks_change_nothing() {
             queue.write_buffer(&level.buffer, 0, bytemuck::cast_slice(&words));
         }
         let part = VoxelSource {
+            palette: &[],
             voxels: Some(Voxels::Loaded(&voxels)),
             switch: 1.,
             grouped: false,
@@ -203,6 +204,7 @@ fn marking_voxels_as_solid_changes_nothing() {
         let voxels = voxels.finish().unwrap();
         let images = [false, true].map(|solid| {
             let part = VoxelSource {
+                palette: &[],
                 voxels: Some(Voxels::Loaded(&voxels)),
                 switch: 1.,
                 grouped: false,
@@ -297,6 +299,7 @@ fn new_voxels_leave_recorded_frames_alone() {
     });
     let model = |app: &App, voxels: &GpuVoxels| {
         let part = VoxelSource {
+            palette: &[],
             voxels: Some(Voxels::Loaded(voxels)),
             switch: 1.,
             grouped: false,

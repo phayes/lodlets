@@ -363,6 +363,20 @@ pub struct Policy {
     pub far_mesh: bool,
 }
 
+/// Per-material settings, independent of the part containing the material.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaterialSettings {
+    /// Positive multiplier for coverage when selecting a voxel's finish.
+    pub priority: f32,
+}
+
+impl Default for MaterialSettings {
+    fn default() -> Self {
+        Self { priority: 1. }
+    }
+}
+
 /// Every setting for baking a model. Load one from YAML with [`ModelConfig::for_model`],
 /// or fill it in directly for geometry already on the GPU.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -378,6 +392,8 @@ pub struct ModelConfig {
     /// Case-sensitive names and globs in recipe order. Exact matches always win.
     /// Among globs the first match wins. Use `shift_remove` to preserve precedence.
     pub parts: IndexMap<String, PartPolicy>,
+    /// Exact material names win over globs. Among globs the first match wins.
+    pub materials: IndexMap<String, MaterialSettings>,
     /// Names of materials that the app will replace with ones that need texture coordinates
     /// or tangents, such as a bark shader with its own textures. A mesh normally keeps them
     /// only if its material in the model needs them, because they take up memory. Names that
@@ -394,6 +410,7 @@ impl PartialEq for ModelConfig {
             shared_voxlets,
             defaults,
             parts,
+            materials,
             keep_uvs,
         } = self;
         *voxlets == other.voxlets
@@ -401,6 +418,7 @@ impl PartialEq for ModelConfig {
             && *shared_voxlets == other.shared_voxlets
             && *defaults == other.defaults
             && parts.as_slice() == other.parts.as_slice()
+            && materials.as_slice() == other.materials.as_slice()
             && *keep_uvs == other.keep_uvs
     }
 }
@@ -441,6 +459,20 @@ impl ModelConfig {
         let config = Self::from_yaml(&text)
             .with_context(|| format!("invalid settings in {}", path.display()))?;
         Ok((config, Some(path)))
+    }
+
+    /// Finds the exact material name or the first matching pattern in recipe order.
+    pub fn material_rule(&self, name: Option<&str>) -> Option<(&str, &MaterialSettings)> {
+        let name = name?;
+        self.materials
+            .get_key_value(name)
+            .or_else(|| {
+                self.materials.iter().find(|(key, _)| {
+                    key.contains(['*', '?', '['])
+                        && glob::Pattern::new(key).is_ok_and(|g| g.matches(name))
+                })
+            })
+            .map(|(k, v)| (k.as_str(), v))
     }
 
     /// Fills in missing settings for a rule. An exact key overrides any matching globs.
@@ -513,6 +545,13 @@ impl ModelConfig {
         );
 
         self.defaults.validate("defaults")?;
+        for (name, rule) in &self.materials {
+            ensure!(!name.trim().is_empty(), "a material rule has an empty name");
+            ensure!(
+                crate::voxels::bake::Vote::valid_priority(rule.priority),
+                "materials.{name}.priority must be positive and in range for a coverage vote"
+            );
+        }
         for (name, policy) in &self.parts {
             ensure!(!name.trim().is_empty(), "a rule has an empty name");
             policy.validate(&format!("parts.{name}"))?;
@@ -794,6 +833,10 @@ parts:
             (&written["meshlets"], &schema["meshlets"]),
             (&written["defaults"], &schema["defaults"]),
             (
+                &written["materials"]["Window_Glow"],
+                &schema["materials"]["Window_Glow"],
+            ),
+            (
                 &written["shared_voxlets"]["whole"],
                 &schema["shared_voxlets"]["whole"],
             ),
@@ -801,6 +844,43 @@ parts:
             for key in b.as_mapping().unwrap().keys() {
                 assert!(a.get(key).is_some(), "missing {key:?} in {a:?}");
             }
+        }
+    }
+
+    #[test]
+    fn material_names_have_ordered_precedence_and_priorities_are_positive() {
+        let mut config = ModelConfig::from_yaml(
+            r#"materials:
+  "*_Trim": {priority: 4}
+  "Lamp*": {priority: 10}
+  Lamp_Trim: {priority: 20}
+  Unused: {}
+"#,
+        )
+        .unwrap();
+        let value = |cfg: &ModelConfig, key| cfg.material_rule(key).map(|(_, r)| r.priority);
+        assert_eq!(value(&config, Some("Lamp_Trim")), Some(20.));
+        assert_eq!(value(&config, Some("Lamp2_Trim")), Some(4.));
+        assert_eq!(value(&config, Some("Unused")), Some(1.));
+        assert_eq!(value(&config, None), None);
+        assert_eq!(value(&config, Some("Other")), None);
+        let before = config.clone();
+        config.materials.move_index(1, 0);
+        assert_ne!(config, before);
+        assert_ne!(
+            config.fingerprint(b"a").unwrap(),
+            before.fingerprint(b"a").unwrap()
+        );
+        assert_eq!(value(&config, Some("Lamp2_Trim")), Some(10.));
+        for value in [0., -1., f32::INFINITY, f32::NAN] {
+            config.materials["Unused"].priority = value;
+            assert!(
+                config
+                    .validate()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Unused.priority")
+            );
         }
     }
 

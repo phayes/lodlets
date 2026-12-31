@@ -156,8 +156,74 @@ fn finishes(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 "{title}: only {ignored} pixels show the finish"
             );
         }
+        if matches!(name, "metal" | "glossy" | "glowing") {
+            voxel_finish(check, baker, &subject, name)?;
+        }
     }
     println!("Glossy, metal, glowing and textured models match Bevy's meshes.");
+    Ok(())
+}
+
+/// Compare the G-buffer of the two distant representations with Bevy's own mesh.
+fn voxel_finish(
+    check: &mut Check,
+    baker: &ModelBaker,
+    subject: &Subject,
+    name: &str,
+) -> Result<()> {
+    let shot = shots().remove(1);
+    check.look(&shot);
+    let pose = [Transform::IDENTITY];
+    let expected = check.reference(subject, &pose)?;
+    let reference = *expected.iter().find(|p| p[0] != 0).unwrap();
+    let settings = "voxlets: { finest: 0.025, levels: 3 }\ndefaults: { lod: [meshlets, voxlets], compact: true }";
+    let model = subject.bake_with(baker, settings)?;
+    let bytes = baker.read(&model, [5; 16])?.to_bytes()?;
+    let asset = check.add(ModelFile::from_bytes(&bytes)?);
+    let group = check
+        .app
+        .world_mut()
+        .spawn(far::far_group(0.05, f32::INFINITY))
+        .id();
+    for grouped in [false, true] {
+        let models = far::spawn(check, &asset, &pose, &[73], grouped.then_some(group));
+        check
+            .app
+            .world_mut()
+            .get_mut::<LodModel>(models[0])
+            .unwrap()
+            .mode = HandoffMode::Voxels;
+        far::settle(check)?;
+        let pixels = far::view(check, &shot)?;
+        let stats = check.stats();
+        ensure!(
+            stats.far_draws == usize::from(grouped) && (stats.camera_voxels > 0) != grouped,
+            "{name} grouped={grouped} {stats:?}"
+        );
+        let mut covered = 0;
+        for p in pixels.iter().filter(|p| p[0] != 0) {
+            covered += 1;
+            // Base colour varies with sampling. The far mesh retains just roughness and metal.
+            let mut exp = reference;
+            exp[8] = (exp[8] & 0xff000000) | (p[8] & 0xffffff);
+            if grouped {
+                exp[9] = p[9];
+                exp[10] = (exp[10] & 0xff00) | (p[10] & !0xff00);
+            }
+            ensure!(
+                same_finish(&exp, p),
+                "{name} grouped={grouped} G-buffer {:x?} vs {:x?}",
+                &exp[8..11],
+                &p[8..11]
+            );
+        }
+        ensure!(
+            covered > 100,
+            "{name} grouped={grouped} covered just {covered} pixels"
+        );
+        far::despawn(check, models);
+    }
+    check.app.world_mut().despawn(group);
     Ok(())
 }
 

@@ -483,7 +483,7 @@ fn behind(check: &mut Check) -> Result<()> {
                 let expected = [a, b][nearer];
                 ensure!(
                     pixel[..4] == expected[..4] && pixel[8..] == expected[8..],
-                    "pixel {i} shows the wrong thing with the mesh at {x}, {z}, clipping {on}"
+                    "pixel {i} shows the wrong thing with the mesh at {x}, {z}, clipping {on}, got {pixel:x?}, expected {expected:x?}, nearer {nearer}"
                 );
                 ensure!(
                     depth(pixel, 4) == depth(a, 4).max(depth(b, 4)),

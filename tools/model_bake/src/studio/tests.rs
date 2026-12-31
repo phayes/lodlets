@@ -149,6 +149,7 @@ fn edit_yaml_shows_the_complete_default_recipe() {
         "defaults",
         "parts",
         "keep_uvs",
+        "materials",
     ] {
         assert!(shown.get(key).is_some(), "missing {key}");
     }
@@ -165,6 +166,19 @@ fn edit_yaml_shows_the_complete_default_recipe() {
     assert_eq!(displayed.policy(None), original.policy(None));
     edit.reparse(&original);
     assert_eq!(edit.parsed.unwrap(), original);
+}
+
+#[test]
+fn editing_material_priorities_preserves_wildcard_order() {
+    let recipe =
+        ModelConfig::from_yaml("materials:\n  'Z*': {priority: 2}\n  '*': {priority: 3}").unwrap();
+    let mut edit = document::YamlEdit::new(&recipe).unwrap();
+    edit.text = edit.text.replace("priority: 2", "priority: 5");
+    edit.reparse(&recipe);
+    let updated = edit.parsed.unwrap();
+    let (name, rule) = updated.material_rule(Some("Zinc")).unwrap();
+    assert_eq!((name, rule.priority), ("Z*", 5.));
+    assert_eq!(updated.materials["*"].priority, 3.);
 }
 
 #[test]

@@ -18,11 +18,10 @@ public struct Surface {
     glow:vec3f,
 }
 
-// Voxels and far meshes don't store these, so all of them are equally matte. Must match
-// the constants in `model.rs` of the `lodlets` crate.
+// Default finish for a standalone field. Matches the constants in model.rs.
 public const VOXEL_ROUGHNESS=0.82;
 public const VOXEL_REFLECTANCE=77./255.;
-// A surface with the finish of voxels.
+// A plain matte surface.
 public fn matte(color:vec3f,normal:vec3f)->Surface{
     return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.));
 }

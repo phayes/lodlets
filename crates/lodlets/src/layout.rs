@@ -292,6 +292,7 @@ fn check(scene: &ModelScene, parts: &[Part]) -> Result<()> {
     );
     for (i, part) in parts.iter().enumerate() {
         part.policy.validate(&format!("part {i}"))?;
+        part.check_palette(scene)?;
     }
     Ok(())
 }

@@ -25,7 +25,7 @@ struct Params {
 }
 struct Instance { inv: mat4x4f, base: u32, count: u32, color: u32, force_scalar: u32 }
 struct Vertex { p: vec3f, u: f32, v_n: vec4f, t: vec4f }
-struct Surface { base: u32, width: u32, height: u32, flags: u32, cutoff: f32, a: u32, b: u32, c: u32 }
+struct Surface { base: u32, width: u32, height: u32, flags: u32, cutoff: f32, priority: f32, dim: u32, pad: u32 }
 struct Texel { rgba: vec4f, normal: vec3f, pad: f32 }
 struct Cell { rgb: u32, ab: u32, ce: u32, fg: u32, k: u32, z: u32 }
 // Set this bit in `Cell.z` even when tracing finds an empty cell.
@@ -83,7 +83,7 @@ fn texel(m:Surface,uv:vec2f)->Texel {
     let b=blend(load(m,base+vec2i(0,1)),load(m,base+vec2i(1,1)),f.x);
     return blend(a,b,f.y);
 }
-struct Hit { color:vec3f, weight:f32, normal:vec3f, directional:u32 }
+struct Hit { color:vec3f, weight:f32, normal:vec3f, material_and_fit:u32 }
 fn unit_or(n:vec3f,fallback:vec3f)->vec3f {
     if dot(n,n)>1e-20 {return normalize(n);}
     return fallback;
@@ -235,7 +235,7 @@ fn consider(best:ptr<function,Closest>,origin:vec3f,dir:vec3f,reversed:bool,leng
     }
     let inv=mat3x3f(item.inv[0].xyz,item.inv[1].xyz,item.inv[2].xyz);
     let g=normalize(geometric*inv);
-    (*best).result=Hit(colored(sample.rgba.xyz,face,w,item),1./dot(abs(g),vec3f(1.)),normalize(n*inv),1u-item.force_scalar);
+    (*best).result=Hit(colored(sample.rgba.xyz,face,w,item),1./dot(abs(g),vec3f(1.)),normalize(n*inv),(face.w<<1u)|(1u-item.force_scalar));
     (*best).winner=vec2u(placement,triangle);
     (*best).depth=hit.t;
     return true;
@@ -352,6 +352,20 @@ fn closest(o:vec3f,d:vec3f,reversed:bool,len:f32)->Closest {
 // `back` counts just the blocked rays traveling backward.
 struct Accum { hits:vec3u, back:vec3u, weight:f32, color:vec3f, diag:vec3f, off:vec3f, directional:u32 }
 var<workgroup> sums: array<Accum,64>;
+// Count samples, keeping the first material when two weighted counts are equal.
+var<workgroup> coverage:array<atomic<u32>,256>;
+fn finish_index(total:u32)->u32 {
+    if total==0u {return 0u;}
+    var best=0u;
+    var score=0.;
+    for(var i=0u;i<min(256u,arrayLength(&surfaces));i++) {
+        let own=f32(atomicLoad(&coverage[i]))*surfaces[i].priority;
+        if own>score {best=i;score=own;}
+    }
+    let dim=surfaces[best].dim;
+    let scale=atomicLoad(&coverage[best])*4u/total;
+    return select(best,dim+scale,dim>0u && scale<3u);
+}
 fn rate(n:u32,total:u32)->f32 {
     if n==0u {return 0.;}
     return -log(max(f32(total-n),0.5)/f32(total))/cfg.edge;
@@ -430,7 +444,9 @@ fn bake(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane
         if hit.weight>0. {
             sum.hits+=vec3u(along);
             sum.back+=select(vec3u(0u),vec3u(along),reversed);
-            sum.directional|=hit.directional;
+            sum.directional|=hit.material_and_fit&1u;
+            let material=hit.material_and_fit>>1u;
+            if material<256u {atomicAdd(&coverage[material],1u);}
             sum.weight+=hit.weight;
             sum.color+=hit.color*hit.weight;
             let n=hit.normal;
@@ -454,6 +470,7 @@ fn bake(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane
     }
     if lane==0u && !traced {
         var result=encode(sums[0],trials);
+        result.rgb|=finish_index(dot(sums[0].hits,vec3u(1u)))<<24u;
         result.z|=TRACED;
         if fills(sums[0],trials) { result.z|=FILLED; }
         cells[cfg.start+group.x]=result;

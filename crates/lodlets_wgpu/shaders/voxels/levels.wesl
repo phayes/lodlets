@@ -28,6 +28,8 @@ public struct Level {
 }
 
 public struct Part {
+    // First finish in the camera's palette, shifted by eight, then the largest valid index.
+    palette: u32,
     // Finest first.
     first_level: u32,
     levels: u32,
@@ -130,7 +132,7 @@ public struct Sight {
 // part, the finest level that any view wants, counted from the coarsest and starting at one. Last,
 // for each level, how many boxes the camera draws of it.
 @group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read_write> lists: array<u32>;
+@group(0) @binding(8) var<storage, read_write> lists: array<vec2u>;
 
 // Pixels per object-space unit at projection scale w. Use w = 1 for parallel rays.
 public fn pixel_scale(m: mat4x4f, w: f32) -> f32 {
@@ -348,6 +350,6 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
         let slice = dot(behind, vec4u(1u));
         let list = slice * sight.lists + level.list;
         let n = atomicAdd(&counts[4u * (sight.first_count + list) + 1u], 1u);
-        lists[sight.first_list + list * sight.room + n] = item;
+        lists[sight.first_list + list * sight.room + n] = vec2u(item, part.palette);
     }
 }

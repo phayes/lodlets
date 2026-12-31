@@ -26,6 +26,7 @@ pub struct Editor {
     pub rule: Option<String>,
     pub yaml: Option<document::YamlEdit>,
     name: String,
+    material_name: String,
     filter: String,
     reveal: bool,
     reveal_rule: bool,

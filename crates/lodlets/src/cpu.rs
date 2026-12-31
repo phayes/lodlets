@@ -66,7 +66,7 @@ impl CpuBaker {
             plan.parts.iter().all(|part| !part.placements.is_empty()),
             "a part has no placements"
         );
-        let layout = ModelLayout::new(model.scene.clone(), plan.parts.clone(), config.clone())?;
+        let mut layout = ModelLayout::new(model.scene.clone(), plan.parts.clone(), config.clone())?;
         ensure!(
             model.meshes.len() == layout.scene.surfaces.len(),
             "wrong number of surface meshes"
@@ -96,6 +96,12 @@ impl CpuBaker {
                     },
                 "surface vertex colour count mismatch"
             );
+        }
+        if layout.parts.iter().any(|p| p.policy.lod.own.voxlets()) {
+            let means = model.finish_maps()?;
+            for part in &mut layout.parts {
+                part.set_palette(&layout.scene, &means)?;
+            }
         }
         let mut inputs = BTreeMap::new();
         for lod in &layout.lods {

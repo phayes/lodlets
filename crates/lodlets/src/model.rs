@@ -16,13 +16,13 @@ pub struct Image {
     pub srgb: bool,
 }
 
-/// The roughness of every voxel surface. Voxels have no metal and don't glow.
+/// Roughness for a matte voxel field without a material palette.
 pub const VOXEL_ROUGHNESS: f32 = 0.82;
-/// The reflectance of every voxel surface, on the scale of [`Material::reflectance`].
+/// Reflectance for a matte voxel field, on the scale of [`Material::reflectance`].
 pub const VOXEL_REFLECTANCE: f32 = 77. / 255.;
 
-/// How a surface looks and where it has holes. Meshlets show every property. Voxels show
-/// only the colour, holes and bumps.
+/// How a surface looks and where it has holes. Voxels blend colours and choose one
+/// material for the finish. They use the mean of each roughness, metal and glow map.
 ///
 /// Texture fields are indices into the model's images or GPU texture views. All textures
 /// of a material share the mesh's texture coordinates, [`Self::smooth`] and [`Self::wrap`].

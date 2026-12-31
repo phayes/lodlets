@@ -416,6 +416,33 @@ mod tests {
     }
 
     #[test]
+    fn compact_colour_includes_the_palette_index() {
+        let grid = make(Density::Uniform, 1., true, false).levels()[0].grid;
+        for second in [u32::MAX, 0x00ffffff] {
+            let record = |word| [word, 0xb0003c00, 0x38003000, 0x3400b100, 1f32.to_bits(), 0];
+            let level = Level::pack(
+                grid,
+                Density::Uniform,
+                [(0, record(u32::MAX)), (1, record(second))],
+            )
+            .unwrap();
+            let data = Voxels::new([0; 16], vec![level]).unwrap();
+            let level = &data.levels()[0];
+            let plan = Profile::new(&data).plan(level, Encoding::Compact);
+            assert_eq!(plan.variable_color(), second != u32::MAX);
+            let words = plan.encode(level);
+            assert_eq!(
+                decode(plan, level, &words, grid.coords(0)).unwrap()[0],
+                u32::MAX
+            );
+            assert_eq!(
+                decode(plan, level, &words, grid.coords(1)).unwrap()[0],
+                second
+            );
+        }
+    }
+
+    #[test]
     fn preserve_extreme_scalar_rates() {
         for rate in [1e-6, 65536., 1e12] {
             let v = make(Density::Uniform, rate, true, false);
