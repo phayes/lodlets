@@ -9,13 +9,13 @@ import time
 from pathlib import Path
 
 FIXTURES = {
-    "linden": ("rami/TICO5.glb", "0.05,0.1,0.2,0.4"),
-    "pine": ("rami/PISY5.glb", "0.05,0.1,0.2"),
-    "branch": ("cards/branch.json", "0.025,0.05,0.1", "--bilinear"),
-    "maple": ("cards/single.json", "0.0025,0.005,0.01,0.02", "--bilinear"),
-    "pinefine": ("rami/PISY5.glb", "0.025,0.05,0.1,0.2"),
-    "lindenwood": ("rami/TICO5.glb", "0.1,0.2,0.4", "--include-wood"),
-    "pinewood": ("rami/PISY5.glb", "0.05,0.1,0.2", "--include-wood"),
+    "linden": ("rami/TICO5.glb", "0.05", "4"),
+    "pine": ("rami/PISY5.glb", "0.05", "3"),
+    "branch": ("cards/branch.json", "0.025", "3", "--bilinear"),
+    "maple": ("cards/single.json", "0.0025", "4", "--bilinear"),
+    "pinefine": ("rami/PISY5.glb", "0.025", "4"),
+    "lindenwood": ("rami/TICO5.glb", "0.1", "3", "--include-wood"),
+    "pinewood": ("rami/PISY5.glb", "0.05", "3", "--include-wood"),
 }
 
 
@@ -28,8 +28,8 @@ def check_power(folder):
 
 
 def command_line(asset, args, folder):
-    source, edges, *flags = FIXTURES[asset]
-    return [args.assets / source, folder / (asset + ".lodlets"), "--edges", edges, "--gpu", *flags]
+    source, finest, levels, *flags = FIXTURES[asset]
+    return [args.assets / source, folder / (asset + ".lodlets"), "--finest", finest, "--levels", levels, "--gpu", *flags]
 
 
 def measure_batch(args):

@@ -21,7 +21,7 @@ pub enum Source {
     Bricks,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fit {
+pub enum Density {
     /// Store colour and coverage along the three main axes in an `RG32Uint` texture.
     Axes,
     /// Use all seven views to refine diagonal coverage in an `RGBA32Uint` texture.
@@ -867,18 +867,18 @@ impl Painting {
     }
 
     /// Returns a mesh with its own texture that later views leave unchanged.
-    /// Requires at least one view for [`Fit::Axes`], four for [`Fit::Partial`] or
-    /// seven for [`Fit::Quadratic`]. Requesting more views than recorded or setting
+    /// Requires at least one view for [`Density::Axes`], four for [`Density::Partial`] or
+    /// seven for [`Density::Quadratic`]. Requesting more views than recorded or setting
     /// `prior` without an initial texture returns an error.
-    pub fn snapshot(&self, e: &mut w::CommandEncoder, fit: Fit, prior: bool) -> Result<Mesh> {
+    pub fn snapshot(&self, e: &mut w::CommandEncoder, fit: Density, prior: bool) -> Result<Mesh> {
         ensure!(self.next > 0, "nothing painted");
-        let rich = fit != Fit::Axes;
+        let rich = fit != Density::Axes;
         ensure!(
-            fit != Fit::Partial || self.next >= 4,
+            fit != Density::Partial || self.next >= 4,
             "partial fit needs an oblique projection"
         );
         ensure!(
-            fit != Fit::Quadratic || self.next == 7,
+            fit != Density::Quadratic || self.next == 7,
             "cross terms require all seven projections"
         );
         let mut info = self.planes[self.next - 1];

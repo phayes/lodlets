@@ -31,14 +31,14 @@ pub struct Quality {
 /// Detail for one camera and its shadows. Sizes are in screen pixels.
 ///
 /// Nonfinite values use the corresponding [`Self::MAX`] setting. Negative finite values
-/// act like zero. Zero can't cancel an infinite multiplier on a model, group or tag.
+/// act like zero. Zero can't cancel an infinite multiplier on a model, group or part.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewQuality {
     /// Width in screen pixels of the finest voxel when voxels draw half of a part and triangles
     /// draw the rest. Raise this value to switch to voxels closer to the camera. Set it to zero to
     /// keep triangles on parts that have both.
     ///
-    /// Each tag's `switch` multiplies this width. Shadows follow the camera unless
+    /// Each part's `switch_scale` multiplies this width. Shadows follow the camera unless
     /// [`Self::shadow_switch`] lets them switch earlier.
     pub voxel_switch: f32,
     /// Cell width in pixels halfway through the switch from voxels to a far mesh.
@@ -53,7 +53,7 @@ pub struct ViewQuality {
     /// Width in pixels at which a triangle-only placement is halfway faded out.
     /// Zero keeps it at any distance.
     ///
-    /// Each tag's `fade_out` multiplies this width.
+    /// Each part's `fade_scale` multiplies this width.
     pub fade_out: f32,
     /// How far simplified triangles may differ from the original surface, in shadow map pixels.
     /// Raising this can make leaves and twigs stop casting shadows. If [`Self::triangle_error`] is

@@ -38,7 +38,7 @@ const NAME: &str = "Surface";
 /// leave holes in closed shapes and skew comparisons with the original triangles.
 fn see_through(settings: &str) -> Result<ModelConfig> {
     let mut config = ModelConfig::from_yaml(settings)?;
-    config.defaults.solid.get_or_insert(false);
+    config.defaults.opaque.get_or_insert(false);
     Ok(config)
 }
 
@@ -94,8 +94,8 @@ impl Subject {
         let points = mesh.vertices.iter().map(|v| v.position);
         let surface = Surface {
             name: None,
-            tag: None,
-            mesh_tag: None,
+            part_name: None,
+            mesh_part: None,
             material: 0,
             vertex_colors: !mesh.colors.is_empty(),
             triangles: mesh.faces.len() as u32,
@@ -108,7 +108,7 @@ impl Subject {
             color: self.tints.get(i).copied(),
             node: 0,
             node_name: None,
-            node_tag: None,
+            node_part: None,
         });
         Ok(models::SourceModel {
             scene: ModelScene {

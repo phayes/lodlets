@@ -18,9 +18,12 @@ struct Args {
     /// YAML recipe. Explicit command line values take precedence.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Voxel sizes separated by commas, finest first. Double the edge at each level.
-    #[arg(long, value_delimiter = ',', required_unless_present = "config")]
-    edges: Option<Vec<f32>>,
+    /// Width of the smallest voxel in model units.
+    #[arg(long, required_unless_present = "config")]
+    finest: Option<f32>,
+    /// Number of levels. Each doubles the voxel width.
+    #[arg(long, required_unless_present = "config")]
+    levels: Option<usize>,
     #[arg(long)]
     samples: Option<u32>,
     #[arg(long)]
@@ -43,44 +46,40 @@ struct Args {
     mip: u32,
     #[arg(long)]
     bilinear: bool,
-    /// Force a fit. Defaults to directional for cards and scalar for RAMI.
-    #[arg(long,value_parser=["scalar","directional"])]
-    fit: Option<String>,
+    /// Override density. Defaults to directional for cards and uniform for RAMI.
+    #[arg(long,value_parser=["uniform","directional"])]
+    density: Option<String>,
     /// Start another bake. Supply a new input, output and flags. GPU jobs share one device.
     #[arg(long, value_name="ARGS", num_args=1.., allow_hyphen_values=true)]
     next: Vec<std::ffi::OsString>,
 }
 impl Args {
     fn options(&self, card: bool, mut config: BakeOptions) -> Result<BakeOptions> {
-        if let Some(edges) = &self.edges {
-            config.edges.clone_from(edges);
-        }
-        ensure!(
-            !config.edges.is_empty(),
-            "supply --edges or a recipe with edges"
-        );
+        config.finest = self.finest.or(config.finest);
+        config.levels = self.levels.or(config.levels);
+        config.widths()?;
         if let Some(n) = self.samples {
             config.samples_per_axis = n;
         }
         if let Some(seed) = self.seed {
             config.seed = seed;
         }
-        if let Some(fit) = self.fit.as_deref() {
-            config.defaults.fit = Some(if fit == "directional" {
-                Fit::Directional
+        if let Some(fit) = self.density.as_deref() {
+            config.defaults.density = Some(if fit == "directional" {
+                Density::Directional
             } else {
-                Fit::Scalar
+                Density::Uniform
             });
-            for rule in config.tags.values_mut() {
-                rule.fit = None;
+            for rule in config.parts.values_mut() {
+                rule.density = None;
             }
         }
         if card {
             ensure!(!self.include_wood, "--include-wood requires a RAMI tree");
-            config.defaults.fit.get_or_insert(Fit::Directional);
+            config.defaults.density.get_or_insert(Density::Directional);
         } else {
             // Fixture defaults live here, outside the generic baker.
-            let wood = config.tags.entry("wood".into()).or_default();
+            let wood = config.parts.entry("wood".into()).or_default();
             if self.include_wood {
                 wood.include = Some(true);
             } else if config.defaults.include.is_none() {
@@ -268,24 +267,24 @@ fn bake_job(a: &Args, shared: &mut Option<GpuBaker>, ray_tracing: bool) -> Resul
     };
     let options = a.options(card, config)?;
     let start = Instant::now();
-    let tags = BakeTags {
+    let parts = BakeParts {
         materials: if card {
             [(0, "card".into())].into()
         } else {
             [(0, "foliage".into()), (1, "wood".into())].into()
         },
-        ..BakeTags::default()
+        ..BakeParts::default()
     };
     let source = if card {
         cards(a)?
     } else {
         tree(&a.input, options.resolve(Some("wood")).is_some())?
     };
-    let plan = options.prepare(&source, &tags)?;
+    let plan = options.prepare(&source, &parts)?;
     drop(source);
     println!(
         "Prepared {:?} field in {:.3}s",
-        plan.fit(),
+        plan.density(),
         start.elapsed().as_secs_f32()
     );
     if a.gpu && shared.is_none() {
@@ -299,7 +298,7 @@ fn bake_job(a: &Args, shared: &mut Option<GpuBaker>, ray_tracing: bool) -> Resul
     };
     println!(
         "Baked {} levels in {:.3}s",
-        options.edges.len(),
+        plan.inputs().1.len(),
         now.elapsed().as_secs_f32()
     );
     for l in asset.levels() {
@@ -360,19 +359,25 @@ mod tests {
                 "a.glb",
                 "a.lodlets",
                 "--gpu",
-                "--edges",
+                "--finest",
                 "0.1",
+                "--levels",
+                "1",
                 "--next",
                 "b.glb",
                 other,
-                "--edges",
-                "0.2,0.4",
+                "--finest",
+                "0.2",
+                "--levels",
+                "2",
                 "--next",
                 "c.json",
                 "c.lodlets",
                 "--gpu",
-                "--edges",
+                "--finest",
                 "0.05",
+                "--levels",
+                "1",
                 "--bilinear",
             ])
             .unwrap()
@@ -380,7 +385,7 @@ mod tests {
         let j = jobs(batch("b.lodlets")).unwrap();
         assert_eq!(j.len(), 3);
         assert!(j[0].gpu && !j[1].gpu && j[2].gpu);
-        assert_eq!(j[1].edges.as_deref(), Some([0.2, 0.4].as_slice()));
+        assert_eq!((j[1].finest, j[1].levels), (Some(0.2), Some(2)));
         assert!(j[2].bilinear && !j[0].bilinear);
         assert!(jobs(batch("a.lodlets")).is_err());
     }
@@ -398,14 +403,16 @@ mod tests {
         let config = || yaml_serde::from_str(include_str!("../foliage-only.yaml")).unwrap();
         let a = args(&[]).options(false, config()).unwrap();
         assert_eq!(a.resolve(Some("wood")), None);
-        assert_eq!(a.resolve(Some("foliage")), Some(Fit::Scalar));
-        assert_eq!(a.resolve(Some("card")), Some(Fit::Directional));
+        assert_eq!(a.resolve(Some("foliage")), Some(Density::Uniform));
+        assert_eq!(a.resolve(Some("card")), Some(Density::Directional));
         let b = args(&[
             "--include-wood",
-            "--fit",
-            "scalar",
-            "--edges",
-            "0.4,0.8",
+            "--density",
+            "uniform",
+            "--finest",
+            "0.4",
+            "--levels",
+            "2",
             "--samples",
             "5",
             "--seed",
@@ -413,9 +420,9 @@ mod tests {
         ])
         .options(false, config())
         .unwrap();
-        assert_eq!(b.resolve(Some("wood")), Some(Fit::Scalar));
-        assert_eq!(b.resolve(Some("card")), Some(Fit::Scalar));
-        assert_eq!(b.edges, [0.4, 0.8]);
+        assert_eq!(b.resolve(Some("wood")), Some(Density::Uniform));
+        assert_eq!(b.resolve(Some("card")), Some(Density::Uniform));
+        assert_eq!(b.widths().unwrap(), [0.4, 0.8]);
         assert_eq!((b.samples_per_axis, b.seed), (5, 9));
         let tree = yaml_serde::from_str(include_str!("../whole-tree.yaml")).unwrap();
         assert_eq!(
@@ -423,14 +430,22 @@ mod tests {
                 .options(false, tree)
                 .unwrap()
                 .resolve(Some("wood")),
-            Some(Fit::Scalar)
+            Some(Density::Uniform)
         );
-        for input in [
-            "edges: [0.1]\ndefaults: {fit: auto}",
-            "tags: { pine: {edge: 0.2} }",
-            "samples: 3",
+        for (key, input) in [
+            ("auto", "finest: 0.1\nlevels: 1\ndefaults: {density: auto}"),
+            ("edge", "parts: { pine: {edge: 0.2} }"),
+            ("samples", "samples: 3"),
+            ("tags", "tags: {}"),
+            ("solid", "solid: true"),
+            ("edges", "edges: [0.125]"),
+            ("fit", "parts: { Leaf: { fit: directional } }"),
+            ("scalar", "defaults: { density: scalar }"),
         ] {
-            assert!(yaml_serde::from_str::<BakeOptions>(input).is_err());
+            let error = yaml_serde::from_str::<BakeOptions>(input)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(key), "{input} gave {error}");
         }
     }
 }

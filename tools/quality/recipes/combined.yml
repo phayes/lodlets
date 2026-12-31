@@ -1,14 +1,14 @@
 # RAMI trees. Use the same cluster sizes as the meshlet-only workload.
 meshlets: { max_vertices: 128, max_triangles: 128, group_size: 16 }
-voxlets: { edges: [0.05, 0.1, 0.2], samples_per_axis: 8, seed: 1 }
+voxlets: { finest: 0.05, levels: 3, samples_per_axis: 8, seed: 1 }
 defaults: { lod: [meshlets] }
-tags:
+parts:
   Wood: { lod: [meshlets] }
   Foliage:
     preset: foliage
     lod: [meshlets, voxlets]
     split: 256
-    solid: true
+    opaque: true
     compact: true
     keep_area: 0.8
-    grow: 0.9
+    grow_to: 0.9

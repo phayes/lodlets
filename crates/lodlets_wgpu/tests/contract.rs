@@ -168,12 +168,12 @@ fn gpu_matches_cpu() {
 }
 
 fn matches_cpu(gpu: &GpuBaker) {
-    let (mut options, tags) = recipe();
+    let (mut options, parts) = recipe();
     for (x, solid) in [(0., false), (0., true), (1., false), (1., true)] {
-        options.solid = solid;
+        options.opaque = solid;
         let mut src = cards(true, false);
         src.placements[1].transform = Mat4::from_translation(Vec3::X * x);
-        let plan = options.prepare(&src, &tags).unwrap();
+        let plan = options.prepare(&src, &parts).unwrap();
         let cpu = plan.bake().unwrap();
         let device = gpu.bake_plan(&plan).unwrap();
         assert_eq!(cpu.source_hash(), device.source_hash());
@@ -218,16 +218,16 @@ fn matches_cpu(gpu: &GpuBaker) {
         let p = src.prepare().unwrap();
         let usual = KeepFilled::default();
         for (fit, solid, keep_filled) in [
-            (Fit::Scalar, false, usual),
-            (Fit::Scalar, true, usual),
-            (Fit::Scalar, true, KeepFilled::Off),
-            (Fit::Directional, false, usual),
-            (Fit::Directional, true, usual),
-            (Fit::Directional, true, KeepFilled::from(0.5)),
+            (Density::Uniform, false, usual),
+            (Density::Uniform, true, usual),
+            (Density::Uniform, true, KeepFilled::Off),
+            (Density::Directional, false, usual),
+            (Density::Directional, true, usual),
+            (Density::Directional, true, KeepFilled::from(0.5)),
         ] {
             let s = Settings {
-                fit,
-                solid,
+                density: fit,
+                opaque: solid,
                 keep_filled,
                 ..settings()
             };
@@ -313,8 +313,11 @@ fn dense_overflow_and_partial_blocks(gpu: &GpuBaker) {
         color: None,
     });
     let p = source.prepare().unwrap();
-    for fit in [Fit::Scalar, Fit::Directional] {
-        let s = Settings { fit, ..settings() };
+    for fit in [Density::Uniform, Density::Directional] {
+        let s = Settings {
+            density: fit,
+            ..settings()
+        };
         let edges = [0.008, 0.016, 0.032, 0.064];
         let a = p.bake(&edges, s).unwrap();
         let b = gpu.bake(&p, &edges, s).unwrap();
@@ -418,11 +421,11 @@ fn gpu_builds_trees_of_every_size() {
 
 /// Two voxels with shading values too large for the byte format. Baking never makes these.
 /// Their densities only fit in half precision if `thin`.
-fn oversized(fit: Fit, thin: bool) -> Voxels {
+fn oversized(fit: Density, thin: bool) -> Voxels {
     let rates = match (fit, thin) {
-        (Fit::Scalar, true) => [2f32.to_bits(), 0],
-        (Fit::Scalar, false) => [1e12f32.to_bits(), 0],
-        (Fit::Directional, _) => [0x4000_3c00, 0x3800],
+        (Density::Uniform, true) => [2f32.to_bits(), 0],
+        (Density::Uniform, false) => [1e12f32.to_bits(), 0],
+        (Density::Directional, _) => [0x4000_3c00, 0x3800],
     };
     let record = |rgb| [rgb, 0x3e00, 0x3c00_0000, 0x3c00_0000, rates[0], rates[1]];
     let cells = [(0, record(0xff)), (37, record(0xff00)), (70, record(0xff))];
@@ -468,10 +471,13 @@ fn gpu_stores_the_same_formats_as_the_cpu() {
     let mut colors = std::collections::HashSet::new();
     for (device, queue, gpu) in open_devices(&wgpu::Limits::default()) {
         let mut fields = vec![];
-        for fit in [Fit::Scalar, Fit::Directional] {
+        for fit in [Density::Uniform, Density::Directional] {
             for (source, edges) in &models {
                 let scene = gpu.upload(&source.prepare().unwrap()).unwrap();
-                let s = Settings { fit, ..settings() };
+                let s = Settings {
+                    density: fit,
+                    ..settings()
+                };
                 fields.push(gpu.start(&scene, edges, s).unwrap().finish().unwrap());
             }
             for thin in [false, true] {
@@ -479,7 +485,7 @@ fn gpu_stores_the_same_formats_as_the_cpu() {
             }
         }
         for field in fields {
-            let fit = field.fit;
+            let fit = field.density;
             let voxels = field.read(&gpu, [0; 16]).unwrap();
             let profile = Profile::new(&voxels);
             for encoding in [Encoding::Original, Encoding::Compact] {

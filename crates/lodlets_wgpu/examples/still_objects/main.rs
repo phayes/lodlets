@@ -29,10 +29,10 @@
 //! Use `--crowds off` to have the CPU process trees one at a time.
 //! Use `--passes 1` to time a single pass that draws voxels from near to far.
 //! Use `--split 16` to divide the leaves of each tree into parts of up to 16 twigs.
-//! Use `--shared 0.16` to draw each distant tree's trunk and leaves together as voxels. The number
+//! Use `--shared-voxlets 0.16` to draw each distant tree's trunk and leaves together as voxels. The number
 //! is the smallest shared voxel width. Choose a size from `tree.rs` or add larger sizes with
 //! `--coarser 3` (0.64, 1.28 and 2.56 units).
-//! Leaf voxels and shared tree voxels are opaque by default. Use `--solid off` to allow
+//! Leaf voxels and shared tree voxels are opaque by default. Use `--opaque off` to allow
 //! partial transparency. This can preserve finer detail up close but takes longer to draw.
 //! Use `--quality high`, `--quality medium` or `--quality low` to compare faster presets with the
 //! default `max`.
@@ -150,7 +150,7 @@ struct Args {
     /// [`ViewQuality::far_switch`] from the selected preset.
     far_switch: Option<f32>,
     /// Make leaf voxels and shared tree voxels opaque. Defaults to `true`.
-    solid: bool,
+    opaque: bool,
     /// Detail preset for the camera and its shadows. Defaults to max.
     quality: ViewQuality,
 }
@@ -200,7 +200,7 @@ impl Args {
             far: None,
             group: 32.,
             far_switch: None,
-            solid: true,
+            opaque: true,
             quality: ViewQuality::MAX,
         };
         let mut args = std::env::args().skip(1);
@@ -217,7 +217,7 @@ impl Args {
                 "--models" => own.models = value.parse()?,
                 "--passes" => own.passes = Some(value.parse()?),
                 "--split" => own.split = Some(value.parse()?),
-                "--shared" => own.shared = Some(value.parse()?),
+                "--shared-voxlets" => own.shared = Some(value.parse()?),
                 "--coarser" => own.coarser = value.parse()?,
                 "--lights" => own.lights = value.parse()?,
                 "--reaches" => {
@@ -244,11 +244,11 @@ impl Args {
                 "--far" => own.far = Some(value.parse()?),
                 "--group" => own.group = value.parse()?,
                 "--far-switch" => own.far_switch = Some(value.parse()?),
-                "--solid" => {
-                    own.solid = match value.as_str() {
+                "--opaque" => {
+                    own.opaque = match value.as_str() {
                         "on" => true,
                         "off" => false,
-                        _ => bail!("--solid must be on or off"),
+                        _ => bail!("--opaque must be on or off"),
                     }
                 }
                 "--quality" => {
@@ -475,19 +475,25 @@ fn main() -> Result<()> {
     let args = Args::parse()?;
     let (device, queue) = pollster::block_on(open())?;
     let gpu = (&device, &queue);
-    let mut config = tree::CONFIG.to_owned();
-    if let Some(twigs) = args.split {
-        config = config.replace("keep_area", &format!("split: {twigs}, keep_area"));
-    }
-    let more = (1..=args.coarser).map(|i| format!(", {}", 0.32 * f64::from(i).exp2()));
-    config = config.replace("0.32", &format!("0.32{}", more.collect::<String>()));
-    let solid = args.solid;
-    config = config.replace("keep_area", &format!("solid: {solid}, keep_area"));
+    let mut config = lodlets::ModelConfig::from_yaml(tree::CONFIG)?;
+    let leaf = config.parts.get_mut("Leaf").unwrap();
+    leaf.split = args.split;
+    leaf.opaque = Some(args.opaque);
+    let levels = config.voxlets.levels.context("tree needs voxel levels")?;
+    config.voxlets.levels = Some(
+        levels
+            .checked_add(args.coarser as usize)
+            .context("too many voxel levels")?,
+    );
     if let Some(finest) = args.shared {
-        config = config.replace("lets]", "lets, tree]");
-        config += &format!("shared: {{ tree: {{ finest: {finest}, solid: {solid} }} }}\n");
+        let mut tree = lodlets::SharedVoxels::new(finest);
+        tree.opaque = args.opaque;
+        config.shared_voxlets.insert("tree".into(), tree);
+        for part in config.parts.values_mut() {
+            part.lod.get_or_insert_default().shared = Some("tree".into());
+        }
     }
-    let source = tree::bake_with(gpu, &config)?;
+    let source = tree::bake_config(gpu, &config)?;
     let parts = source.layout().parts.iter();
     let (own, merged): (Vec<_>, Vec<_>) = parts.partition(|part| part.merges == 0);
     let (own, merged) = (own.len(), merged.len());
@@ -519,8 +525,8 @@ fn run(
     let models = (0..args.models).map(|_| load(&loader, source, (device, queue)));
     let models = models.collect::<Result<Vec<_>>>()?;
     let leaves = models[0].materials.iter().map(|&material| {
-        let tag = &source.layout().scene.materials[material].tag;
-        tag.as_deref() == Some("Leaf")
+        let part = &source.layout().scene.materials[material].part_name;
+        part.as_deref() == Some("Leaf")
     });
     let leaves: Vec<_> = leaves.collect();
 

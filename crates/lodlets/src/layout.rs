@@ -19,8 +19,8 @@ pub struct ModelLod {
     /// Zero for surfaces without vertex colours.
     pub color_weight: f32,
     /// Share of the surface area that small separate pieces grow to keep, from 0 to 1. See
-    /// [`Policy::grow`](crate::Policy::grow).
-    pub grow: f32,
+    /// [`Policy::grow_to`](crate::Policy::grow_to).
+    pub grow_to: f32,
 }
 
 /// A set of meshlets and the limit on how far they can simplify when drawn.
@@ -79,7 +79,7 @@ impl ModelLayout {
                                 normal_weight: part.policy.normal_weight,
                                 uv_weight: weight(has_uvs, part.policy.uv_weight),
                                 color_weight: weight(own.vertex_colors, part.policy.color_weight),
-                                grow: part.policy.grow,
+                                grow_to: part.policy.grow_to,
                             },
                         );
                         let keep_area = part.policy.keep_area;
@@ -304,14 +304,14 @@ mod tests {
     /// Two objects made of wood and leaves, then a separate rock.
     fn scene() -> ModelScene {
         let material = |tag: &str, texture| Material {
-            tag: Some(tag.into()),
+            part_name: Some(tag.into()),
             color_texture: texture,
             ..Default::default()
         };
         let surface = |material| Surface {
             name: None,
-            tag: None,
-            mesh_tag: None,
+            part_name: None,
+            mesh_part: None,
             material,
             vertex_colors: false,
             triangles: 1,
@@ -323,7 +323,7 @@ mod tests {
             color: None,
             node,
             node_name: None,
-            node_tag: None,
+            node_part: None,
         };
         ModelScene {
             materials: vec![
@@ -352,8 +352,8 @@ mod tests {
     #[test]
     fn parts_share_the_meshlets_they_can() {
         let layout = layout(
-            "voxlets: { edges: [0.1] }
-tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Rock: { lod: [voxlets] } }",
+            "voxlets: { finest: 0.1, levels: 1 }
+parts: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Rock: { lod: [voxlets] } }",
         );
         // The two leaf parts share meshlets. A third part combines their voxels.
         let merges: Vec<_> = layout.parts.iter().map(|part| part.merges).collect();
@@ -363,14 +363,14 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Ro
             normal_weight: 0.5,
             uv_weight,
             color_weight: 0.,
-            grow: 0.,
+            grow_to: 0.,
         };
         let mut lods = layout.lods.clone();
         lods.sort_by_key(|l| l.surface);
         assert_eq!(lods, [lod(0, 0.), lod(1, 2.)]);
         assert_eq!(layout.meshes.len(), 2);
         for (part, meshes) in layout.parts.iter().zip(&layout.part_meshes) {
-            let expected = match part.tag.as_deref() {
+            let expected = match part.part_name.as_deref() {
                 Some("Rock") => 0,
                 _ if part.merges > 0 => 0,
                 _ => part.placements.len(),
@@ -389,7 +389,7 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Ro
         let wood = layout
             .parts
             .iter()
-            .position(|p| p.tag.as_deref() == Some("Wood"));
+            .position(|p| p.part_name.as_deref() == Some("Wood"));
         let bounds = layout.part_bounds(wood.unwrap());
         assert_eq!(bounds, (Vec3::ZERO, Vec3::new(6., 2., 3.)));
     }
@@ -398,7 +398,7 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Ro
     fn every_kind_of_texture_is_found() {
         let mut scene = scene();
         scene.materials[0] = Material {
-            tag: Some("Wood".into()),
+            part_name: Some("Wood".into()),
             normal_texture: Some(5),
             metallic_roughness_texture: Some(4),
             occlusion_texture: Some(0),
@@ -406,8 +406,8 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1, uv_weight: 2 }, Ro
             ..Default::default()
         };
         let config = ModelConfig::from_yaml(
-            "voxlets: { edges: [0.1] }
-tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
+            "voxlets: { finest: 0.1, levels: 1 }
+parts: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
         );
         let config = config.unwrap();
         let plan = ModelPlan::new(&scene, &config).unwrap();
@@ -421,9 +421,9 @@ tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
     #[test]
     fn different_area_limits_share_one_build() {
         let mut scene = scene();
-        scene.placements[2].node_tag = Some("Bare".into());
+        scene.placements[2].node_part = Some("Bare".into());
         let config = ModelConfig::from_yaml(
-            "tags: { Wood: {}, Bare: { keep_area: 0.5 }, Leaf: {}, Rock: {} }",
+            "parts: { Wood: {}, Bare: { keep_area: 0.5 }, Leaf: {}, Rock: {} }",
         );
         let config = config.unwrap();
         let plan = ModelPlan::new(&scene, &config).unwrap();
@@ -437,7 +437,7 @@ tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
         scene.surfaces[1].vertex_colors = true;
         scene.placements[0].color = Some(Vec3::new(4., 0.5, 0.));
         scene.placements[3].color = Some(Vec3::X);
-        let yaml = |leaf| format!("tags: {{ Wood: {{}}, Leaf: {{ {leaf} }}, Rock: {{}} }}");
+        let yaml = |leaf| format!("parts: {{ Wood: {{}}, Leaf: {{ {leaf} }}, Rock: {{}} }}");
         let layout = |scene: &ModelScene, leaf| {
             let config = ModelConfig::from_yaml(&yaml(leaf)).unwrap();
             let plan = ModelPlan::new(scene, &config).unwrap();
@@ -456,8 +456,8 @@ tags: { Wood: {}, Leaf: { lod: [voxlets] }, Rock: { lod: [voxlets] } }",
     #[test]
     fn merged_parts_must_match_the_parts_after_them() {
         let good = layout(
-            "voxlets: { edges: [0.1] }
-tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 }, Rock: { lod: [voxlets] } }",
+            "voxlets: { finest: 0.1, levels: 1 }
+parts: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 }, Rock: { lod: [voxlets] } }",
         );
         ModelLayout::new(good.scene.clone(), good.parts.clone(), good.recipe.clone()).unwrap();
         assert_eq!((good.parts[0].merges, good.parts.len()), (2, 5));
@@ -483,16 +483,16 @@ tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 }, Rock: { lod: [vo
     #[test]
     fn shared_voxels_come_before_everything_they_replace() {
         let good = layout(
-            "voxlets: { edges: [0.1, 0.2, 0.4] }
-shared: { tree: { finest: 0.2 } }
-tags:
+            "voxlets: { finest: 0.1, levels: 3 }
+shared_voxlets: { tree: { finest: 0.2 } }
+parts:
   Wood: { lod: [meshlets, tree] }
   Leaf: { lod: [meshlets, voxlets, tree], split: 1 }
   Rock: {}",
         );
         // The rock stands alone. The set covers the merged leaves, both leaf pieces and the wood.
         let parts = good.parts.iter();
-        let kinds: Vec<_> = parts.map(|p| (p.tag.as_deref(), p.merges)).collect();
+        let kinds: Vec<_> = parts.map(|p| (p.part_name.as_deref(), p.merges)).collect();
         let (leaf, wood) = (Some("Leaf"), Some("Wood"));
         let expected = [
             (Some("Rock"), 0),
@@ -529,7 +529,7 @@ tags:
 
     #[test]
     fn broken_layouts_are_errors() {
-        let good = layout("tags: { Wood: {}, Leaf: {}, Rock: {} }");
+        let good = layout("parts: { Wood: {}, Leaf: {}, Rock: {} }");
         ModelLayout::new(good.scene.clone(), good.parts.clone(), good.recipe.clone()).unwrap();
         let breaks: [fn(&mut ModelLayout); 23] = [
             |l| l.scene.placements[0].color = Some(Vec3::new(1., -0.1, 1.)),
@@ -546,8 +546,8 @@ tags:
             |l| l.scene.materials[0].normal_texture = Some(usize::MAX / 2),
             |l| l.scene.materials[2].color_texture = Some(usize::MAX),
             |l| l.parts[0].policy.split = Some(0),
-            |l| l.parts[0].policy.fade_out = -5.,
-            |l| l.parts[0].policy.switch = -1.,
+            |l| l.parts[0].policy.fade_scale = -5.,
+            |l| l.parts[0].policy.switch_scale = -1.,
             |l| l.parts[0].policy.uv_weight = -1.,
             |l| l.parts[0].placements.push(0),
             |l| l.parts[0].placements.truncate(1),

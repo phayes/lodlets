@@ -1,7 +1,7 @@
 # Combined models
 
 A combined model draws triangles near the camera and voxels further away, from one asset.
-You choose how each part behaves with a tag. The trunk of a tree can stay triangles at
+A recipe controls how each part behaves. The trunk of a tree can stay triangles at
 every distance while its leaves turn into voxels.
 
 ```text
@@ -24,7 +24,7 @@ result.
 
 | | Input | Result |
 | --- | --- | --- |
-| [Bake a tagged model](#bake-a-tagged-model) | A glTF file | A `.lodlets` file, loaded like any other asset |
+| [Bake a glTF model](#bake-a-gltf-model) | A glTF file | A `.lodlets` file, loaded like any other asset |
 | [Bake a model already on the GPU](#bake-a-model-already-on-the-gpu) | Triangles in GPU buffers | Buffers ready to draw. No files, and no triangles on the CPU. |
 
 ## Try it
@@ -65,13 +65,13 @@ For the batch baker alone, add `--no-default-features`. Studio bakes on a CPU
 worker and uses the GPU for the preview.
 
 1. **Inspect the original.** The left panel opens with **Parts** grouped **By Material**.
-   You can also group by object, mesh, explicit tag or rule.
-   Pick a row or click the model to see its names, tags and
+   You can also group by object, mesh, explicit part name or rule.
+   Pick a row or click the model to see its names, properties and
    winning rule. **Isolate** hides the other groups and **Frame** zooms to the selection.
 2. **Edit on the right.** Use a suggested name from the inspector or enter a pattern
    and choose **Add**. The numbers count placements assigned to each rule. Choose
    **Show** to highlight all matches on the original. Select a rule or **Defaults**,
-   choose a [**Material preset**](#material-presets) and adjust individual settings.
+   choose a [**Part preset**](#part-presets) and adjust individual settings.
    **Edit YAML** shows every setting, including
    default and inherited values. Unedited fields keep inheriting. Set a field to
    `null` to clear an override. **Save recipe** writes compact YAML without comments.
@@ -126,8 +126,8 @@ only the four camera thresholds, measured in screen pixels.
 | --- | --- |
 | Triangle error | Allows a larger difference from the original surface, so fewer triangles may be drawn. |
 | Voxel size | Allows wider cells on screen, so the renderer can use coarser baked levels. |
-| Switch | Moves the Auto transition closer. Halfway through, the finest voxel spans this many pixels times the tag’s `switch` and LOD bias. |
-| Fade | Fades small meshlet-only placements sooner. The tag’s `fade_out` also scales this width. |
+| Switch | Moves the Auto transition closer. Halfway through, the finest voxel spans this many pixels times the part’s `switch_scale` and LOD bias. |
+| Fade | Fades small meshlet-only placements sooner. The part’s `fade_scale` also scales this width. |
 
 Use **Default** view and enable **Shadows** in **Lighting** to adjust the
 shadow thresholds. These use shadow map pixels.
@@ -158,27 +158,28 @@ Studio reads the transmission factor, thickness, attenuation colour and distance
 and index of refraction from glTF. It ignores transmission and thickness maps.
 The baker ignores both `KHR_materials_transmission` and `KHR_materials_volume`.
 
-## Bake a tagged model
+## Bake a glTF model
 
-### 1. Tag the parts
+### 1. Name the parts
 
-Give each part of the model a tag in one of these ways. The first one found wins.
+A key under `parts` can match a custom property or a name in the model. The first match wins.
 
-1. A custom property named `bake_tag`, on the node, then the primitive (the triangles of a
+1. A custom property named `bake_part`, on the node, then the primitive (the triangles of a
    mesh that share a material), then the mesh, then the material. In Blender,
    add it under **Custom Properties** and turn on **Include › Custom Properties** when exporting
    glTF.
 2. A name. If no property is present, the baker checks node, mesh and material names.
 
-Tag keys are case-sensitive. An exact match always wins. With several exact name
+Part keys are case-sensitive. An exact match always wins. With several exact name
 matches the node wins, then the mesh, then the material. Otherwise the first glob
-in recipe order that matches any candidate wins. An explicit `bake_tag` is the only
+in recipe order that matches any candidate wins. An explicit `bake_part` is the only
 candidate when present and must match a key.
 
 ```yaml
 voxlets:
-  edges: [0.02, 0.04, 0.08, 0.16]
-tags:
+  finest: 0.02
+  levels: 4
+parts:
   Leaf.*:    { lod: [meshlets, voxlets], keep_area: 0.8 }
   "*_bark":  { lod: [meshlets] }
   Leaf.003:  { lod: [meshlets] }
@@ -189,7 +190,7 @@ it even though it comes last. `Leaf.old_bark` matches both patterns, so it uses
 `Leaf.*`. Quote keys that start with `*` in YAML. A `*` matches any number of
 characters, `?` matches one and `[abc]` matches one of the listed characters.
 
-Anything without a tag uses the settings under `defaults`.
+Anything without a matching rule uses the settings under `defaults`.
 
 #### Vary the colours
 
@@ -218,7 +219,11 @@ Write the recipe in YAML beside the model. The batch command looks for
 Use `--config` to choose a different file. With no recipe, the batch command uses
 the defaults.
 
-#### Material presets
+See the commented recipes for [a tree](recipes/tree.yml), [a yard of different models](recipes/yard.yml)
+and [all settings and their defaults](recipes/reference.yml). When changing a recipe,
+rebake the model and replace any saved copies. Unknown settings stop the bake.
+
+#### Part presets
 
 Choose a preset by how the geometry should simplify. For example, give the trunk
 and fine twigs separate rules even if they use the same bark texture. A preset
@@ -226,9 +231,10 @@ leaves the source material and its textures alone.
 
 ```yaml
 voxlets:
-  edges: [0.05, 0.10, 0.20]    # voxel sizes, in the model's units
+  finest: 0.05
+  levels: 3
 defaults: { preset: solid }
-tags:
+parts:
   Trunk:   { preset: wood }
   Twig.*:  { preset: twigs }
   Leaf.*:  { preset: foliage, split: 256 }
@@ -237,14 +243,14 @@ tags:
 
 | `preset` | Use it for | What happens with distance |
 | --- | --- | --- |
-| `foliage` | Separate leaves and needles | Keeps at least 80% of the area, grows surviving leaves toward 90% and switches to opaque voxels at `switch: 2`. |
+| `foliage` | Separate leaves and needles | Keeps at least 80% of the area, grows surviving leaves toward 90% and switches to opaque voxels at `switch_scale: 2`. |
 | `twigs` | Thin branches, sprigs and stems | Switches with the leaves and keeps the same 80% area limit. No growth. |
 | `wood` | Trunks, roots and thick branches | Keeps triangles with the 80% area limit. Can join a shared set later. |
 | `grass` | Grass and shrubs placed as whole patches | Each placement switches independently to compact, opaque voxels. Keeps 80% of the area without growth. |
-| `cards` | Flat cutouts such as fences | Switches to voxels with directional coverage and `solid: false` so the sheet can look thin edge-on. |
+| `cards` | Flat cutouts such as fences | Switches to voxels with directional coverage and `opaque: false` so the sheet can look thin edge-on. |
 | `stone` | Rocks and boulders | Same settings as `solid`. |
-| `solid` | Logs, mushrooms and other solid objects | Simplifies triangles without growing them. The separate `solid` checkbox controls voxel opacity. |
-| `ground` | Terrain | Keeps triangles and disables fading with `fade_out: 0`. |
+| `solid` | Logs, mushrooms and other solid objects | Simplifies triangles without growing them. The separate **Opaque voxels** checkbox controls voxel opacity. |
+| `ground` | Terrain | Keeps triangles and disables fading with `fade_scale: 0`. |
 
 Foliage, twigs and wood split at 1,024 placements. Above, `split: 256` overrides
 that for leaves. Keep wood out of a foliage rule so that branches don't swell.
@@ -257,9 +263,9 @@ Use `grass` for a patch per placement. For individual blades, increase `split`.
 - **In YAML**, explicit fields on a rule win over its preset. A rule with its
   own preset replaces the preset in `defaults` and inherits any remaining
   explicit defaults. A shared set in the default `lod` still applies unless the
-  rule supplies its own `lod` list. Supply `voxlets.edges` when using voxels.
-- **In Rust**, set `TagPolicy::preset` to `Some(MaterialPreset::Foliage)`, for
-  example. Use `MaterialPreset::Foliage.apply(&mut tag)` to replace the
+  rule supplies its own `lod` list. Supply `voxlets.finest` and `voxlets.levels` when using voxels.
+- **In Rust**, set `PartPolicy::preset` to `Some(PartPreset::Foliage)`, for
+  example. Use `PartPreset::Foliage.apply(&mut rule)` to replace the
   settings that preset supplies.
 
 #### Choose the levels yourself
@@ -282,10 +288,11 @@ In the distance, one set of voxels can replace both:
 
 ```yaml
 voxlets:
-  edges: [0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56]
-shared:
+  finest: 0.02
+  levels: 8
+shared_voxlets:
   tree: { finest: 0.16 }
-tags:
+parts:
   Trunk:  { lod: [meshlets, tree] }
   Leaves: { lod: [meshlets, voxlets, tree], keep_area: 0.8 }
   Stone:  {}
@@ -294,44 +301,46 @@ tags:
 Here, the leaves turn into their own voxels at about 26 m. At about 208 m, the whole tree turns into
 the `tree` voxels. Stones stay triangles.
 
-- **Choose any name** except `meshlets` and `voxlets`, list it under `shared`, and put it at the end of
-  each tag's `lod`. The set contains every part of the model with one of those tags.
+- **Choose any name** except `meshlets` and `voxlets`, list it under `shared_voxlets`, and put it at the end of
+  each part's `lod`. The set contains every part that names it.
 - **`finest` decides when the change happens,** in the same way as the
-  [finest size of a part](#3-choose-the-voxel-sizes). It must be one of `edges`. If a tag lists
-  `meshlets`, `voxlets` and the set, it must be at least twice the finest of all `edges`. If you
-  set `switch` for the tag or the set, divide each of the two sizes by its `switch` first.
+  [finest size of a part](#3-choose-the-voxel-sizes). It must be one of the model’s voxel sizes. If a part lists
+  `meshlets`, `voxlets` and the set, it must be at least twice `voxlets.finest`. If you
+  set `switch_scale` for the part or the set, divide each of the two sizes by its `switch_scale` first.
 - **Don't change too close to the camera.** Voxels are a slow way to draw a trunk that covers many
   pixels.
-- **`switch`, `fit`, `solid`, `keep_filled`, `compact` and `far`** work as they do for a tag, and
-  are set separately for each shared set. Set `solid: false` if thin branches have to stay visible.
+- **`switch_scale`, `density`, `opaque`, `keep_filled`, `compact` and `far_mesh`** work as they do for a part, and
+  are set separately for each shared set. Set `opaque: false` if thin branches have to stay visible.
 - **The set needs memory of its own,** on top of the voxels that the leaves already have. Baking also
   takes more GPU memory, because all of the set's parts are baked at once, even with `split`.
 
 The other settings have defaults that suit most models:
 
-| Setting for a tag | What it does | Default |
+| Setting for a part | What it does | Default |
 | --- | --- | --- |
-| `switch` | How soon to change to voxels, compared with other parts. `2` changes at half the distance, where the voxels look twice as large. | `1` |
+| `switch_scale` | How soon to change to voxels, compared with other parts. `2` changes at half the distance, where the voxels look twice as large. | `1` |
 | `keep_area` | The share of its surface that a part must keep as its triangles get simpler, from 0 to 1. Use about `0.8` for leaves, so that they don't look bare before they turn into voxels. | `0` (off) |
-| `grow` | Enlarges the leaves or needles that remain as triangles get simpler, so that a tree doesn't look bare. This is the share of the surface to aim for. Try `0.9`, but only for a tag without trunks or branches, because those can swell too. It should be higher than `keep_area`. | `0` (off) |
-| `fade_out` | How soon something drawn only as triangles fades out once it is tiny. `2` starts when it looks twice as large, and `0` never fades. | `1` |
+| `grow_to` | Enlarges the leaves or needles that remain as triangles get simpler, so that a tree doesn't look bare. This is the share of the surface to aim for. Try `0.9`, but only for a part without trunks or branches, because those can swell too. It should be higher than `keep_area`. | `0` (off) |
+| `fade_scale` | How soon something drawn only as triangles fades out once it is tiny. `2` starts when it looks twice as large, and `0` never fades. | `1` |
 | `split` | The most mesh placements in one part, such as twigs on a tree. Larger parts are divided by position so that the pieces switch separately, which draws fewer triangles close to large trees. Every piece takes CPU time in each frame, so start with about `1024`. | not divided |
 | `merge` | Whether to also save the voxels of a divided part as one set, used once all of its pieces have changed to voxels. This draws much faster from afar, but takes about as much memory again. A part that is very spread out, such as shrubs across a field, is never merged. Set it to `false` if you divide a model because it's too large for the GPU to bake at once. | `true` |
-| `fit` | `scalar`, or `directional` for flat cards that look different from each side. | `scalar` |
-| `solid` | Whether to make every voxel opaque, and leave out some of the thin ones so that light still gets through. They draw faster, take less space and flicker less. Set it to `false` if things thinner than a voxel disappear. | `true` |
-| `keep_filled` | Which opaque voxels always stay, so that rocks and trunks have no holes. The numbers say how much of a voxel must be covered when seen from one side. Lower numbers close more gaps, but can make leaves look too dense. Rocks and trunks are usually one-sided, and leaves two-sided. Use one number, such as `0.5`, for both. With `off`, any voxel can be left out. It makes no difference with `solid: false`, which leaves nothing out. | `{ one_sided: 0.5, two_sided: 0.9 }` |
+| `density` | `uniform`, or `directional` for flat cards that look different from each side. | `uniform` |
+| `opaque` | Whether to make every voxel opaque, and leave out some of the thin ones so that light still gets through. They draw faster, take less space and flicker less. Set it to `false` if things thinner than a voxel disappear. | `true` |
+| `keep_filled` | Which opaque voxels always stay, so that rocks and trunks have no holes. The numbers say how much of a voxel must be covered when seen from one side. Lower numbers close more gaps, but can make leaves look too dense. Rocks and trunks are usually one-sided, and leaves two-sided. Use one number, such as `0.5`, for both. With `off`, any voxel can be left out. It makes no difference with `opaque: false`, which leaves nothing out. | `{ one_sided: 0.5, two_sided: 0.9 }` |
 | `compact` | Whether to save the voxels in a smaller format. They then usually need half to two thirds of the memory, but their shading and density are rounded a little. | `false` |
 | `normal_weight`, `uv_weight` | How strongly to protect shading and textures while simplifying. | `0.5`, `1` |
 | `color_weight` | The same for vertex colours. With `0`, a pattern painted on a flat surface disappears. It makes no difference to leaves that each have a single colour. | `0.5` |
-| `far` | Whether the voxels join a far mesh. Parts that end in a shared set use that set's own `far`. | `true` |
+| `far_mesh` | Whether the voxels join a far mesh. Parts that end in a shared set use that set's own `far_mesh`. | `true` |
 
-A misspelled setting stops the bake with an error. So does a `bake_tag` that isn't listed. For the
+A misspelled setting stops the bake with an error. So does a `bake_part` that isn't listed. For the
 settings under `voxlets` and `meshlets`, see `VoxletSettings` and `MeshletSettings` in
 the [`lodlets` crate](rust.md).
 
 ### 3. Choose the voxel sizes
 
-List the finest size first. Each one must be twice the one before.
+Set `voxlets.finest` to the smallest width in model units and `voxlets.levels` to a count
+from 1 to 32. Each level doubles the width. For example, `finest: 0.05` with `levels: 3`
+gives widths of 0.05, 0.10 and 0.20. Leave both out if the model uses only triangles.
 
 **The finest size decides how soon a part can turn into voxels.** In an image 1080 pixels
 high with a 45° view and high [quality](#choose-a-quality), the change is halfway at about
@@ -353,7 +362,7 @@ largest voxels.
 
 ### 4. Bake it
 
-First check that every part has the tag you expect:
+First check that every part has the rule you expect:
 
 ```sh
 cargo run --release -p lodlets_cli -- bake pine.glb --dry-run
@@ -570,7 +579,7 @@ The shader can write its triangle count to a buffer, so your code doesn't have t
 The buffers can be larger than what the shader uses.
 
 **2. Describe them.** `GeneratedModel` lists the buffers, materials and copies. Give each
-material a tag, and describe the tags in a `ModelConfig`. It holds the same settings as the
+material a `part_name` and describe the parts in a `ModelConfig`. It holds the same settings as the
 YAML file.
 
 **3. Bake on a background thread.** Baking waits for the GPU many times, so it would freeze
@@ -687,7 +696,7 @@ blocky. `LOW` draws the fewest triangles and the coarsest shadows. Nearby shapes
 thin leaves and twigs can stop casting shadows.
 
 The presets save the most with opaque voxels, which are the default. Avoid
-[`solid: false`](#2-write-the-settings) for leaves, needles and grass. In a test forest, opaque
+[`opaque: false`](#2-write-the-settings) for leaves, needles and grass. In a test forest, opaque
 voxels cut frame time by 37 to 65%. With translucent voxels, switching presets saved much less time
 and sometimes none.
 
@@ -713,8 +722,8 @@ make leaves stop casting shadows. Only `LOW` raises it.
   new meshes are made in the background, and the old ones stay until then. If there isn't
   enough memory for finer ones, some of the old ones stay longer.
 
-Settings of a tag, a `LodModel` or a `LodFarGroup` multiply these. A part whose tag has
-`switch: 2` changes sooner than others at every quality.
+Settings of a part, a `LodModel` or a `LodFarGroup` multiply these. A part whose rule has
+`switch_scale: 2` changes sooner than others at every quality.
 
 ## Limit the memory for voxels
 
@@ -767,7 +776,7 @@ usual. Low hasn't been timed. To try High, run the example with `--wooded --qual
 | Below the trees (`--view pines`) | 30.1 | 18.7 | 15.0 |
 | On the path (`--view 0.61`) | 26.2 | 21.9 | 17.9 |
 
-If a model stays slow close up, raise the `switch` of its tag instead.
+If a model stays slow close up, raise the `switch_scale` of that part instead.
 
 | Baking a file with the GPU backend | Pine | Linden |
 | --- | ---: | ---: |

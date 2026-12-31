@@ -109,7 +109,7 @@ mod tests {
         },
         tasks::{block_on, futures_lite::AsyncRead},
     };
-    use lodlets::voxels::{Fit, Grid, Level, Voxels};
+    use lodlets::voxels::{Density, Grid, Level, Voxels};
     use lodlets::{StoredVoxels, ranges::RangeSource};
     use std::{
         io,
@@ -133,7 +133,7 @@ mod tests {
                 [i & 0xffffff, 0x3c00, 0x3c000000, 0x3c000000, rate, 0]
             };
             let cells = (0..grid.cells()).step_by(7).map(|i| (i, cell(i)));
-            Level::pack(grid, Fit::Scalar, cells).unwrap()
+            Level::pack(grid, Density::Uniform, cells).unwrap()
         };
         Voxels::new([id; 16], vec![level(fine), level(coarse)]).unwrap()
     }

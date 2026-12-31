@@ -1,6 +1,6 @@
 //! Read, write and stream combined models without a device.
 use glam::{UVec3, Vec3};
-use lodlets::voxels::{Fit, Grid, Level, Voxels, cluster_grid};
+use lodlets::voxels::{Density, Grid, Level, Voxels, cluster_grid};
 use lodlets::{
     ModelFile, StoredLevel, StoredVoxels,
     file::{
@@ -11,7 +11,7 @@ use lodlets::{
 };
 use std::sync::Arc;
 
-// Baked with the GPU CLI. One double-sided
+// Baked with the CPU CLI. One double-sided
 // triangle (origin, X, Y), both representations, voxel edges 0.125 and 0.25.
 const CARD: &[u8] = include_bytes!("fixtures/card.lodlets");
 
@@ -19,7 +19,7 @@ const CARD: &[u8] = include_bytes!("fixtures/card.lodlets");
 fn a_combined_bake_round_trips_without_the_gpu_crate() -> anyhow::Result<()> {
     assert_eq!(&CARD[..8], b"LODLETS\0");
     let model = ModelFile::from_bytes(CARD)?;
-    assert_eq!(model.recipe().voxlets.edges, [0.125, 0.25]);
+    assert_eq!(model.recipe().voxlets.widths(), [0.125, 0.25]);
     assert_eq!(model.recipe().defaults.lod, Some(lodlets::Use::Both.into()));
     assert_eq!(model.lods().len(), 1);
     let lod = &model.lods()[0];
@@ -87,7 +87,7 @@ fn sample(faint: bool) -> Voxels {
     let middle = cluster_grid(fine);
     let coarse = cluster_grid(middle);
     let level = |grid: Grid, ids: &[u32]| {
-        Level::pack(grid, Fit::Scalar, ids.iter().map(|&i| (i, CELL))).unwrap()
+        Level::pack(grid, Density::Uniform, ids.iter().map(|&i| (i, CELL))).unwrap()
     };
     let n = fine.cells();
     let last: &[u32] = if faint { &[] } else { &[0, 1] };
@@ -118,10 +118,10 @@ fn a_voxel_model_knows_whether_it_is_opaque() {
     // along the z axis, so it should count as translucent.
     let sheet = [[0x70e2_70e2, 0x70e2], [0x70e2_70e2, 0]];
     for (fit, [a, b], opaque) in [
-        (Fit::Scalar, [dense, 0], true),
-        (Fit::Scalar, [CELL[4], 0], false),
-        (Fit::Directional, sheet[0], true),
-        (Fit::Directional, sheet[1], false),
+        (Density::Uniform, [dense, 0], true),
+        (Density::Uniform, [CELL[4], 0], false),
+        (Density::Directional, sheet[0], true),
+        (Density::Directional, sheet[1], false),
     ] {
         let mut record = CELL;
         (record[4], record[5]) = (a, b);
@@ -130,8 +130,8 @@ fn a_voxel_model_knows_whether_it_is_opaque() {
         let mut other = CELL;
         if !opaque {
             (other[4], other[5]) = match fit {
-                Fit::Scalar => (dense, 0),
-                Fit::Directional => (sheet[0][0], sheet[0][1]),
+                Density::Uniform => (dense, 0),
+                Density::Directional => (sheet[0][0], sheet[0][1]),
             };
         }
         for compact in [false, true] {
@@ -139,7 +139,7 @@ fn a_voxel_model_knows_whether_it_is_opaque() {
             let coarse = Level::pack(cluster_grid(grid), fit, [(0, record)]).unwrap();
             let voxels = Voxels::new([7; 16], vec![fine, coarse]).unwrap();
             let model = ModelFile::from_voxels(StoredVoxels::new(&voxels, compact)).unwrap();
-            let solid = model.layout().parts[0].policy.solid;
+            let solid = model.layout().parts[0].policy.opaque;
             assert_eq!(solid, opaque, "{fit:?}, {a:x} {b:x}");
         }
     }
@@ -157,8 +157,8 @@ fn a_voxel_model_has_finite_bounds_without_reading_finer_levels() {
     let data = Voxels::new(
         [7; 16],
         vec![
-            Level::pack(fine, Fit::Scalar, [(0, CELL)]).unwrap(),
-            Level::pack(coarse, Fit::Scalar, [(42, CELL)]).unwrap(),
+            Level::pack(fine, Density::Uniform, [(0, CELL)]).unwrap(),
+            Level::pack(coarse, Density::Uniform, [(42, CELL)]).unwrap(),
         ],
     )
     .unwrap();
@@ -201,7 +201,7 @@ fn files_give_back_the_same_voxels() {
         for compact in [false, true] {
             let stored = StoredVoxels::new(&voxels, compact);
             let model = ModelFile::from_bytes(&saved(&stored)).unwrap();
-            assert_eq!(model.recipe().voxlets.edges, [0.125, 0.25, 0.5]);
+            assert_eq!(model.recipe().voxlets.widths(), [0.125, 0.25, 0.5]);
             assert_eq!(model.recipe().policy(None), model.layout().parts[0].policy);
             let back = model.voxels()[0].as_ref().unwrap();
             assert_eq!(back, &stored);
@@ -275,8 +275,8 @@ fn a_deferred_zstd_level_decodes_to_the_original_words() -> anyhow::Result<()> {
         lower: Vec3::ZERO,
         edge: 1.,
     };
-    let fine = Level::pack(grid, Fit::Scalar, (0..grid.cells()).map(|i| (i, CELL)))?;
-    let coarse = Level::pack(cluster_grid(grid), Fit::Scalar, [(0, CELL)])?;
+    let fine = Level::pack(grid, Density::Uniform, (0..grid.cells()).map(|i| (i, CELL)))?;
+    let coarse = Level::pack(cluster_grid(grid), Density::Uniform, [(0, CELL)])?;
     let voxels = Voxels::new([7; 16], vec![fine, coarse])?;
     let stored = StoredVoxels::new(&voxels, false);
     let bytes = saved(&stored);

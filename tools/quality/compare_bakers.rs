@@ -177,15 +177,15 @@ fn main() -> Result<()> {
             .filter(|(_, p)| p.policy.lod.own.voxlets())
         {
             let prepared = part.source(&model, &config)?.prepare()?;
-            let edges = config.edges(part.set.as_deref());
+            let edges = config.widths(part.set.as_deref());
             let settings = lodlets::bake::Settings {
                 samples: config.voxlets.samples_per_axis,
                 seed: config.voxlets.seed,
-                fit: part.policy.fit,
-                solid: part.policy.solid,
+                density: part.policy.density,
+                opaque: part.policy.opaque,
                 keep_filled: part.policy.keep_filled,
             };
-            for grid in lodlets::bake::aligned_grids(prepared.view().placed.bounds, edges)? {
+            for grid in lodlets::bake::aligned_grids(prepared.view().placed.bounds, &edges)? {
                 for iteration in 0..=runs {
                     let first = iteration % 2 == 0;
                     for reference in [first, !first] {

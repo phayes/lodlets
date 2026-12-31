@@ -1,6 +1,6 @@
 //! Draws a combined model as meshlets up close and voxels further away for parts with both.
 //!
-//! Run without arguments to bake a tagged bush and rock, or pass `--grow` to generate
+//! Run without arguments to bake a bush and rock, or pass `--grow` to generate
 //! a tree with a compute shader. The tree's triangles stay on the GPU throughout.
 //!
 //! ```sh

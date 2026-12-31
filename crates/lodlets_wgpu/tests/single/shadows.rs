@@ -7,7 +7,7 @@ use crate::draw::{
     Bindings, Camera, Canvas, FrameView, PreviousUniform, Targets, ViewId, ViewUniform,
 };
 use crate::voxels::{
-    bake::{Fit, GpuBaker, Material, Source, Vertex},
+    bake::{Density, GpuBaker, Material, Source, Vertex},
     draw::{ModelVoxels, VoxelSource, Voxels},
 };
 use glam::{
@@ -89,7 +89,7 @@ fn show(device: &w::Device, queue: &w::Queue, app: &mut App, plates: &[[Vertex; 
     let scene = baker.upload(&source.prepare().unwrap()).unwrap();
     // Use a directional fit to reduce light leaking through flat plates.
     let settings = crate::voxels::bake::Settings {
-        fit: Fit::Directional,
+        density: Density::Directional,
         ..Default::default()
     };
     let voxels = baker.start(&scene, &[EDGE], settings).unwrap();
@@ -100,7 +100,7 @@ fn show(device: &w::Device, queue: &w::Queue, app: &mut App, plates: &[[Vertex; 
         grouped: false,
         merges: 0,
         gradual: false,
-        solid: false,
+        opaque: false,
     };
     app.models = vec![
         ModelVoxels::new(device, &app.pipelines.voxels, [part])

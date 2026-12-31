@@ -29,8 +29,8 @@ fn main() -> anyhow::Result<()> {
         triangles: 1,
         bounds: lodlets::model::bounds(&mesh),
         vertex_colors: false,
-        tag: None,
-        mesh_tag: None,
+        part_name: None,
+        mesh_part: None,
     });
     model.scene.placements.push(Placement {
         surface: 0,
@@ -38,20 +38,21 @@ fn main() -> anyhow::Result<()> {
         color: None,
         node: 0,
         node_name: None,
-        node_tag: None,
+        node_part: None,
     });
     model.meshes.push(mesh);
     let mut config = ModelConfig::default();
     config.defaults.lod = Some(Use::Both.into());
-    config.voxlets.edges = vec![0.125, 0.25];
+    config.voxlets.finest = Some(0.125);
+    config.voxlets.levels = Some(2);
     let plan = ModelPlan::new(&model.scene, &config)?;
     print!("{}", plan.describe(&model.scene));
     let part = &plan.parts[0];
     let source = part.source(&model, &config)?.prepare()?;
     let data = source.bake(
-        config.edges(None),
+        &config.widths(None),
         Settings {
-            fit: part.policy.fit,
+            density: part.policy.density,
             ..Default::default()
         },
     )?;
@@ -70,7 +71,7 @@ fn main() -> anyhow::Result<()> {
             edge,
             low,
             high,
-            switch: part.policy.switch,
+            switch: part.policy.switch_scale,
         })],
     };
     let handoff = Handoff::new(&plan.parts, &levels);

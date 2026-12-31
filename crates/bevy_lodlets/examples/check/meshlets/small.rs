@@ -62,9 +62,9 @@ pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         let center = model.tables[0].limits.sphere.truncate();
         Ok((check.add(model), center))
     };
-    let whole = bake(&[], "fade_out: 0")?.0;
+    let whole = bake(&[], "fade_scale: 0")?.0;
     // In the last one, every copy is a part of its own.
-    let fades = format!("fade_out: {HALFWAY}");
+    let fades = format!("fade_scale: {HALFWAY}");
     let models = [
         bake(&[], &fades)?,
         bake(&[-1000.], &fades)?,

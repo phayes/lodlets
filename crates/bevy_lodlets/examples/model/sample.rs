@@ -1,4 +1,4 @@
-//! Build a tagged glTF example with a leafy bush and a rock.
+//! Build a glTF example with part names with a leafy bush and a rock.
 #[allow(dead_code)]
 #[path = "../../../lodlets/tests/glb/mod.rs"]
 mod glb;
@@ -13,8 +13,9 @@ use serde_json::json;
 /// Save these settings as `bush.lodrecipe.yml` beside `bush.glb` from [`file`].
 pub const CONFIG: &str = "\
 voxlets:
-  edges: [0.02, 0.04, 0.08, 0.16]
-tags:
+  finest: 0.02
+  levels: 4
+parts:
   Wood: { lod: [meshlets] }
   Leaf: { lod: [meshlets, voxlets], keep_area: 0.8 }
   Rock: { lod: [meshlets] }
@@ -86,7 +87,7 @@ impl Shape {
     }
 }
 
-/// Keeps wood and leaves separate so each can have its own material and tag.
+/// Keeps wood and leaves separate so each can have its own material and part name.
 fn bush() -> [Shape; 2] {
     let mut state = 7u32;
     let mut random = move || {
@@ -163,8 +164,8 @@ pub fn file() -> Vec<u8> {
         let [r, g, b] = color;
         json!({"baseColorFactor": [r, g, b, 1.], "metallicFactor": 0})
     };
-    // Wood and Leaf use bake_tag on their materials. The Rock node gets its settings
-    // by name because it matches the Rock tag in CONFIG.
+    // Wood and Leaf use bake_part on their materials. The Rock node gets its settings
+    // by name because it matches the Rock rule in CONFIG.
     glb.finish(json!({
         "scene": 0,
         "scenes": [{"nodes": [0, 1]}],
@@ -177,11 +178,11 @@ pub fn file() -> Vec<u8> {
         "textures": [{"source": 0}],
         "materials": [
             {
-                "extras": {"bake_tag": "Wood"},
+                "extras": {"bake_part": "Wood"},
                 "pbrMetallicRoughness": plain([0.16, 0.1, 0.06])
             },
             {
-                "extras": {"bake_tag": "Leaf"}, "alphaMode": "MASK", "doubleSided": true,
+                "extras": {"bake_part": "Leaf"}, "alphaMode": "MASK", "doubleSided": true,
                 "pbrMetallicRoughness": {
                     "baseColorTexture": {"index": 0}, "metallicFactor": 0
                 }

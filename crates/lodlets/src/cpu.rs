@@ -117,7 +117,7 @@ impl CpuBaker {
                 .map(|v| v.position.to_array())
                 .collect();
             let groups = self.build(input, lod, &config.meshlets, &mut positions)?;
-            hierarchy::encode(self, input, lod.grow, groups, positions)
+            hierarchy::encode(self, input, lod.grow_to, groups, positions)
         };
         #[cfg(feature = "parallel")]
         let lods = layout.lods.par_iter();
@@ -144,14 +144,14 @@ impl CpuBaker {
             }
             let prepared = part.source(model, config)?.prepare()?;
             let settings = bake::Settings {
-                fit: policy.fit,
+                density: policy.density,
                 samples: config.voxlets.samples_per_axis,
                 seed: config.voxlets.seed,
-                solid: policy.solid,
+                opaque: policy.opaque,
                 keep_filled: policy.keep_filled,
             };
-            let edges = config.edges(part.set.as_deref());
-            let voxels = bake_field(&prepared, edges, settings)?;
+            let edges = config.widths(part.set.as_deref());
+            let voxels = bake_field(&prepared, &edges, settings)?;
             ensure!(
                 voxels
                     .levels()

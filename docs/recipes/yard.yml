@@ -1,0 +1,29 @@
+# A yard with a house, a wire fence, grass and some ground.
+# Save this as `lodrecipe.yml` to use it for every model in the folder.
+
+voxlets:
+  finest: 0.05   # 5 cm, if one unit is a metre.
+  levels: 4      # 0.05, 0.10, 0.20 and 0.40.
+
+# Walls, roofs, rocks and other solid things stay triangles and get simpler with distance.
+defaults:
+  preset: solid
+
+parts:
+  Ground:
+    preset: ground          # Never fades out.
+
+  Fence_*:
+    preset: cards           # Flat cutouts. Voxels look thin from the side and see-through.
+    far_mesh: false         # Leave it out of the mesh that joins many distant models.
+
+  Grass_*:
+    preset: grass           # Each patch switches on its own.
+    switch_scale: 2         # Switch at half the usual distance.
+
+  Pebbles:
+    fade_scale: 3           # Fade out while still three times as wide on screen as usual.
+
+  "*_sign":                 # Quote a key that starts with `*`.
+    lod: [meshlets]
+    uv_weight: 4            # Protect the lettering while triangles get simpler.

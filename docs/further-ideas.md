@@ -59,11 +59,11 @@ Wood or no wood is an upstream choice: the baker bakes whatever mesh it is given
 
 ```yaml
 defaults: { edge: 0.05, rays_per_cell: 64, fit: auto, gap_keeping: 1.0, channel: 0 }
-tags:
+parts:
   leaf:  {}                                  # defaults
-  card:  { fit: directional }
-  fence: { fit: directional }
-  wood:  { channel: 1, fit: scalar, gap_keeping: 0.0 }
+  card:  { density: directional }
+  fence: { density: directional }
+  wood:  { channel: 1, density: uniform, gap_keeping: 0.0 }
 ```
 
 Option names are illustrative.

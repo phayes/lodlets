@@ -28,7 +28,7 @@ fn proxy_shaders_validate() {
 }
 
 use crate::voxels::{
-    Fit, Level, Voxels,
+    Density, Level, Voxels,
     encoding::{Encoding, Profile},
 };
 const SIZE: u32 = 16;
@@ -166,7 +166,7 @@ fn resident(d: &w::Device, packed: bool, gap: bool) -> Result<[w::Buffer; 3]> {
         };
         Level::pack(
             grid,
-            Fit::Scalar,
+            Density::Uniform,
             (0..grid.cells())
                 .filter(|&i| !cut || matches!(grid.coords(i).z, 0 | 3))
                 .map(|i| (i, [rgb, 0x3c00, 0x3c000000, 0x3c000000, 32f32.to_bits(), 0])),
@@ -384,7 +384,7 @@ fn scaled_coverage_and_opaque_reverse_depth() -> Result<()> {
     let k = std::f32::consts::LN_2 * 0.25;
     let level = Level::pack(
         grid,
-        Fit::Scalar,
+        Density::Uniform,
         (0..64).map(|i| (i, [0xff, 0x3c00, 0x3c000000, 0x3c000000, k.to_bits(), 0])),
     )?;
     let asset = Voxels::new([1; 16], vec![level])?;
@@ -476,7 +476,7 @@ fn scaled_coverage_and_opaque_reverse_depth() -> Result<()> {
 
 /// Voxels scattered through a grid, with various densities. About a third of the 4x4x4 blocks
 /// are empty, some of them next to each other. The rest are about a quarter full.
-fn scattered(grid: crate::voxels::Grid, fit: Fit) -> Result<Level> {
+fn scattered(grid: crate::voxels::Grid, fit: Density) -> Result<Level> {
     let mut state = 0x2545_f491u32;
     let mut next = || {
         state ^= state << 13;
@@ -487,9 +487,9 @@ fn scattered(grid: crate::voxels::Grid, fit: Fit) -> Result<Level> {
     let cells = (0..grid.cells()).filter_map(|i| {
         let [chosen, density] = [next(), next()];
         let own = match fit {
-            Fit::Scalar => [(0.1 + (density % 64) as f32 / 16.).to_bits(), 0],
+            Density::Uniform => [(0.1 + (density % 64) as f32 / 16.).to_bits(), 0],
             // A different density along each axis, from 0.5 to 2.
-            Fit::Directional => match density % 3 {
+            Density::Directional => match density % 3 {
                 0 => [0x3c00_3800, 0x4000],
                 1 => [0x4000_3c00, 0x3800],
                 _ => [0x3800_4000, 0x3c00],
@@ -536,7 +536,10 @@ fn coarsest_voxels_match_direct_rays() -> Result<()> {
     let mut fields = vec![2u32, 1, 3, 1];
     let mut words = Vec::new();
     let mut placed = Vec::new();
-    for (i, fit) in [Fit::Scalar, Fit::Directional].into_iter().enumerate() {
+    for (i, fit) in [Density::Uniform, Density::Directional]
+        .into_iter()
+        .enumerate()
+    {
         let fine = crate::voxels::Grid {
             lower: Vec3::new(-0.7, 0.3, 1.1),
             edge: 0.11,
@@ -556,7 +559,7 @@ fn coarsest_voxels_match_direct_rays() -> Result<()> {
         row[52..55].copy_from_slice(&fine.lower.to_array().map(f32::to_bits));
         row[55] = fine.edge.to_bits();
         row[56..59].copy_from_slice(&fine.dims.to_array());
-        row[59] = level.fit() as u32;
+        row[59] = level.density() as u32;
         row[60] = 17 + i as u32;
         fields.extend([words.len() as u32, 2]);
         words.extend_from_slice(level.words());
@@ -641,7 +644,7 @@ fn coarsest_voxels_match_direct_rays() -> Result<()> {
     while job.completed_views() < 7 {
         job.advance_batch(&mut e, 4)?;
     }
-    let mesh = job.snapshot(&mut e, paint::Fit::Quadratic, false)?;
+    let mesh = job.snapshot(&mut e, paint::Density::Quadratic, false)?;
     let frame = snapshot(&d, &mesh, 1, &mut e, 1.);
     let (counts, rgba) = readback(&d, &q, e, frame)?;
     assert_eq!((counts[1], counts[6]), (1, 0));
@@ -679,7 +682,7 @@ fn coarsest_voxels_match_direct_rays() -> Result<()> {
 #[test]
 #[ignore = "native GPU correctness only"]
 fn projection_producers_and_progressive_publication() -> Result<()> {
-    use paint::{Fit as PaintFit, Painter, Settings, Source};
+    use paint::{Density as PaintFit, Painter, Settings, Source};
     let (d, q) = open_gpu(w::Features::SUBGROUP)?;
     let tile = Tile {
         world_from_tile: Mat4::IDENTITY,
@@ -854,7 +857,7 @@ fn projected_half_transmission_and_empty_lines() -> Result<()> {
     };
     let layer = Level::pack(
         grid,
-        Fit::Scalar,
+        Density::Uniform,
         (0..grid.cells())
             .filter(|&j| {
                 let p = grid.coords(j);
@@ -977,7 +980,7 @@ fn field_bounds_drop_only_empty_rays() -> Result<()> {
     // Distinct colours reveal when a ray samples the wrong cell.
     let field = Level::pack(
         grid,
-        Fit::Scalar,
+        Density::Uniform,
         (0..grid.cells()).filter_map(|i| {
             let c = grid.coords(i);
             let occupied = inside(c, UVec3::new(1, 0, 2), UVec3::new(5, 5, 6))
@@ -1245,7 +1248,7 @@ fn painted_block(d: &w::Device, q: &w::Queue, density: f32) -> Result<()> {
         let [a, b, c] = normals;
         (i, [color, a, b, c, density.to_bits(), 0])
     });
-    let level = Level::pack(grid, Fit::Scalar, cells)?;
+    let level = Level::pack(grid, Density::Uniform, cells)?;
     let mut item = [0u32; 64];
     item[..16].copy_from_slice(&Mat4::IDENTITY.to_cols_array().map(f32::to_bits));
     item.copy_within(..16, 16);

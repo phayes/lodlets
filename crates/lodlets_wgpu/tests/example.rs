@@ -547,7 +547,7 @@ fn leaves_keep_their_look_when_they_turn_into_voxels() {
     let (device, queue) = open();
     // Allow larger differences from the triangle image because opaque voxels can leave gaps.
     for (solid, limits) in [(false, [0.08, 8., 15.]), (true, [0.12, 10., 20.])] {
-        let source = tree::bake_with((&device, &queue), &leaves(&format!("solid: {solid}")));
+        let source = tree::bake_with((&device, &queue), &leaves(&format!("opaque: {solid}")));
         let shaders = programs(&device).unwrap();
         let mut app = App::new((&device, &queue), shaders, &source.unwrap(), SIZE).unwrap();
         // At about 16 units, triangles and voxels each draw roughly half of each leaf.
@@ -586,7 +586,7 @@ fn leaves(more: &str) -> String {
 fn divided_trees_are_drawn_as_one_from_afar() {
     let (device, queue) = open();
     // Disable opaque voxels so random gaps don't shift when the pieces merge.
-    let config = leaves("split: 16, solid: false");
+    let config = leaves("split: 16, opaque: false");
     let Source::Gpu(model) = tree::bake_with((&device, &queue), &config).unwrap() else {
         panic!("the bake should stay on the GPU");
     };
@@ -986,9 +986,9 @@ fn each_pixel_of_a_leaf_is_drawn_once_while_it_changes() {
 /// At 32 units, the shared tree voxels draw about three quarters of the samples. The trunk
 /// triangles and leaf voxels draw the rest.
 const SHARED: &str = "
-voxlets: { edges: [0.02, 0.04, 0.08, 0.16, 0.32] }
-shared: { tree: { finest: 0.04 } }
-tags:
+voxlets: { finest: 0.02, levels: 5 }
+shared_voxlets: { tree: { finest: 0.04 } }
+parts:
   Wood: { lod: [meshlets, tree] }
   Leaf: { lod: [meshlets, voxlets, tree], keep_area: 0.8, split: 16 }
 ";
@@ -2406,7 +2406,7 @@ fn staged_recording_preserves_each_policy_and_refreshes_depth() {
     let (device, queue) = open();
     for policy in ["meshlets", "voxlets", "meshlets, voxlets"] {
         let config = format!(
-            "voxlets: {{ edges: [0.02,0.04,0.08] }}\ntags:\n  Wood: {{ lod: [{policy}] }}\n  Leaf: {{ lod: [{policy}] }}"
+            "voxlets: {{ finest: 0.02, levels: 3 }}\nparts:\n  Wood: {{ lod: [{policy}] }}\n  Leaf: {{ lod: [{policy}] }}"
         );
         let source = tree::bake_with((&device, &queue), &config).unwrap();
         let mut app =

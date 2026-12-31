@@ -13,7 +13,7 @@ use pecania::workgroup::gpu::{EncodedMeshlets, MeshletLists, MeshletLod};
 #[derive(Clone, Debug)]
 pub struct GpuLod {
     /// Tightly packed [`Vertex`] values indexed by the meshlets. The surface's own vertices come
-    /// first, followed by vertices added by [`Policy::grow`](lodlets::Policy::grow). Optional
+    /// first, followed by vertices added by [`Policy::grow_to`](lodlets::Policy::grow_to). Optional
     /// RGB values follow all vertices in the same order.
     pub vertices: w::Buffer,
     /// Number of vertices, including those that were added.
@@ -118,14 +118,14 @@ impl ModelBaker {
             }
             let scene = self.importer.scene(&self.voxels, source, part, config)?;
             let settings = Settings {
-                fit: part.policy.fit,
+                density: part.policy.density,
                 samples: config.voxlets.samples_per_axis,
                 seed: config.voxlets.seed,
-                solid: part.policy.solid,
+                opaque: part.policy.opaque,
                 keep_filled: part.policy.keep_filled,
             };
-            let edges = config.edges(part.set.as_deref());
-            let job = self.voxels.start(&scene, edges, settings)?;
+            let edges = config.widths(part.set.as_deref());
+            let job = self.voxels.start(&scene, &edges, settings)?;
             job.finish().map(Some)
         });
         let voxels = voxels.collect::<Result<_>>()?;

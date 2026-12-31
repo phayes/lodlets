@@ -46,16 +46,16 @@ fn batch_without_a_graphics_device() {
     };
     for (recipe, meshes, fields) in [
         ("defaults: { lod: [meshlets] }", 1, 0),
-        ("defaults: { lod: [voxlets], solid: false }", 0, 1),
+        ("defaults: { lod: [voxlets], opaque: false }", 0, 1),
         (
-            "defaults: { preset: foliage, lod: [meshlets, voxlets, tree], compact: true, solid: false }\nshared: { tree: { finest: 0.25, compact: true, solid: false } }",
+            "defaults: { preset: foliage, lod: [meshlets, voxlets, tree], compact: true, opaque: false }\nshared_voxlets: { tree: { finest: 0.25, compact: true, opaque: false } }",
             1,
             2,
         ),
     ] {
         fs::write(
             path.with_extension("lodrecipe.yml"),
-            format!("voxlets: {{ edges: [0.125, 0.25, 0.5] }}\n{recipe}\n"),
+            format!("voxlets: {{ finest: 0.125, levels: 3 }}\n{recipe}\n"),
         )
         .unwrap();
         for backend in [
@@ -95,7 +95,7 @@ fn hybrid_bakes_the_fields_on_the_device() {
     fs::write(&path, cards()).unwrap();
     fs::write(
         path.with_extension("lodrecipe.yml"),
-        "voxlets: { edges: [0.125, 0.25] }\ndefaults: { lod: [meshlets, voxlets], solid: false }",
+        "voxlets: { finest: 0.125, levels: 2 }\ndefaults: { lod: [meshlets, voxlets], opaque: false }",
     )
     .unwrap();
     let run = |backend: &str| {

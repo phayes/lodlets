@@ -1,0 +1,36 @@
+# A tree about 25 units tall, with separate objects for its trunk, twigs and leaves.
+# Save this as `oak.lodrecipe.yml` beside `oak.glb`.
+
+voxlets:
+  # Width of the smallest voxel, in the model's units. Smaller voxels let leaves stop being
+  # triangles closer to the camera. Each halving takes about four times the space.
+  finest: 0.02
+  # How many sizes to bake. Each is twice the one before: 0.02, 0.04, 0.08 … 2.56.
+  # Aim for a largest size of about a tenth of the model's height.
+  levels: 8
+
+# Voxels that replace several parts at once in the distance.
+shared_voxlets:
+  tree:            # Any name except `meshlets` and `voxlets`.
+    finest: 0.16   # Must be one of the sizes above. Larger means the switch is farther away.
+
+# For every part that no rule below matches, such as a stone at the foot of the tree.
+defaults:
+  preset: solid
+
+# Keys match the `bake_part` property, or the name of an object, mesh or material.
+# An exact name always wins. Otherwise the first matching pattern wins, so order matters.
+parts:
+  Trunk:
+    preset: wood                      # Stays triangles, and keeps its thickness.
+    lod: [meshlets, tree]             # Draw triangles first, then the whole tree as voxels.
+
+  Twig.*:                             # Matches Twig.001, Twig.002 and so on.
+    preset: twigs                     # Switches together with the leaves.
+    lod: [meshlets, voxlets, tree]    # Triangles, then its own voxels, then the whole tree.
+
+  Leaf.*:
+    preset: foliage                   # Enlarges the leaves that remain, so the tree isn't bare.
+    lod: [meshlets, voxlets, tree]
+    split: 256                        # Smaller pieces than the preset's 1024, so the near side
+                                      # can stay triangles while the far side is voxels.

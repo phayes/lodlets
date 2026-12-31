@@ -24,7 +24,7 @@ use std::{
 };
 
 /// Custom property on a node, primitive, mesh or material.
-const TAG: &str = "bake_tag";
+const BAKE_PART: &str = "bake_part";
 /// Node property that supplies the linear RGB tint for [`Placement::color`].
 const COLOR: &str = "bake_color";
 
@@ -153,7 +153,7 @@ impl SourceModel {
     ///
     /// The material colour is multiplied by the first vertex colour set (`COLOR_0`) and
     /// the node's optional `bake_color` property, an array of linear red, green and blue
-    /// values. Children inherit neither `bake_color` nor `bake_tag`. RGB values outside
+    /// values. Children inherit neither `bake_color` nor `bake_part`. RGB values outside
     /// 0 to [`MAX_COLOR`] cause an error. Values above 1 brighten
     /// the material. All-white vertex colours are omitted.
     ///
@@ -300,7 +300,7 @@ impl SourceModel {
             let glow = material.emissive_strength().unwrap_or(1.);
             let keep_uvs = name.as_ref().is_some_and(|n| config.keep_uvs.contains(n));
             let read = Material {
-                tag: tag(material.extras(), &label)?,
+                part_name: part_name(material.extras(), &label)?,
                 color: Vec4::from(pbr.base_color_factor()),
                 color_texture: image(&maps.color, colors)?,
                 normal_texture: image(&maps.normal, Pixels::Values)?,
@@ -377,8 +377,8 @@ impl SourceModel {
                 self.warnings.extend(notes);
                 scene.surfaces.push(Surface {
                     name: mesh.name().map(str::to_owned),
-                    tag: tag(primitive.extras(), label)?,
-                    mesh_tag: tag(mesh.extras(), label)?,
+                    part_name: part_name(primitive.extras(), label)?,
+                    mesh_part: part_name(mesh.extras(), label)?,
                     material: id,
                     vertex_colors: !mesh_data.colors.is_empty(),
                     triangles: mesh_data.faces.len().try_into()?,
@@ -397,7 +397,7 @@ impl SourceModel {
                     color: object.color,
                     node: object.node,
                     node_name: object.name.clone(),
-                    node_tag: object.tag.clone(),
+                    node_part: object.part_name.clone(),
                 });
             }
         }
@@ -557,7 +557,7 @@ struct Object {
     mesh: usize,
     node: usize,
     name: Option<String>,
-    tag: Option<String>,
+    part_name: Option<String>,
     color: Option<Vec3>,
     transform: Mat4,
 }
@@ -640,7 +640,7 @@ fn objects(document: &Document, raw: &Raw) -> Result<Vec<Object>> {
                 mesh: mesh.index(),
                 node: node.index(),
                 name: node.name().map(str::to_owned),
-                tag: tag(node.extras(), &label)?,
+                part_name: part_name(node.extras(), &label)?,
                 color: color(node.extras(), &label)?,
                 transform: Mat4::from(Affine3A::from_cols_array(
                     &transform.as_affine3a().to_cols_array(),
@@ -852,12 +852,18 @@ fn property(extras: &gltf::json::Extras, name: &str) -> Result<Option<serde_json
     Ok(values.get_mut(name).map(serde_json::Value::take))
 }
 
-/// Reads an optional `bake_tag`. Rejects blank strings and values of other types.
-fn tag(extras: &gltf::json::Extras, owner: &str) -> Result<Option<String>> {
-    match property(extras, TAG)? {
+/// Reads an optional `bake_part`. Rejects blank strings and values of other types.
+fn part_name(extras: &gltf::json::Extras, owner: &str) -> Result<Option<String>> {
+    ensure!(
+        property(extras, "bake_tag")?.is_none(),
+        "{owner} has an unknown property bake_tag. Use bake_part."
+    );
+    match property(extras, BAKE_PART)? {
         None => Ok(None),
-        Some(serde_json::Value::String(tag)) if !tag.trim().is_empty() => Ok(Some(tag)),
-        Some(other) => bail!("{owner} has a {TAG} that isn't a name: {other}"),
+        Some(serde_json::Value::String(part_name)) if !part_name.trim().is_empty() => {
+            Ok(Some(part_name))
+        }
+        Some(other) => bail!("{owner} has a {BAKE_PART} that isn't a name: {other}"),
     }
 }
 

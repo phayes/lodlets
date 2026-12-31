@@ -56,7 +56,7 @@ pub(super) struct Builder {
     sort: w::ComputePipeline,
     arrange: w::ComputePipeline,
     link: w::ComputePipeline,
-    fit: w::ComputePipeline,
+    density: w::ComputePipeline,
 }
 
 impl Builder {
@@ -71,7 +71,7 @@ impl Builder {
             sort: sort("main", constants),
             arrange: pipeline("arrange"),
             link: pipeline("link"),
-            fit: pipeline("fit"),
+            density: pipeline("fit"),
         }
     }
 
@@ -250,7 +250,7 @@ impl Builder {
         run(&self.link, settings(0), &buffers, all);
         for level in 0..LEVELS {
             let buffers = [leaves, (12, &plan), (13, &nodes), ranges, owners];
-            run(&self.fit, settings(level), &buffers, all);
+            run(&self.density, settings(level), &buffers, all);
         }
 
         // Each shader visits every item once.

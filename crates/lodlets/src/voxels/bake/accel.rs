@@ -397,7 +397,10 @@ fn triangle_items(vertices: &[Vertex], faces: &[[u32; 4]], first: u32) -> Items 
 }
 
 impl Prepared {
-    pub(crate) fn build(src: &Source, selection: Option<(&[Option<Fit>], Fit)>) -> Result<Self> {
+    pub(crate) fn build(
+        src: &Source,
+        selection: Option<(&[Option<Density>], Density)>,
+    ) -> Result<Self> {
         ensure!(!src.placements.is_empty(), "no placements");
         let included = |i: usize| selection.is_none_or(|(fits, _)| fits[i].is_some());
         // For a selection, validate and hash only the materials its meshes use.
@@ -497,7 +500,7 @@ impl Prepared {
         for p in &src.placements {
             let number = numbers.get(p.mesh).context("missing mesh")?;
             let scalar = selection.is_some_and(|(fits, layout)| {
-                layout == Fit::Directional && fits[p.mesh] == Some(Fit::Scalar)
+                layout == Density::Directional && fits[p.mesh] == Some(Density::Uniform)
             });
             copies.extend(number.map(|shape| Copied {
                 shape,

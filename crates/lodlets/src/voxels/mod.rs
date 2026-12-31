@@ -24,11 +24,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[repr(u32)]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Fit {
-    Scalar = 0,
+pub enum Density {
+    Uniform = 0,
     Directional = 1,
 }
-impl Fit {
+impl Density {
     pub fn stride(self) -> usize {
         5 + self as usize
     }
@@ -117,7 +117,7 @@ fn cells_in(grid: Grid, blocks: impl Iterator<Item = (u32, [u32; 2])>) -> Vec<UV
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
     grid: Grid,
-    fit: Fit,
+    density: Density,
     words: Vec<u32>,
 }
 
@@ -130,24 +130,26 @@ pub(crate) fn opaque_rate(edge: f32) -> f32 {
 }
 
 /// Checks whether every occupied cell is dense enough to count as opaque in all directions.
-/// An empty level also passes. Use the grid, fit and [`Level::words`] from the same level.
-pub(crate) fn all_opaque(grid: Grid, fit: Fit, words: &[u32]) -> bool {
+/// An empty level also passes. Use the grid, density and [`Level::words`] from the same level.
+pub(crate) fn all_opaque(grid: Grid, density: Density, words: &[u32]) -> bool {
     // Allow a 1% margin because storing densities as 16-bit floats can round them down.
     let least = 0.99 * opaque_rate(grid.edge);
     let records = &words[grid.cells() as usize / 64 * 3..];
-    records.chunks_exact(fit.stride()).all(|r| match fit {
-        Fit::Scalar => f32::from_bits(r[4]) >= least,
-        Fit::Directional => {
-            let [x, y] = pair(r[4]);
-            x.min(y).min(pair(r[5])[0]) >= least
-        }
-    })
+    records
+        .chunks_exact(density.stride())
+        .all(|r| match density {
+            Density::Uniform => f32::from_bits(r[4]) >= least,
+            Density::Directional => {
+                let [x, y] = pair(r[4]);
+                x.min(y).min(pair(r[5])[0]) >= least
+            }
+        })
 }
 
 fn pair(x: u32) -> [f32; 2] {
     [x as u16, (x >> 16) as u16].map(|v| f16::from_bits(v).to_f32())
 }
-fn valid_record(r: &[u32], fit: Fit) -> bool {
+fn valid_record(r: &[u32], density: Density) -> bool {
     let [a, b] = pair(r[1]);
     let [c, e] = pair(r[2]);
     let [f, g] = pair(r[3]);
@@ -160,12 +162,12 @@ fn valid_record(r: &[u32], fit: Fit) -> bool {
     {
         return false;
     }
-    match fit {
-        Fit::Scalar => {
+    match density {
+        Density::Uniform => {
             let k = f32::from_bits(r[4]);
             k.is_finite() && k > 0.
         }
-        Fit::Directional => {
+        Density::Directional => {
             let [x, y] = pair(r[4]);
             let z = pair(r[5])[0];
             [x, y, z].into_iter().all(|v| v.is_finite() && v >= 0.) && x + y + z > 0.
@@ -176,7 +178,7 @@ impl Level {
     /// The caller emits only nonempty cells in strictly increasing Grid::index order.
     pub fn pack(
         grid: Grid,
-        fit: Fit,
+        density: Density,
         cells: impl IntoIterator<Item = (u32, [u32; 6])>,
     ) -> Result<Self> {
         grid.validate()?;
@@ -185,13 +187,13 @@ impl Level {
         for (idx, record) in cells {
             if idx >= grid.cells()
                 || previous.is_some_and(|p| p >= idx)
-                || !valid_record(&record, fit)
+                || !valid_record(&record, density)
             {
                 return Err(Error::Invalid("unsorted, unrepresentable or invalid cell"));
             }
             previous = Some(idx);
             words[(idx / 64 * 3 + idx / 32 % 2) as usize] |= 1 << (idx % 32);
-            words.extend_from_slice(&record[..fit.stride()]);
+            words.extend_from_slice(&record[..density.stride()]);
         }
         let headers = &mut words[..grid.cells() as usize / 64 * 3];
         let mut off = 0;
@@ -200,21 +202,29 @@ impl Level {
             off += block[0].count_ones() + block[1].count_ones();
         }
         jumps::store(headers, grid.dims / 4);
-        Ok(Self { grid, fit, words })
+        Ok(Self {
+            grid,
+            density,
+            words,
+        })
     }
-    /// Rebuilds a level from [`Level::words`] and its original grid and fit.
+    /// Rebuilds a level from [`Level::words`] and its original grid and density.
     /// Returns an error if the grid or the resulting level is invalid.
-    pub fn from_words(grid: Grid, fit: Fit, words: Vec<u32>) -> Result<Self> {
+    pub fn from_words(grid: Grid, density: Density, words: Vec<u32>) -> Result<Self> {
         grid.validate()?;
-        let level = Self { grid, fit, words };
+        let level = Self {
+            grid,
+            density,
+            words,
+        };
         level.validate()?;
         Ok(level)
     }
     pub fn grid(&self) -> Grid {
         self.grid
     }
-    pub fn fit(&self) -> Fit {
-        self.fit
+    pub fn density(&self) -> Density {
+        self.density
     }
     /// The voxels in the format that the shaders read.
     ///
@@ -230,7 +240,7 @@ impl Level {
         self.words.len() * 4
     }
     pub fn occupied(&self) -> usize {
-        (self.words.len() - self.header()) / self.fit.stride()
+        (self.words.len() - self.header()) / self.density.stride()
     }
     /// Return occupied cell coordinates in ascending [`Grid::index`] order.
     pub fn occupied_cells(&self) -> Vec<UVec3> {
@@ -251,13 +261,13 @@ impl Level {
         if mask & bit == 0 {
             return None;
         }
-        let stride = self.fit.stride();
+        let stride = self.density.stride();
         let start = self.header() + (h[2] + (mask & (bit - 1)).count_ones()) as usize * stride;
         Some(&self.words[start..start + stride])
     }
     pub fn rate(&self, c: UVec3, unit_dir: Vec3) -> f32 {
         let Some(r) = self.record(c) else { return 0. };
-        if self.fit == Fit::Scalar {
+        if self.density == Density::Uniform {
             return f32::from_bits(r[4]);
         }
         let [x, y] = pair(r[4]);
@@ -281,10 +291,10 @@ impl Level {
         if headers != self.words[..header] {
             return Err(Error::Invalid("bad jump over empty blocks"));
         }
-        if self.words.len() != header + count as usize * self.fit.stride()
+        if self.words.len() != header + count as usize * self.density.stride()
             || !self.words[header..]
-                .chunks_exact(self.fit.stride())
-                .all(|r| valid_record(r, self.fit))
+                .chunks_exact(self.density.stride())
+                .all(|r| valid_record(r, self.density))
         {
             return Err(Error::Invalid("invalid payload"));
         }
@@ -302,12 +312,12 @@ pub struct Voxels {
 impl Voxels {
     /// Pass a fingerprint that identifies the model and how it was baked, and the levels, finest
     /// first. The grid of each level after the first must be the [`cluster_grid`] of the one
-    /// before it, and all levels must have the same [`Fit`]. Returns an error otherwise, and for
+    /// before it, and all levels must have the same [`Density`]. Returns an error otherwise, and for
     /// fewer than one or more than [`MAX_LEVELS`] levels.
     pub fn new(source: [u8; 16], levels: Vec<Level>) -> Result<Self> {
         let aligned = levels.windows(2).all(|pair| {
             let [fine, coarse] = [&pair[0], &pair[1]];
-            coarse.grid() == cluster_grid(fine.grid()) && coarse.fit() == fine.fit()
+            coarse.grid() == cluster_grid(fine.grid()) && coarse.density() == fine.density()
         });
         if !(1..=MAX_LEVELS).contains(&levels.len()) || !aligned {
             return Err(Error::Invalid("expected aligned 2:1 mip levels"));
@@ -345,7 +355,7 @@ mod tests {
             lower: Vec3::new(-1., -2., 0.),
         };
         let ids = [0, 2, 31, 32, 34, 63, 128, 255, 511];
-        let l = Level::pack(g, Fit::Scalar, ids.map(|i| (i, word((i + 1) as f32)))).unwrap();
+        let l = Level::pack(g, Density::Uniform, ids.map(|i| (i, word((i + 1) as f32)))).unwrap();
         assert_eq!(l.occupied(), ids.len());
         assert_eq!(l.byte_len(), 8 * 12 + 9 * 20);
         for idx in 0..512 {
@@ -362,18 +372,18 @@ mod tests {
         }
         assert_eq!(l.rate(UVec3::new(16, 0, 0), Vec3::X), 0.);
         assert_eq!(l.record(UVec3::new(3, 3, 1)).unwrap()[4], 32f32.to_bits());
-        assert!(Level::pack(g, Fit::Scalar, [(1, word(1.)), (1, word(2.))]).is_err());
+        assert!(Level::pack(g, Density::Uniform, [(1, word(1.)), (1, word(2.))]).is_err());
     }
     #[test]
     fn rejects_invalid_size_and_nonphysical_values() {
         let g = Grid::covering(Vec3::ZERO, Vec3::X, 0.25).unwrap();
         for rate in [0., -0.1, f32::INFINITY, f32::NAN] {
-            assert!(Level::pack(g, Fit::Scalar, [(0, word(rate))]).is_err());
+            assert!(Level::pack(g, Density::Uniform, [(0, word(rate))]).is_err());
         }
         let mut bad = word(1.);
         bad[1] = 0x0000_7c00;
-        assert!(Level::pack(g, Fit::Scalar, [(0, bad)]).is_err());
-        assert!(Level::pack(g, Fit::Scalar, [(g.cells(), word(1.))]).is_err());
+        assert!(Level::pack(g, Density::Uniform, [(0, bad)]).is_err());
+        assert!(Level::pack(g, Density::Uniform, [(g.cells(), word(1.))]).is_err());
         assert!(
             Grid {
                 dims: UVec3::splat(u32::MAX - 3),

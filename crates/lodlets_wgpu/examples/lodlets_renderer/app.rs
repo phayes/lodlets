@@ -117,7 +117,7 @@ type StageCallback<'a> =
     &'a mut (dyn FnMut(lodlets_wgpu::draw::Stage, &Screen, &mut w::CommandEncoder) + 'a);
 
 impl App {
-    /// Draws copies of one model. Its leaves are the materials with the tag `Leaf`. Pass the
+    /// Draws copies of one model. Its leaves are the materials with the part name `Leaf`. Pass the
     /// shaders from [`programs`].
     pub fn new(
         (device, queue): (&w::Device, &w::Queue),
@@ -151,8 +151,8 @@ impl App {
 
         let layout: &ModelLayout = source.layout();
         let leaves = model.materials.iter().map(|&material| {
-            let tag = &layout.scene.materials[material].tag;
-            tag.as_deref() == Some("Leaf")
+            let part = &layout.scene.materials[material].part_name;
+            part.as_deref() == Some("Leaf")
         });
 
         let screen = Screen::new(device, size);

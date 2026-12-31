@@ -4,14 +4,14 @@ use bevy::camera::Viewport;
 use bevy_lodlets::{LodQuality, ViewQuality};
 use std::ops::Range;
 
-const EDGES: &str = "voxlets: { edges: [0.025, 0.05, 0.1] }";
+const EDGES: &str = "voxlets: { finest: 0.025, levels: 3 }";
 /// Width of the finest voxel in pixels when voxels take half the samples in these views.
 const SWITCH: f32 = 2.;
 const SEED: u32 = 0x5a17_93c1;
 
 /// Sets `lod` and `switch` for all parts. Supply the `lod` names in order, separated by commas.
 pub(super) fn settings(lod: &str) -> String {
-    format!("{EDGES}\ndefaults: {{ lod: [{lod}], switch: {SWITCH} }}")
+    format!("{EDGES}\ndefaults: {{ lod: [{lod}], switch_scale: {SWITCH} }}")
 }
 
 pub(super) fn film(
@@ -370,9 +370,9 @@ fn parts(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     // Keep cards separate so we can tell which ones use voxels.
     let config = format!(
         "{EDGES}\n\
-         defaults: {{ lod: [meshlets, voxlets], split: 1, merge: false, switch: 1.5, \
-         fit: directional }}\n\
-         tags: {{ Pole: {{ lod: [meshlets] }} }}"
+         defaults: {{ lod: [meshlets, voxlets], split: 1, merge: false, switch_scale: 1.5, \
+         density: directional }}\n\
+         parts: {{ Pole: {{ lod: [meshlets] }} }}"
     );
     let config = ModelConfig::from_yaml(&config)?;
     let source = baker.importer().upload(&model)?.finish()?;
@@ -434,7 +434,7 @@ fn many_parts(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     // At the transition midpoint, a voxel spans 2.5% of a one-unit view's width. Keep rocks
     // separate for pixel-by-pixel comparisons.
     let config = format!(
-        "{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], split: 1, merge: false, switch: {} }}",
+        "{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], split: 1, merge: false, switch_scale: {} }}",
         0.025 * SIDE as f32
     );
     let model = subject.bake_with(baker, &config)?;

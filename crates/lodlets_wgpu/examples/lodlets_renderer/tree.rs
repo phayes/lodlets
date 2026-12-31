@@ -14,8 +14,8 @@ use wgpu as w;
 const PIXELS: u32 = 64;
 /// The trunk and branches stay triangles, and the leaves turn into voxels.
 pub const CONFIG: &str = "
-voxlets: { edges: [0.02, 0.04, 0.08, 0.16, 0.32] }
-tags:
+voxlets: { finest: 0.02, levels: 5 }
+parts:
   Wood: { lod: [meshlets] }
   Leaf: { lod: [meshlets, voxlets], keep_area: 0.8 }
 ";
@@ -34,26 +34,32 @@ pub fn bake_split(gpu: (&w::Device, &w::Queue), twigs: Option<u32>) -> Result<So
 }
 
 /// Bakes the same tree as [`bake`] with custom YAML settings. Start from [`CONFIG`].
-pub fn bake_with((device, queue): (&w::Device, &w::Queue), config: &str) -> Result<Source> {
-    let config = ModelConfig::from_yaml(config)?;
-    let baker = ModelBaker::new(device, queue)?;
-    let source = baker.importer().upload(&tree())?.finish()?;
-    let plan = ModelPlan::new(&source.scene, &config)?;
-    Ok(Source::Gpu(baker.bake(&source, &plan, &config)?))
+pub fn bake_with(gpu: (&w::Device, &w::Queue), config: &str) -> Result<Source> {
+    bake_config(gpu, &ModelConfig::from_yaml(config)?)
 }
 
-/// Returns a tree that is about 5 units high. Its trunk has the tag `Wood`, and its leaves have
-/// the tag `Leaf`.
+pub fn bake_config(
+    (device, queue): (&w::Device, &w::Queue),
+    config: &ModelConfig,
+) -> Result<Source> {
+    let baker = ModelBaker::new(device, queue)?;
+    let source = baker.importer().upload(&tree())?.finish()?;
+    let plan = ModelPlan::new(&source.scene, config)?;
+    Ok(Source::Gpu(baker.bake(&source, &plan, config)?))
+}
+
+/// Returns a tree that is about 5 units high. Its trunk has the part name `Wood`, and its leaves have
+/// the part name `Leaf`.
 pub fn tree() -> SourceModel {
     let mut model = SourceModel::default();
     model.scene.materials = vec![
         Material {
-            tag: Some("Wood".into()),
+            part_name: Some("Wood".into()),
             color: Vec3::new(0.24, 0.15, 0.09).extend(1.),
             ..Default::default()
         },
         Material {
-            tag: Some("Leaf".into()),
+            part_name: Some("Leaf".into()),
             color_texture: Some(0),
             cutoff: Some(0.5),
             double_sided: true,
@@ -104,13 +110,13 @@ fn add(model: &mut SourceModel, name: &str, mesh: Mesh, places: &[Mat4]) {
         color: None,
         node: surface,
         node_name: Some(name.into()),
-        node_tag: None,
+        node_part: None,
     });
     model.scene.placements.extend(places);
     model.scene.surfaces.push(Surface {
         name: Some(name.into()),
-        tag: None,
-        mesh_tag: None,
+        part_name: None,
+        mesh_part: None,
         material: mesh.material,
         vertex_colors: !mesh.colors.is_empty(),
         triangles: mesh.faces.len() as u32,

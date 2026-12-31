@@ -6,13 +6,13 @@ mod cpu;
 mod keep;
 mod options;
 pub use crate::Vertex;
-pub use crate::voxels::{Fit, Grid, Level, MAX_LEVELS, Voxels, encoding::Profile};
+pub use crate::voxels::{Density, Grid, Level, MAX_LEVELS, Voxels, encoding::Profile};
 pub use accel::{Prepared, PreparedView};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 pub use keep::KeepFilled;
-pub use options::{BakeOptions, BakePlan, BakeTags, TagOptions};
+pub use options::{BakeOptions, BakeParts, BakePlan, PartOptions};
 use twox_hash::XxHash3_128;
 
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -130,7 +130,7 @@ pub struct Placement {
     pub color: Option<Vec3>,
 }
 /// A set of meshes with indexed materials and object-space placements.
-/// Mesh and material names have no meaning to the baker. Use [`BakeTags`]
+/// Mesh and material names have no meaning to the baker. Use [`BakeParts`]
 /// to apply project-specific inclusion and fitting rules.
 pub struct Source {
     pub materials: Vec<Material>,
@@ -161,25 +161,25 @@ impl Source {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    pub fit: Fit,
+    pub density: Density,
     /// Strata per axis. Each cell has 3 × samples² coverage samples.
     pub samples: u32,
     pub seed: u32,
     /// Whether to make every voxel opaque and leave out some of the thin ones, chosen at random.
     /// This draws faster, takes less space and flickers less, but looks coarser up close.
     /// A thin object that is only a few voxels wide can disappear.
-    pub solid: bool,
+    pub opaque: bool,
     /// Protects voxels from random removal based on how much of each voxel is covered.
-    /// Lower shares keep more voxels. Has no effect when [`Self::solid`] is false.
+    /// Lower shares keep more voxels. Has no effect when [`Self::opaque`] is false.
     pub keep_filled: KeepFilled,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            fit: Fit::Scalar,
+            density: Density::Uniform,
             samples: 8,
             seed: 1,
-            solid: false,
+            opaque: false,
             keep_filled: KeepFilled::default(),
         }
     }
@@ -195,7 +195,7 @@ impl Settings {
             self.keep_filled.is_valid(),
             "the shares of keep_filled must be from 0 to 1"
         );
-        if self.fit == Fit::Directional {
+        if self.density == Density::Directional {
             let peak = (2. * (self.samples * self.samples) as f32).ln() / grid.edge;
             ensure!(peak <= 65504., "extinction would overflow half precision");
         }
@@ -274,7 +274,7 @@ impl Prepared {
         let mut key = XxHash3_128::new();
         key.write(b"bevy_voxlets/bake/5");
         key.write(&self.hash);
-        for word in [s.fit as u32, s.samples, s.seed, s.solid.into()]
+        for word in [s.density as u32, s.samples, s.seed, s.opaque.into()]
             .into_iter()
             .chain(s.keep_filled.limits().map(f32::to_bits))
             .chain(edges.iter().map(|e| e.to_bits()))
@@ -287,13 +287,13 @@ impl Prepared {
         ensure!(ids.len() == cells.len(), "incomplete bake result");
         let seed = s.solid_seed(grid);
         let cells = ids.iter().zip(cells).map(|(&id, &cell)| {
-            let record = match s.solid {
-                true => cpu::solid(grid, s.fit, seed, id, cell),
+            let record = match s.opaque {
+                true => cpu::solid(grid, s.density, seed, id, cell),
                 false => cell.record,
             };
             (id, record)
         });
         let filled = cells.filter(|(_, w)| w[4] != 0 || w[5] != 0);
-        Ok(Level::pack(grid, s.fit, filled)?)
+        Ok(Level::pack(grid, s.density, filled)?)
     }
 }

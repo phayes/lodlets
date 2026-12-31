@@ -70,7 +70,7 @@ in size with distance.
 
 ```sh
 cargo run --release -p lodlets_wgpu --example still_objects -- --counts 100000 --view above \
-  --lights 0 --passes 1 --motion still --shared 0.16 --coarser 3
+  --lights 0 --passes 1 --motion still --shared-voxlets 0.16 --coarser 3
 ```
 
 Add `--far 2 --group 128 --far-switch 2.5` for the far meshes. Leave out `--shared` and `--coarser` for

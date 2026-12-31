@@ -179,7 +179,7 @@ fn trace_finds_cells_at_nonzero_offsets() {
     };
     let level = Level::pack(
         grid,
-        Fit::Scalar,
+        Density::Uniform,
         [(0, [0, 0x3c00, 0x3c000000, 0x3c000000, 80f32.to_bits(), 0])],
     )
     .unwrap();

@@ -1,4 +1,4 @@
-//! Matches tags to settings and divides a model into parts.
+//! Matches parts to settings and divides a model into parts.
 use crate::voxels::bake::Source;
 use crate::{
     Material, ModelConfig, ModelScene, Policy, SourceModel, Use, VOXEL_ROUGHNESS, model::label,
@@ -10,28 +10,28 @@ use std::{
     fmt,
 };
 
-/// Where a placement's tag came from, in order of priority.
+/// Where a placement's part name came from, in order of priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TagOrigin {
-    /// `bake_tag` on the scene object.
+pub enum PartOrigin {
+    /// `bake_part` on the scene object.
     Object,
-    /// `bake_tag` on a primitive, the triangles in a mesh that share a material.
+    /// `bake_part` on a primitive, the triangles in a mesh that share a material.
     Primitive,
-    /// `bake_tag` on the mesh.
+    /// `bake_part` on the mesh.
     Mesh,
-    /// `bake_tag` on the material.
+    /// `bake_part` on the material.
     Material,
-    /// The object's name matches a tag in the settings.
+    /// The object's name matches a rule in the settings.
     ObjectName,
-    /// The mesh's name matches a tag in the settings.
+    /// The mesh's name matches a rule in the settings.
     MeshName,
-    /// The material's name matches a tag in the settings.
+    /// The material's name matches a rule in the settings.
     MaterialName,
     /// Nothing matched, so the part uses the default settings.
     Default,
 }
 
-impl fmt::Display for TagOrigin {
+impl fmt::Display for PartOrigin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Object => "object property",
@@ -50,8 +50,8 @@ impl fmt::Display for TagOrigin {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
-    /// `None` for placements without a tag.
-    pub tag: Option<String>,
+    /// `None` for placements without a part name.
+    pub part_name: Option<String>,
     pub policy: Policy,
     /// Positions in [`ModelScene::placements`], in increasing order.
     pub placements: Vec<usize>,
@@ -60,7 +60,7 @@ pub struct Part {
     /// A merged copy repeats its pieces' placements as voxels. It takes over once all pieces use
     /// only voxels. A shared set can include both the merged copy and its pieces.
     pub merges: usize,
-    /// Name in [`ModelConfig::shared`] if this part is a shared set. Its voxels gradually replace
+    /// Name in [`ModelConfig::shared_voxlets`] if this part is a shared set. Its voxels gradually replace
     /// the next `merges` parts, including any triangles.
     pub set: Option<String>,
 }
@@ -70,21 +70,21 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelPlan {
     pub parts: Vec<Part>,
-    /// Where each placement's tag came from, matching [`ModelScene::placements`].
-    pub origins: Vec<TagOrigin>,
+    /// Where each placement's part name came from, matching [`ModelScene::placements`].
+    pub origins: Vec<PartOrigin>,
 }
 
 impl ModelPlan {
-    /// Looks for `bake_tag` on the node, primitive, mesh and material, in that order.
-    /// If none has a tag, checks names for an exact match in node, mesh, material order.
+    /// Looks for `bake_part` on the node, primitive, mesh and material, in that order.
+    /// If none has a part name, checks names for an exact match in node, mesh, material order.
     /// If no name matches exactly, the first matching glob in the recipe wins.
     ///
-    /// Returns an error for invalid settings, an unknown explicit tag or missing voxel
+    /// Returns an error for invalid settings, an unknown explicit part name or missing voxel
     /// sizes when a part needs voxels. Invalid surface or material indices panic.
     pub fn new(scene: &ModelScene, config: &ModelConfig) -> Result<Self> {
         config.validate()?;
 
-        // Group placements by tag. Untagged placements form a group of their own.
+        // Group placements by part name. Placements without a rule form a group of their own.
         let mut groups = BTreeMap::<Option<String>, Vec<usize>>::new();
         let mut origins = Vec::with_capacity(scene.placements.len());
         let rules = config.rules();
@@ -92,7 +92,7 @@ impl ModelPlan {
             let matched = rules.resolve(scene, id);
             if let Assignment::Missing { value, origin } = matched {
                 anyhow::bail!(
-                    "{} has the tag \"{value}\" ({origin}), which isn't in the settings",
+                    "{} specifies bake_part \"{value}\" ({origin}), which isn't in the settings",
                     label("object", placement.node, placement.node_name.as_deref())
                 );
             }
@@ -105,10 +105,10 @@ impl ModelPlan {
 
         // Group parts by shared set, starting with those that belong to none.
         let mut sets = BTreeMap::<Option<String>, Vec<Part>>::new();
-        for (tag, placements) in groups {
-            let policy = config.policy(tag.as_deref());
+        for (part_name, placements) in groups {
+            let policy = config.policy(part_name.as_deref());
             let parts = sets.entry(policy.lod.shared.clone()).or_default();
-            Self::divide_group(scene, config, (tag, policy, placements), parts);
+            Self::divide_group(scene, config, (part_name, policy, placements), parts);
         }
 
         // Each set must directly precede the parts counted by `merges`.
@@ -119,8 +119,8 @@ impl ModelPlan {
                 let mut placements: Vec<_> = single.flat_map(|p| &p.placements).copied().collect();
                 placements.sort_unstable();
                 parts.push(Part {
-                    tag: None,
-                    policy: config.shared[&name].policy(),
+                    part_name: None,
+                    policy: config.shared_voxlets[&name].policy(),
                     placements,
                     merges: members.len(),
                     set: Some(name),
@@ -131,24 +131,24 @@ impl ModelPlan {
 
         if let Some(part) = parts.iter().find(|p| p.policy.lod.own.voxlets()) {
             ensure!(
-                !config.voxlets.edges.is_empty(),
-                "{} needs voxels. Set voxlets.edges to the voxel sizes, finest first",
+                config.voxlets.finest.is_some(),
+                "{} needs voxels. Set voxlets.finest and voxlets.levels",
                 part.label()
             );
         }
         Ok(Self { parts, origins })
     }
 
-    /// Adds one tag's placements to `parts`. If they exceed the limit, split them into smaller
+    /// Adds one rule's placements to `parts`. If they exceed the limit, split them into smaller
     /// groups of nearby placements.
     fn divide_group(
         scene: &ModelScene,
         config: &ModelConfig,
-        (tag, policy, placements): (Option<String>, Policy, Vec<usize>),
+        (part_name, policy, placements): (Option<String>, Policy, Vec<usize>),
         parts: &mut Vec<Part>,
     ) {
         let part = |policy, placements, merges| Part {
-            tag: tag.clone(),
+            part_name: part_name.clone(),
             policy,
             placements,
             merges,
@@ -180,7 +180,7 @@ impl ModelPlan {
         parts.extend(pieces.map(|piece| part(policy.clone(), piece, 0)));
     }
 
-    /// Lists each part's tag, its source, placement and triangle counts, and how it draws.
+    /// Lists each part's name, its source, placement and triangle counts, and how it draws.
     /// Pass the scene used to make this plan. Mismatched indices can panic.
     pub fn describe(&self, scene: &ModelScene) -> String {
         let mut text = String::new();
@@ -241,9 +241,9 @@ fn compact(
     policy: &Policy,
     config: &ModelConfig,
 ) -> bool {
-    // Maximum span in finest voxels when `switch` is 1.
+    // Maximum span in finest voxels when `switch_scale` is 1.
     const LONGEST: f32 = 1024.;
-    let Some(&edge) = config.voxlets.edges.first() else {
+    let Some(edge) = config.voxlets.finest else {
         return false;
     };
 
@@ -260,7 +260,7 @@ fn compact(
         }
     }
 
-    (high - low).max_element() * policy.switch <= LONGEST * edge
+    (high - low).max_element() * policy.switch_scale <= LONGEST * edge
         && crate::voxels::Grid::covering(low, high, edge).is_ok()
 }
 
@@ -290,10 +290,10 @@ fn lost_as_voxels(material: &Material) -> Vec<&'static str> {
 
 impl Part {
     fn label(&self) -> String {
-        match (&self.set, &self.tag) {
+        match (&self.set, &self.part_name) {
             (Some(set), _) => format!("shared voxels \"{set}\""),
-            (None, Some(tag)) => format!("part \"{tag}\""),
-            (None, None) => "untagged part".into(),
+            (None, Some(part_name)) => format!("part \"{part_name}\""),
+            (None, None) => "part without a rule".into(),
         }
     }
 
@@ -364,12 +364,12 @@ pub enum Assignment<'a> {
     Defaults,
     Missing {
         value: &'a str,
-        origin: TagOrigin,
+        origin: PartOrigin,
     },
     Rule {
         key: &'a str,
         value: &'a str,
-        origin: TagOrigin,
+        origin: PartOrigin,
     },
 }
 
@@ -382,44 +382,44 @@ impl<'a> Assignment<'a> {
         }
     }
 
-    /// Which property or name was used, or [`TagOrigin::Default`] for untagged geometry.
-    pub fn origin(self) -> TagOrigin {
+    /// Which property or name was used, or [`PartOrigin::Default`] when no rule matches.
+    pub fn origin(self) -> PartOrigin {
         match self {
             Self::Rule { origin, .. } | Self::Missing { origin, .. } => origin,
-            Self::Defaults => TagOrigin::Default,
+            Self::Defaults => PartOrigin::Default,
         }
     }
 }
 
 /// Compile the patterns once for a whole model, including when a recipe is
 /// incomplete and an editor needs to explain why planning failed.
-pub struct TagRules<'a> {
+pub struct PartRules<'a> {
     config: &'a ModelConfig,
     globs: Vec<(&'a str, glob::Pattern)>,
 }
 
 impl ModelConfig {
-    /// Prepares the same tag lookup used by [`ModelPlan::new`].
-    pub fn rules(&self) -> TagRules<'_> {
+    /// Prepares the same part name lookup used by [`ModelPlan::new`].
+    pub fn rules(&self) -> PartRules<'_> {
         let globs = self
-            .tags
+            .parts
             .keys()
             .filter(|k| k.contains(['*', '?', '[']))
             // An unmatched bracket in an existing asset name is still a valid literal.
             .filter_map(|k| Some((k.as_str(), glob::Pattern::new(k).ok()?)))
             .collect();
-        TagRules {
+        PartRules {
             config: self,
             globs,
         }
     }
 }
 
-impl<'a> TagRules<'a> {
+impl<'a> PartRules<'a> {
     /// Returns the winning key for a single name or property.
     pub fn matching(&self, value: &str) -> Option<&'a str> {
         self.config
-            .tags
+            .parts
             .get_key_value(value)
             .map(|(k, _)| k.as_str())
             .or_else(|| {
@@ -437,10 +437,10 @@ impl<'a> TagRules<'a> {
         let mesh = &scene.surfaces[p.surface];
         let mat = &scene.materials[mesh.material];
         for (property, origin) in [
-            (&p.node_tag, TagOrigin::Object),
-            (&mesh.tag, TagOrigin::Primitive),
-            (&mesh.mesh_tag, TagOrigin::Mesh),
-            (&mat.tag, TagOrigin::Material),
+            (&p.node_part, PartOrigin::Object),
+            (&mesh.part_name, PartOrigin::Primitive),
+            (&mesh.mesh_part, PartOrigin::Mesh),
+            (&mat.part_name, PartOrigin::Material),
         ] {
             if let Some(value) = property {
                 return match self.matching(value) {
@@ -450,15 +450,15 @@ impl<'a> TagRules<'a> {
             }
         }
         let fields = [
-            (&p.node_name, TagOrigin::ObjectName),
-            (&mesh.name, TagOrigin::MeshName),
-            (&mat.name, TagOrigin::MaterialName),
+            (&p.node_name, PartOrigin::ObjectName),
+            (&mesh.name, PartOrigin::MeshName),
+            (&mat.name, PartOrigin::MaterialName),
         ];
         let names = fields
             .into_iter()
             .filter_map(|(s, origin)| Some((s.as_deref()?, origin)));
         for (value, origin) in names.clone() {
-            if self.config.tags.contains_key(value) {
+            if self.config.parts.contains_key(value) {
                 return Assignment::Rule {
                     key: value,
                     value,

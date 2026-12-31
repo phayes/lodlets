@@ -140,7 +140,7 @@ impl Scene {
 /// A material for the shader, and whether rays always stop at it.
 pub(super) struct Finish {
     pub surface: Surface,
-    pub solid: bool,
+    pub opaque: bool,
 }
 
 impl GpuScene {
@@ -184,7 +184,10 @@ impl GpuBaker {
             let solid = shared.rays.is_some()
                 && surface.flags & 1 != 0
                 && (surface.cutoff == 0. || texels.iter().all(|t| t.rgba.w >= surface.cutoff));
-            Finish { surface, solid }
+            Finish {
+                surface,
+                opaque: solid,
+            }
         });
         shared.scene(
             source.shapes,
@@ -318,7 +321,7 @@ fn finish(m: &GpuMaterial, texels: &w::Buffer) -> Result<Finish> {
             m.double_sided,
             m.wrap,
         ),
-        solid: m.double_sided && m.cutoff == 0.,
+        opaque: m.double_sided && m.cutoff == 0.,
     })
 }
 

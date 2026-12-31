@@ -7,9 +7,9 @@ use std::{slice, sync::Arc};
 use twox_hash::XxHash3_128;
 
 const SETTINGS: &str = "
-voxlets: { edges: [0.1, 0.2] }
+voxlets: { finest: 0.1, levels: 2 }
 meshlets: { max_vertices: 64, max_triangles: 32, group_size: 4 }
-tags:
+parts:
   Wood: { keep_area: 0.5 }
   Leaf: { lod: [meshlets, voxlets], split: 1 }
 ";
@@ -312,10 +312,10 @@ fn leaves_grow(colored: bool) {
         .placements
         .push(model.scene.placements[0].clone());
     for (placement, tag) in model.scene.placements.iter_mut().zip(["Plain", "Full"]) {
-        placement.node_tag = Some(tag.into());
+        placement.node_part = Some(tag.into());
     }
     let config = "meshlets: { max_vertices: 64, max_triangles: 32, group_size: 4 }
-tags: { Plain: {}, Full: { grow: 0.9 } }";
+parts: { Plain: {}, Full: { grow_to: 0.9 } }";
     let config = ModelConfig::from_yaml(config).unwrap();
     let source = baker.importer().upload(&model).unwrap().finish().unwrap();
     let baked = bake(&baker, &source, &config);
@@ -324,7 +324,7 @@ tags: { Plain: {}, Full: { grow: 0.9 } }";
     // Compare the area of the coarsest version of each tree.
     let tree = |model: &GpuModel, grow: f32| {
         let lods = &model.layout.lods;
-        let mesh = |m: &ModelMesh| lods[m.lod].grow == grow;
+        let mesh = |m: &ModelMesh| lods[m.lod].grow_to == grow;
         let mesh = model.layout.meshes.iter().position(mesh).unwrap();
         Drawn::new(&device, &queue, model, mesh)
     };
@@ -350,7 +350,7 @@ tags: { Plain: {}, Full: { grow: 0.9 } }";
             .layout
             .lods
             .iter()
-            .position(|l| l.grow == grow)
+            .position(|l| l.grow_to == grow)
             .unwrap()
     };
     let [plain, grown] = [0., 0.9].map(|grow| &baked.lods[lod(grow)]);
@@ -443,7 +443,7 @@ fn models_without_room_to_grow_can_be_saved() {
     let baker = ModelBaker::new(&device, &queue).unwrap();
     let model = plain(square(), vec![[0, 1, 2], [0, 2, 3]]);
     let source = baker.importer().upload(&model).unwrap().finish().unwrap();
-    let config = ModelConfig::from_yaml("defaults: { grow: 0.9 }").unwrap();
+    let config = ModelConfig::from_yaml("defaults: { grow_to: 0.9 }").unwrap();
     let baked = bake(&baker, &source, &config);
     assert_eq!(baked.lods[0].meshlets.grown_count, 0);
     let file = baker.read(&baked, [4; 16]).unwrap();
@@ -568,9 +568,9 @@ fn shared_voxels_hold_every_tag_and_survive_a_file() {
     let source = grow(&device, &queue);
     let source = baker.importer().start(source).unwrap().finish().unwrap();
     let config = ModelConfig::from_yaml(
-        "voxlets: { edges: [0.1, 0.2, 0.4] }
-shared: { tree: { finest: 0.2, solid: true } }
-tags:
+        "voxlets: { finest: 0.1, levels: 3 }
+shared_voxlets: { tree: { finest: 0.2, opaque: true } }
+parts:
   Wood: { lod: [meshlets, tree] }
   Leaf: { lod: [meshlets, voxlets, tree], split: 1 }",
     );
@@ -593,7 +593,9 @@ tags:
         (Some("tree"), 4)
     );
     assert_eq!(sizes(0).unwrap(), [0.2, 0.4]);
-    let wood = parts.iter().position(|p| p.tag.as_deref() == Some("Wood"));
+    let wood = parts
+        .iter()
+        .position(|p| p.part_name.as_deref() == Some("Wood"));
     let wood = wood.unwrap();
     assert_eq!(
         (sizes(wood), sizes(1).unwrap()),
@@ -633,8 +635,8 @@ fn opened_files_leave_the_finer_voxels_for_later() {
     let source = source.finish().unwrap();
     // Use see-through voxels so the file sizes show the benefit of the compact format.
     // On this flat sheet, identical opaque voxels compress equally well in either format.
-    let settings = "voxlets: { edges: [0.25, 0.5, 1.0] }
-defaults: { lod: [meshlets, voxlets], solid: false, compact: ";
+    let settings = "voxlets: { finest: 0.25, levels: 3 }
+defaults: { lod: [meshlets, voxlets], opaque: false, compact: ";
     let files = [false, true].map(|compact| {
         let config = ModelConfig::from_yaml(&format!("{settings}{compact} }}")).unwrap();
         baker
@@ -677,7 +679,8 @@ fn plain_voxels_become_a_model() {
     let baker = ModelBaker::new(&device, &queue).unwrap();
     let source = sheet(16, |_, _| 0);
     let source = baker.importer().upload(&source).unwrap();
-    let config = "voxlets: { edges: [0.5, 1.0] }\ndefaults: { lod: [voxlets], fit: directional }";
+    let config =
+        "voxlets: { finest: 0.5, levels: 2 }\ndefaults: { lod: [voxlets], density: directional }";
     let config = ModelConfig::from_yaml(config).unwrap();
     let model = bake(&baker, &source.finish().unwrap(), &config);
     let voxels = baker.read(&model, [4; 16]).unwrap().voxels()[0].clone();
@@ -792,8 +795,8 @@ fn damaged_files_are_errors() {
         srgb: true,
     });
     // Opaque voxels this large could leave out the whole square, and then there is less to damage.
-    let config = "voxlets: { edges: [0.5, 1.0] }
-defaults: { lod: [meshlets, voxlets], solid: false }";
+    let config = "voxlets: { finest: 0.5, levels: 2 }
+defaults: { lod: [meshlets, voxlets], opaque: false }";
     let config = ModelConfig::from_yaml(config).unwrap();
     let source = baker.importer().upload(&model).unwrap().finish().unwrap();
     let model = bake(&baker, &source, &config);
@@ -871,7 +874,7 @@ defaults: { lod: [meshlets, voxlets], solid: false }";
     fails(find(9), &|b| b[56] -= 1, "occupancy");
     let fit = |bytes: &mut Vec<u8>| {
         let text = String::from_utf8(std::mem::take(bytes)).unwrap();
-        let changed = text.replace("\"scalar\"", "\"directional\"");
+        let changed = text.replace("\"uniform\"", "\"directional\"");
         assert_ne!(text, changed);
         *bytes = changed.into_bytes();
     };
@@ -1037,7 +1040,7 @@ fn other_texture_formats_are_converted_to_save_them() {
                 transform: Mat4::IDENTITY,
                 color: None,
                 name: None,
-                tag: None,
+                part_name: None,
             })
             .collect(),
     };
@@ -1073,7 +1076,8 @@ fn device_decodes_cpu_meshlets() {
     surface.bounds = lodlets::model::bounds(mesh);
     let mut config = ModelConfig::from_yaml(SETTINGS).unwrap();
     config.defaults.lod = Some(Use::Both.into());
-    config.voxlets.edges = vec![1., 2.];
+    config.voxlets.finest = Some(1.);
+    config.voxlets.levels = Some(2);
     let plan = ModelPlan::new(&model.scene, &config).unwrap();
     let file = lodlets::cpu::CpuBaker::Rust
         .bake(&model, &plan, &config, [9; 16])

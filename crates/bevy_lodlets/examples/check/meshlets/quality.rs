@@ -5,7 +5,7 @@ use super::{
 };
 use bevy_lodlets::{CameraQuality, FarQuality, LodFarGroup, LodFarMember, LodQuality, ViewQuality};
 
-const EDGES: &str = "voxlets: { edges: [0.025, 0.05, 0.1] }";
+const EDGES: &str = "voxlets: { finest: 0.025, levels: 3 }";
 /// Far mesh cell width in world units.
 const PITCH: f32 = 0.05;
 
@@ -34,14 +34,14 @@ pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         Ok(check.add(rock(12, false).bake_with(baker, &settings)?))
     };
     let assets = [
-        bake("lod: [meshlets, voxlets], switch: 1")?,
-        bake("lod: [meshlets], fade_out: 8")?,
+        bake("lod: [meshlets, voxlets], switch_scale: 1")?,
+        bake("lod: [meshlets], fade_scale: 8")?,
         bake("lod: [voxlets]")?,
     ];
     let sooner = [
         // Partway through the change.
-        bake("lod: [meshlets, voxlets], switch: 1.4")?,
-        bake("lod: [meshlets], fade_out: 32")?,
+        bake("lod: [meshlets, voxlets], switch_scale: 1.4")?,
+        bake("lod: [meshlets], fade_scale: 32")?,
     ];
     let rocks = spawn(check, &assets);
     counterparts(check, &shot, &rocks, &assets, &sooner)?;

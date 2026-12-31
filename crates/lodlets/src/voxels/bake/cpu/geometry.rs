@@ -65,8 +65,8 @@ impl Prepared {
         let cells = ids.chunks(65536).flat_map(|chunk| {
             let raster = |buffer: &mut Vec<Hit>, &id: &u32| {
                 let cell = self.raster_cell(grid, settings, id, buffer);
-                if settings.solid {
-                    solid(grid, settings.fit, seed, id, cell)
+                if settings.opaque {
+                    solid(grid, settings.density, seed, id, cell)
                 } else {
                     cell.record
                 }
@@ -84,7 +84,7 @@ impl Prepared {
                 .zip(records)
                 .filter(|(_, w)| w[4] != 0 || w[5] != 0)
         });
-        Ok(Level::pack(grid, settings.fit, cells)?)
+        Ok(Level::pack(grid, settings.density, cells)?)
     }
 
     fn raster_cell(&self, grid: Grid, s: Settings, id: u32, buffer: &mut [Hit]) -> Cell {
@@ -253,7 +253,7 @@ mod tests {
         let grid = scene.grid(0.25).unwrap();
         let s = Settings {
             samples: 5,
-            fit: Fit::Directional,
+            density: Density::Directional,
             ..Default::default()
         };
         let ids: Vec<_> = (0..grid.cells()).collect();

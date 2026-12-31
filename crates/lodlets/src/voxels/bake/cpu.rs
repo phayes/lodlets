@@ -31,15 +31,15 @@ pub(super) struct Cell {
 /// Makes kept cells opaque and clears the density of dropped cells.
 /// Filled cells always stay. Other cells are dropped at random, more often
 /// where surfaces are thin. Must match `stays` and `finished` in `field.wesl`.
-pub(super) fn solid(grid: Grid, fit: Fit, seed: u32, id: u32, cell: Cell) -> [u32; 6] {
+pub(super) fn solid(grid: Grid, fit: Density, seed: u32, id: u32, cell: Cell) -> [u32; 6] {
     /// Scales the density that decides how many cells to keep.
     const SHARE: f32 = 0.55;
 
     let mut record = cell.record;
     let half = |word: u32| f16::from_bits(word as u16).to_f32();
     let density = match fit {
-        Fit::Scalar => f32::from_bits(record[4]),
-        Fit::Directional => {
+        Density::Uniform => f32::from_bits(record[4]),
+        Density::Directional => {
             let k = Vec3::new(half(record[4]), half(record[4] >> 16), half(record[5]));
             (k.length_squared() / 3.).sqrt()
         }
@@ -50,8 +50,8 @@ pub(super) fn solid(grid: Grid, fit: Fit, seed: u32, id: u32, cell: Cell) -> [u3
     let stays = cell.filled || jitter(seed ^ id.wrapping_mul(0x9e3779b9)) < chance;
     let [first, second] = match (stays, fit) {
         (false, _) => [0; 2],
-        (true, Fit::Scalar) => [opaque.to_bits(), 0],
-        (true, Fit::Directional) => {
+        (true, Density::Uniform) => [opaque.to_bits(), 0],
+        (true, Density::Directional) => {
             let one = u32::from(f16::from_f32(opaque).to_bits());
             [one | one << 16, one]
         }
@@ -366,10 +366,10 @@ impl Prepared {
                     / grid.edge
             }
         };
-        match s.fit {
-            Fit::Scalar => out[4] = rate(hits.iter().sum(), count * 3).to_bits(),
-            Fit::Directional => {
-                // Fit the union of accepted first hits. A directional contributor
+        match s.density {
+            Density::Uniform => out[4] = rate(hits.iter().sum(), count * 3).to_bits(),
+            Density::Directional => {
+                // Density the union of accepted first hits. A directional contributor
                 // requests the three-axis fit for this cell.
                 let [x, y, z] = if directional {
                     hits.map(|n| rate(n, count))

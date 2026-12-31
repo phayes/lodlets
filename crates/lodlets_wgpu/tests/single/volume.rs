@@ -159,7 +159,7 @@ fn jumps_over_empty_blocks_change_nothing() {
             grouped: false,
             merges: 0,
             gradual: false,
-            solid: false,
+            opaque: false,
         };
         let model = ModelVoxels::new(&device, &app.pipelines.voxels, [part]).unwrap();
         app.models = vec![model.into()];
@@ -196,7 +196,7 @@ fn marking_voxels_as_solid_changes_nothing() {
     let mut covered = vec![];
     for opaque in [false, true] {
         let settings = crate::voxels::bake::Settings {
-            solid: opaque,
+            opaque,
             ..Default::default()
         };
         let voxels = baker.start(&scene, &[0.04], settings).unwrap();
@@ -208,7 +208,7 @@ fn marking_voxels_as_solid_changes_nothing() {
                 grouped: false,
                 merges: 0,
                 gradual: false,
-                solid,
+                opaque: solid,
             };
             let model = ModelVoxels::new(&device, &app.pipelines.voxels, [part]).unwrap();
             app.models = vec![model.into()];
@@ -302,7 +302,7 @@ fn new_voxels_leave_recorded_frames_alone() {
             grouped: false,
             merges: 0,
             gradual: false,
-            solid: false,
+            opaque: false,
         };
         vec![
             ModelVoxels::new(&device, &app.pipelines.voxels, [part])

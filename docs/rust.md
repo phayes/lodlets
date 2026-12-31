@@ -70,7 +70,7 @@ for any `std::io::Write` destination. Pass `true` to `StoredVoxels::new` to
 compact the finer levels. The same reader handles triangle-only and mixed models.
 
 Use `model.recipe()` to recover the `ModelConfig` used for the bake, including
-presets, ordered tag rules and explicit overrides. Both full and streamed reads
+presets, ordered part rules and explicit overrides. Both full and streamed reads
 load the recipe with the model description. For raw voxel data,
 `ModelFile::from_voxels` derives a recipe from the stored levels.
 
@@ -93,7 +93,7 @@ Run the [complete example](../crates/lodlets/examples/plan.rs) with
 bakes its voxel part and checks three views at 16, 32 and 64 units.
 
 1. Put geometry in `SourceModel`. Its `ModelScene` describes surfaces, materials
-   and placements. Resolve tags with `ModelPlan::new`. Each part uses triangles,
+   and placements. Resolve part rules with `ModelPlan::new`. Each part uses triangles,
    voxels or both. `ModelLayout` describes the baked arrangement.
 2. Use `Part::source` for parts that need voxels. A prepared source exposes a
    borrowed `view()` of its validated inputs. The `parallel` feature enables

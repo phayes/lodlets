@@ -3,7 +3,7 @@ use super::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy_lodlets::{LodColorPlugin, LodColorValues, LodMovement, ShowRepresentations};
 
-const EDGES: &str = "voxlets: { edges: [0.025, 0.05, 0.1] }";
+const EDGES: &str = "voxlets: { finest: 0.025, levels: 3 }";
 
 /// Moves whole objects, so that moving the entity by the same amount must look the same. Angles
 /// stay small, because the sine of large ones differs between the CPU and the GPU.
@@ -230,7 +230,7 @@ fn starts_and_stops(check: &mut Check, baker: &ModelBaker) -> Result<()> {
 /// Movement must stop where voxels appear,at strength zero, and in debug colours.
 fn stops_before_voxels(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let shader = wind(check, GUST);
-    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], switch: 2 }}");
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], switch_scale: 2 }}");
     let asset = check.add(rock(12, false).bake_with(baker, &settings)?);
     let mut shot = shots().remove(1);
     let toward = shot.camera.translation.normalize();

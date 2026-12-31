@@ -13,7 +13,7 @@ fn similar_parts_keep_different_solid_voxels() {
         let grid = source.grid(1. / 16.).unwrap();
         [false, true].map(|solid| {
             let settings = Settings {
-                solid,
+                opaque: solid,
                 ..settings()
             };
             source.cpu_level(grid, settings).unwrap()
@@ -40,11 +40,11 @@ fn solid_voxels_block_about_as_much_light() {
     let source = leaves().prepare().unwrap();
     let grid = source.grid(1. / 16.).unwrap();
 
-    for fit in [Fit::Scalar, Fit::Directional] {
+    for fit in [Density::Uniform, Density::Directional] {
         let bake = |solid| {
             let settings = Settings {
-                fit,
-                solid,
+                density: fit,
+                opaque: solid,
                 ..settings()
             };
             source.cpu_level(grid, settings).unwrap()
@@ -56,7 +56,7 @@ fn solid_voxels_block_about_as_much_light() {
             let voxels = Voxels::new([0; 16], vec![level.clone()]).unwrap();
             let voxels = lodlets::StoredVoxels::new(&voxels, false);
             let model = lodlets::ModelFile::from_voxels(voxels).unwrap();
-            assert_eq!(model.layout().parts[0].policy.solid, expected);
+            assert_eq!(model.layout().parts[0].policy.opaque, expected);
         }
 
         // The voxels that remain keep their colour and shape, and no light gets through them.
@@ -132,16 +132,16 @@ fn closed_shapes_keep_nearly_all_light_out() {
     // The higher default helps prevent foliage from looking too dense.
     let (usual, low) = (KeepFilled::default(), KeepFilled::from(0.5));
     for (double_sided, keep_filled, fit) in [
-        (false, usual, Fit::Scalar),
-        (false, usual, Fit::Directional),
-        (true, low, Fit::Scalar),
-        (true, low, Fit::Directional),
+        (false, usual, Density::Uniform),
+        (false, usual, Density::Directional),
+        (true, low, Density::Uniform),
+        (true, low, Density::Directional),
     ] {
         let source = ball(double_sided).prepare().unwrap();
         let grid = source.grid(1. / 12.).unwrap();
         let settings = Settings {
-            fit,
-            solid: true,
+            density: fit,
+            opaque: true,
             keep_filled,
             ..settings()
         };
@@ -172,7 +172,7 @@ fn lower_shares_keep_more_voxels() {
         let grid = source.grid(1. / 12.).unwrap();
         let bake = |solid, keep_filled| {
             let settings = Settings {
-                solid,
+                opaque: solid,
                 keep_filled,
                 ..settings()
             };
@@ -337,40 +337,47 @@ fn a_cutoff_above_one_hides_everything() {
 
 #[test]
 fn inclusion_filters_bounds_materials_and_cache_keys() {
-    let (options, mut tags) = recipe();
+    let (options, mut parts) = recipe();
     let mut src = cards(true, false);
     src.placements[1].transform = Mat4::from_translation(Vec3::X * 500.);
-    tags.meshes.insert(1, "omit".into());
-    let baked = options.prepare(&src, &tags).unwrap().bake().unwrap();
+    parts.meshes.insert(1, "omit".into());
+    let baked = options.prepare(&src, &parts).unwrap().bake().unwrap();
     // Unused geometry, even a bad texture, must never enter the GPU upload.
     src.materials[1].texels.clear();
     src.meshes[1].faces.clear();
-    assert_eq!(options.prepare(&src, &tags).unwrap().bake().unwrap(), baked);
+    assert_eq!(
+        options.prepare(&src, &parts).unwrap().bake().unwrap(),
+        baked
+    );
     src.materials.truncate(1);
     src.meshes.truncate(1);
     src.placements.truncate(1);
     let direct = src
         .prepare()
         .unwrap()
-        .bake(&options.edges, settings())
+        .bake(&options.widths().unwrap(), settings())
         .unwrap();
     assert_eq!(direct, baked);
     let solid = Settings {
-        solid: true,
+        opaque: true,
         ..settings()
     };
-    let solid = src.prepare().unwrap().bake(&options.edges, solid).unwrap();
+    let solid = src
+        .prepare()
+        .unwrap()
+        .bake(&options.widths().unwrap(), solid)
+        .unwrap();
     assert_ne!(solid.source_hash(), baked.source_hash());
-    assert!(options.prepare(&src, &tags).is_err());
-    assert!(options.prepare(&src, &BakeTags::default()).is_err());
+    assert!(options.prepare(&src, &parts).is_err());
+    assert!(options.prepare(&src, &BakeParts::default()).is_err());
 }
 
 #[test]
 fn tagged_fits_follow_first_hits_and_primitive_precedence() {
-    let (options, mut tags) = recipe();
+    let (options, mut parts) = recipe();
     let mut src = cards(true, false);
     let union = options
-        .prepare(&src, &tags)
+        .prepare(&src, &parts)
         .unwrap()
         .cpu_level(grid())
         .unwrap();
@@ -380,24 +387,24 @@ fn tagged_fits_follow_first_hits_and_primitive_precedence() {
         .cpu_level(grid(), settings())
         .unwrap();
     assert_eq!(union, direct);
-    // Both tags use the same material but the second mesh overrides it.
+    // Both parts use the same material but the second mesh overrides it.
     src.meshes[1].material = 0;
-    tags.meshes.insert(1, "post".into());
+    parts.meshes.insert(1, "post".into());
     src.placements[1].transform = Mat4::from_translation(Vec3::X);
-    let plan = options.prepare(&src, &tags).unwrap();
+    let plan = options.prepare(&src, &parts).unwrap();
     let level = plan.cpu_level(grid()).unwrap();
-    assert_eq!(level.fit(), Fit::Directional);
+    assert_eq!(level.density(), Density::Directional);
     assert_eq!(level.rate(UVec3::ZERO, Vec3::X), 0.);
     let k = level.rate(UVec3::X, Vec3::X);
     assert!(k > 0.);
     assert_eq!(k, level.rate(UVec3::X, Vec3::Z));
     assert!((k - level.rate(UVec3::X, Vec3::ONE.normalize())).abs() < 1e-6);
     let hash = plan.bake().unwrap().source_hash();
-    tags.meshes.clear();
+    parts.meshes.clear();
     assert_ne!(
         hash,
         options
-            .prepare(&src, &tags)
+            .prepare(&src, &parts)
             .unwrap()
             .bake()
             .unwrap()
@@ -409,7 +416,7 @@ fn tagged_fits_follow_first_hits_and_primitive_precedence() {
         t.rgba.w = 0.;
     }
     let only_post = options
-        .prepare(&rejected, &tags)
+        .prepare(&rejected, &parts)
         .unwrap()
         .cpu_level(grid())
         .unwrap();
@@ -422,40 +429,44 @@ fn tagged_fits_follow_first_hits_and_primitive_precedence() {
 
 #[test]
 fn tagged_bakes_validate_the_recipe_and_custom_grid() {
-    let (mut options, mut tags) = recipe();
+    let (mut options, mut parts) = recipe();
     let src = cards(true, false);
-    let plan = options.prepare(&src, &tags).unwrap();
+    let plan = options.prepare(&src, &parts).unwrap();
     // The maximum directional rate fits, but a replicated scalar would overflow.
     let tiny = Grid {
         edge: 0.00008,
         ..grid()
     };
     assert!(plan.cpu_level(tiny).is_err());
-    tags.meshes.insert(1, "scrim".into());
+    parts.meshes.insert(1, "scrim".into());
     assert!(
         options
-            .prepare(&src, &tags)
+            .prepare(&src, &parts)
             .unwrap()
             .cpu_level(tiny)
             .is_ok()
     );
-    tags.meshes.insert(1, " ".into());
-    assert!(options.prepare(&src, &tags).is_err());
-    tags.meshes.clear();
-    options.edges.reverse();
-    assert!(options.prepare(&src, &tags).is_err());
-    options.edges.reverse();
+    parts.meshes.insert(1, " ".into());
+    assert!(options.prepare(&src, &parts).is_err());
+    parts.meshes.clear();
+    options.levels = Some(0);
+    assert!(options.prepare(&src, &parts).is_err());
+    options.levels = Some(2);
     options.samples_per_axis = 0;
-    assert!(options.prepare(&src, &tags).is_err());
+    assert!(options.prepare(&src, &parts).is_err());
 }
 
 #[test]
 fn aligned_mips_retrace_the_source() {
     let (mut recipe, bindings) = recipe();
-    recipe.edges = vec![0.07, 0.15, 0.33];
+    recipe.finest = Some(0.07);
+    recipe.levels = Some(33);
+    assert!(validate_edges(&[0.07, 0.15, 0.33]).is_err());
+    assert!(validate_edges(&[0.5, 0.25]).is_err());
     let src = cards(true, true);
     assert!(recipe.prepare(&src, &bindings).is_err());
-    recipe.edges = vec![0.07, 0.14, 0.28];
+    recipe.levels = Some(3);
+    assert_eq!(recipe.widths().unwrap(), [0.07, 0.14, 0.28]);
     let plan = recipe.prepare(&src, &bindings).unwrap();
     let base = plan.bake().unwrap();
     assert_eq!(base.levels().len(), 3);
@@ -523,7 +534,7 @@ fn clipped_cards_match_reference_at_odd_and_extreme_sample_counts() {
     for samples in [1, 3, 8, 17, 32] {
         let s = Settings {
             samples,
-            solid: false,
+            opaque: false,
             ..settings()
         };
         let level = scene.cpu_level(grid(), s).unwrap();
@@ -543,7 +554,7 @@ fn boundary_faces_have_one_owner_even_in_crowded_cells() {
         .placements
         .splice(0..1, std::iter::repeat_n(clear, 120));
     let s = Settings {
-        solid: false,
+        opaque: false,
         ..settings()
     };
     let scene = source.prepare().unwrap();

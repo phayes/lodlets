@@ -16,7 +16,7 @@ cargo run --release -p lodlets_wgpu --example lodlets_renderer -- forest.png
 ```
 
 Add `--paint` to see triangles in orange, voxels in blue and far meshes in pink. To draw a model
-of your own, [bake it](models.md#bake-a-tagged-model) and add its path:
+of your own, [bake it](models.md#bake-a-gltf-model) and add its path:
 
 ```sh
 cargo run --release -p lodlets_wgpu --example lodlets_renderer -- forest.png pine.lodlets

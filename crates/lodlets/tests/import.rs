@@ -1,7 +1,7 @@
 //! Import checks for generated glTF models and optional local tree files.
 use glam::{Vec2, Vec3};
-use lodlets::voxels::bake::{Fit, Settings, Wrap};
-use lodlets::{ModelConfig, ModelPlan, SourceModel, TagOrigin, Use};
+use lodlets::voxels::bake::{Density, Settings, Wrap};
+use lodlets::{ModelConfig, ModelPlan, PartOrigin, SourceModel, Use};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -85,26 +85,26 @@ fn copies_share_a_mesh_and_keep_scene_order() {
 #[test]
 fn tags_follow_the_documented_order() {
     let settings = config(
-        "voxlets: { edges: [0.1] }
-tags: { a: {}, b: {}, c: {}, d: {}, Stump: {}, Tree: {}, Bark: {} }",
+        "voxlets: { finest: 0.1, levels: 1 }
+parts: { a: {}, b: {}, c: {}, d: {}, Stump: {}, Tree: {}, Bark: {} }",
     );
-    // Remove the winning tag at each step. The next match should take over for Bark.
-    let steps: [(&str, Option<&str>, TagOrigin); 8] = [
-        ("", Some("a"), TagOrigin::Object),
-        ("/nodes/0/extras", Some("b"), TagOrigin::Primitive),
-        ("/meshes/0/primitives/0/extras", Some("c"), TagOrigin::Mesh),
-        ("/meshes/0/extras", Some("d"), TagOrigin::Material),
-        ("/materials/0/extras", Some("Stump"), TagOrigin::ObjectName),
-        ("/nodes/0/name", Some("Tree"), TagOrigin::MeshName),
-        ("/meshes/0/name", Some("Bark"), TagOrigin::MaterialName),
-        ("/materials/0/name", None, TagOrigin::Default),
+    // Remove the winning name at each step. The next match should take over for Bark.
+    let steps: [(&str, Option<&str>, PartOrigin); 8] = [
+        ("", Some("a"), PartOrigin::Object),
+        ("/nodes/0/extras", Some("b"), PartOrigin::Primitive),
+        ("/meshes/0/primitives/0/extras", Some("c"), PartOrigin::Mesh),
+        ("/meshes/0/extras", Some("d"), PartOrigin::Material),
+        ("/materials/0/extras", Some("Stump"), PartOrigin::ObjectName),
+        ("/nodes/0/name", Some("Tree"), PartOrigin::MeshName),
+        ("/meshes/0/name", Some("Bark"), PartOrigin::MaterialName),
+        ("/materials/0/name", None, PartOrigin::Default),
     ];
     for (step, (_, tag, origin)) in steps.iter().enumerate() {
         let bytes = square(|scene| {
-            scene["nodes"][0]["extras"] = json!({"bake_tag": "a", "other": 3});
-            scene["meshes"][0]["primitives"][0]["extras"] = json!({"bake_tag": "b"});
-            scene["meshes"][0]["extras"] = json!({"bake_tag": "c"});
-            scene["materials"][0]["extras"] = json!({"bake_tag": "d"});
+            scene["nodes"][0]["extras"] = json!({"bake_part": "a", "other": 3});
+            scene["meshes"][0]["primitives"][0]["extras"] = json!({"bake_part": "b"});
+            scene["meshes"][0]["extras"] = json!({"bake_part": "c"});
+            scene["materials"][0]["extras"] = json!({"bake_part": "d"});
             for (path, _, _) in &steps[1..=step] {
                 let (parent, key) = path.rsplit_once('/').unwrap();
                 let parent = scene.pointer_mut(parent).unwrap();
@@ -115,29 +115,36 @@ tags: { a: {}, b: {}, c: {}, d: {}, Stump: {}, Tree: {}, Bark: {} }",
         let plan = ModelPlan::new(&model.scene, &settings).unwrap();
         assert_eq!(plan.origins[0], *origin);
         let part = plan.parts.iter().find(|p| p.placements.contains(&0));
-        assert_eq!(part.unwrap().tag.as_deref(), *tag);
+        assert_eq!(part.unwrap().part_name.as_deref(), *tag);
     }
 }
 
 #[test]
-fn tag_mistakes_name_the_object() {
-    let bytes = square(|scene| scene["nodes"][0]["extras"] = json!({"bake_tag": "Wod"}));
+fn part_mistakes_name_the_object() {
+    let bytes = square(|scene| scene["nodes"][0]["extras"] = json!({"bake_tag": "Wood"}));
+    let error = failure(&bytes);
+    assert!(
+        error.contains("bake_tag") && error.contains("Stump"),
+        "{error}"
+    );
+
+    let bytes = square(|scene| scene["nodes"][0]["extras"] = json!({"bake_part": "Wod"}));
     let model = import(&bytes).unwrap();
-    let error = ModelPlan::new(&model.scene, &config("tags: { Wood: {} }")).unwrap_err();
+    let error = ModelPlan::new(&model.scene, &config("parts: { Wood: {} }")).unwrap_err();
     let error = error.to_string();
     assert!(error.contains("Stump") && error.contains("Wod"), "{error}");
 
-    let bytes = square(|scene| scene["nodes"][0]["extras"] = json!({"bake_tag": 7}));
+    let bytes = square(|scene| scene["nodes"][0]["extras"] = json!({"bake_part": 7}));
     assert!(failure(&bytes).contains("Stump"));
 
     let model = import(&square(|_| ())).unwrap();
     let error = ModelPlan::new(
         &model.scene,
-        &config("tags: { Leaf: { lod: [meshlets, voxlets] } }"),
+        &config("parts: { Leaf: { lod: [meshlets, voxlets] } }"),
     );
     let error = error.unwrap_err().to_string();
     assert!(
-        error.contains("Leaf") && error.contains("voxlets.edges"),
+        error.contains("Leaf") && error.contains("voxlets.finest"),
         "{error}"
     );
 }
@@ -219,7 +226,7 @@ fn a_masked_card_bakes_with_no_special_handling() {
         "textures": [{"source": 0, "sampler": 0}, {"source": 1, "sampler": 0}],
         "extensionsUsed": ["KHR_texture_transform"],
         "materials": [{
-            "extras": {"bake_tag": "card"},
+            "extras": {"bake_part": "card"},
             "alphaMode": "MASK", "alphaCutoff": 0.4, "doubleSided": true,
             "pbrMetallicRoughness": {
                 "metallicFactor": 0,
@@ -239,11 +246,11 @@ fn a_masked_card_bakes_with_no_special_handling() {
     assert!(vertices.iter().all(|v| (v.tangent.x - 1.).abs() < 1e-5));
 
     let settings = config(
-        "voxlets: { edges: [0.25] }
-tags: { card: { lod: [meshlets, voxlets], fit: directional } }",
+        "voxlets: { finest: 0.25, levels: 1 }
+parts: { card: { lod: [meshlets, voxlets], density: directional } }",
     );
     let plan = ModelPlan::new(&model.scene, &settings).unwrap();
-    assert_eq!(plan.parts[0].policy.fit, Fit::Directional);
+    assert_eq!(plan.parts[0].policy.density, Density::Directional);
     let source = plan.parts[0].source(&model, &settings).unwrap();
     let grid = lodlets::voxels::bake::Grid {
         lower: Vec3::new(0., 0., -0.1),
@@ -394,8 +401,8 @@ fn a_crown_of_copies_splits_by_position() {
     let model = import(&bytes).unwrap();
     assert_eq!((model.meshes.len(), model.scene.placements.len()), (2, 301));
     let settings = config(
-        "voxlets: { edges: [0.5] }
-tags: { Bark: { lod: [meshlets] }, Leaf: { lod: [meshlets, voxlets], split: 64 } }",
+        "voxlets: { finest: 0.5, levels: 1 }
+parts: { Bark: { lod: [meshlets] }, Leaf: { lod: [meshlets, voxlets], split: 64 } }",
     );
     let plan = ModelPlan::new(&model.scene, &settings).unwrap();
     let mut covered = vec![];
@@ -426,8 +433,8 @@ tags: { Bark: { lod: [meshlets] }, Leaf: { lod: [meshlets, voxlets], split: 64 }
     // Smaller voxels or a higher `switch` can put this 300-unit row over the merge limit.
     let merges = |edge: f32, switch: f32| {
         let settings = config(&format!(
-            "voxlets: {{ edges: [{edge}] }}
-tags: {{ Bark: {{ lod: [meshlets] }}, Leaf: {{ lod: [meshlets, voxlets], split: 64, switch: {switch} }} }}"
+            "voxlets: {{ finest: {edge}, levels: 1 }}
+parts: {{ Bark: {{ lod: [meshlets] }}, Leaf: {{ lod: [meshlets, voxlets], split: 64, switch_scale: {switch} }} }}"
         ));
         let plan = ModelPlan::new(&model.scene, &settings).unwrap();
         plan.parts.iter().map(|p| p.merges).sum::<usize>()
@@ -437,9 +444,9 @@ tags: {{ Bark: {{ lod: [meshlets] }}, Leaf: {{ lod: [meshlets, voxlets], split: 
 
     // Disable merging even though the row fits.
     let settings = config(
-        "voxlets: { edges: [0.5] }
+        "voxlets: { finest: 0.5, levels: 1 }
 defaults: { merge: false }
-tags: { Bark: { lod: [meshlets] }, Leaf: { lod: [meshlets, voxlets], split: 64 } }",
+parts: { Bark: { lod: [meshlets] }, Leaf: { lod: [meshlets, voxlets], split: 64 } }",
     );
     let plan = ModelPlan::new(&model.scene, &settings).unwrap();
     assert_eq!((plan.parts.len(), plan.parts[0].merges), (6, 0));
@@ -459,7 +466,7 @@ fn groups_too_large_for_one_grid_stay_divided() {
     let model = import(&bytes).unwrap();
     let merges = |edge: f32| {
         let settings = config(&format!(
-            "voxlets: {{ edges: [{edge}] }}
+            "voxlets: {{ finest: {edge}, levels: 1 }}
 defaults: {{ lod: [meshlets, voxlets], split: 4 }}"
         ));
         let plan = ModelPlan::new(&model.scene, &settings).unwrap();
@@ -562,7 +569,8 @@ fn objects_can_have_a_colour() {
     let own = Some(Vec3::new(4.2, 0.5, 0.));
     assert_eq!(colors, [own, own, None, None]);
     // Check that the voxel baker receives the same placement tints as the imported model.
-    let settings = config("voxlets: { edges: [0.5] }\ndefaults: { lod: [meshlets, voxlets] }");
+    let settings =
+        config("voxlets: { finest: 0.5, levels: 1 }\ndefaults: { lod: [meshlets, voxlets] }");
     let plan = ModelPlan::new(&model.scene, &settings).unwrap();
     let source = plan.parts[0].source(&model, &settings).unwrap();
     let colors: Vec<_> = source.placements.iter().map(|p| p.color).collect();
@@ -776,8 +784,8 @@ fn trees_split_into_wood_and_foliage_by_material_name() {
         return;
     };
     let settings = config(
-        "voxlets: { edges: [0.05, 0.1] }
-tags:
+        "voxlets: { finest: 0.05, levels: 2 }
+parts:
   Wood: { lod: [meshlets] }
   Foliage: { lod: [meshlets, voxlets], split: 256 }",
     );
@@ -826,8 +834,8 @@ fn recipe_globs_compete_in_file_order_after_exact_names() {
     }))
     .unwrap();
     let mut recipe = config(
-        "voxlets: { edges: [0.01] }
-tags:
+        "voxlets: { finest: 0.01, levels: 1 }
+parts:
   Leaf.*: { lod: [meshlets, voxlets], keep_area: 0.8 }
   '*_bark': { lod: [meshlets] }
   Bark: { keep_area: 0.5 }
@@ -837,14 +845,14 @@ tags:
     let plan = ModelPlan::new(scene, &recipe).unwrap();
     assert_eq!(
         plan.origins,
-        [TagOrigin::MaterialName, TagOrigin::ObjectName]
+        [PartOrigin::MaterialName, PartOrigin::ObjectName]
     );
     assert_eq!(recipe.rules().resolve(scene, 0).key(), Some("Bark"));
     assert_eq!(recipe.rules().resolve(scene, 1).key(), Some("Leaf.*"));
     assert_eq!(recipe.policy(Some("Leaf.002")).keep_area, 0.8);
     assert_eq!(recipe.policy(Some("leaf.002")).keep_area, 0.);
     let before = recipe.clone();
-    recipe.tags.swap_indices(0, 1);
+    recipe.parts.swap_indices(0, 1);
     assert_ne!(before, recipe);
     assert_ne!(
         before.fingerprint(b"a").unwrap(),
@@ -854,7 +862,10 @@ tags:
     let after = config(&saved);
     assert_eq!(after, recipe);
     let plan = ModelPlan::new(scene, &after).unwrap();
-    assert_eq!(plan.origins, [TagOrigin::MaterialName, TagOrigin::MeshName]);
+    assert_eq!(
+        plan.origins,
+        [PartOrigin::MaterialName, PartOrigin::MeshName]
+    );
     assert_eq!(after.rules().resolve(scene, 1).key(), Some("*_bark"));
     assert!(
         plan.parts
@@ -867,17 +878,17 @@ tags:
 fn glob_rules_cover_explicit_tags_and_group_copies() {
     let mut model = import(&square(|s| {
         for i in 0..2 {
-            s["materials"][i]["extras"] = json!({"bake_tag":format!("Leaf.00{}", i+1)});
+            s["materials"][i]["extras"] = json!({"bake_part":format!("Leaf.00{}", i+1)});
         }
     }))
     .unwrap();
-    let recipe = config("tags: { Stump: {}, Leaf.*: { keep_area: 0.8 } }");
+    let recipe = config("parts: { Stump: {}, Leaf.*: { keep_area: 0.8 } }");
     let plan = ModelPlan::new(&model.scene, &recipe).unwrap();
     assert_eq!(plan.parts.len(), 1);
-    assert_eq!(plan.parts[0].tag.as_deref(), Some("Leaf.*"));
+    assert_eq!(plan.parts[0].part_name.as_deref(), Some("Leaf.*"));
     assert_eq!(plan.parts[0].policy.keep_area, 0.8);
     assert_eq!(plan.parts[0].placements, [0, 1]);
-    model.scene.placements[1].node_tag = Some("NoRule".into());
+    model.scene.placements[1].node_part = Some("NoRule".into());
     assert!(
         ModelPlan::new(&model.scene, &recipe)
             .unwrap_err()

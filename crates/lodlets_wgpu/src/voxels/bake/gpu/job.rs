@@ -238,7 +238,7 @@ impl GpuBake {
 
     fn result(&mut self) -> GpuVoxels {
         GpuVoxels {
-            fit: self.settings.fit,
+            density: self.settings.density,
             levels: std::mem::take(&mut self.done),
             profile: self.profile.take().expect("the voxels were counted"),
         }
@@ -319,7 +319,8 @@ impl GpuBake {
                     let cells = report[0];
                     let grid = level.grid;
                     let blocks = u64::from(grid.cells() / 64);
-                    let words = 3 * blocks + u64::from(cells) * self.settings.fit.stride() as u64;
+                    let words =
+                        3 * blocks + u64::from(cells) * self.settings.density.stride() as u64;
                     let usage = U::STORAGE | U::COPY_SRC;
                     self.done.push(GpuLevel {
                         grid,
@@ -461,7 +462,7 @@ impl GpuBake {
             count: self.scene.0.placements,
             samples: self.settings.samples,
             seed: self.settings.seed,
-            directional: self.settings.fit as u32,
+            directional: self.settings.density as u32,
             start: range.start,
             batch: range.len() as u32,
             colors: self.scene.0.colors,
@@ -521,12 +522,12 @@ impl GpuBake {
         let grid = self.levels[id].grid;
         field::Params {
             blocks: grid.dims / 4,
-            stride: self.settings.fit.stride() as u32,
+            stride: self.settings.density.stride() as u32,
             start: 0,
             slot: (id * REPORT) as u32,
             edge: grid.edge,
             seed: self.settings.solid_seed(grid),
-            solid: self.settings.solid.into(),
+            opaque: self.settings.opaque.into(),
             pad: [0; 3],
         }
     }
@@ -596,11 +597,11 @@ mod tests {
     #[ignore = "uses a native wgpu adapter"]
     fn cells_that_the_gpu_left_out_are_traced_again() {
         let baker = open();
-        for fit in [Fit::Scalar, Fit::Directional] {
+        for fit in [Density::Uniform, Density::Directional] {
             for solid in [false, true] {
                 let settings = Settings {
-                    fit,
-                    solid,
+                    density: fit,
+                    opaque: solid,
                     ..Default::default()
                 };
                 let (whole, repeats) = bake(&baker, settings, |_| {}).unwrap();

@@ -509,7 +509,7 @@ fn pixel_thresholds(ui: &mut Ui, view: &mut View, baked: &document::Baked) {
         .on_hover_text("Target cell width in pixels. Raise to use coarser levels. Zero uses the finest baked level.")
         .on_disabled_hover_text("This bake has no voxlets");
     threshold(ui, &mut q.voxel_switch, "Switch", auto)
-        .on_hover_text("Width of the finest voxel in pixels halfway through the transition. Raise to switch closer to the camera. Each tag’s Switch multiplies this value.")
+        .on_hover_text("Width of the finest voxel in pixels halfway through the transition. Raise to switch closer to the camera. Each rule’s Switch scale multiplies this value.")
         .on_disabled_hover_text("Requires Auto and a part that can switch");
     threshold(ui, &mut q.fade_out, "Fade", baked.can_fade && q.triangle_error > 0.)
         .on_hover_text("Width in pixels where a meshlet-only placement is half faded. Raise to hide small details sooner. Zero keeps them visible.")

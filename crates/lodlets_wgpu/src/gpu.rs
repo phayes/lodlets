@@ -94,11 +94,11 @@ pub struct GeneratedPlacement {
     /// separate meshes.
     pub color: Option<Vec3>,
     pub name: Option<String>,
-    /// A tag here overrides all material tags for this copy.
-    pub tag: Option<String>,
+    /// A name here overrides material part names for this copy.
+    pub part_name: Option<String>,
 }
 
-/// A model made on the GPU. Give each material a `tag` to choose its settings.
+/// A model made on the GPU. Give each material a `part_name` to choose its settings.
 ///
 /// Don't change the buffers until the import finishes.
 #[derive(Clone, Debug, Default)]
@@ -362,7 +362,7 @@ impl Importer {
 
     /// Uploads a CPU model and starts the same checks as [`Self::start`]. Supply one
     /// mesh per surface in scene order, with matching materials. A mismatch returns an
-    /// error. The import preserves surface order and tags.
+    /// error. The import preserves surface order and parts.
     pub fn upload(&self, model: &SourceModel) -> Result<Import> {
         let shared = &self.0;
         ensure!(
@@ -412,7 +412,7 @@ impl Importer {
                     transform: p.transform,
                     color: p.color,
                     name: p.node_name.clone(),
-                    tag: p.node_tag.clone(),
+                    part_name: p.node_part.clone(),
                 })
                 .collect(),
         })?;
@@ -429,7 +429,7 @@ fn describe(index: usize, mesh: &GeneratedMesh) -> String {
 pub struct Import {
     shared: Arc<Shared>,
     model: GeneratedModel,
-    /// Original scene for CPU uploads, including tags absent from the GPU buffers.
+    /// Original scene for CPU uploads, including parts absent from the GPU buffers.
     scene: Option<ModelScene>,
     stage: Stage,
     /// GPU submission to wait for before reading this stage's report.
@@ -572,8 +572,8 @@ impl Import {
                     order: order.clone(),
                     surface: Surface {
                         name: mesh.name.clone(),
-                        tag: None,
-                        mesh_tag: None,
+                        part_name: None,
+                        mesh_part: None,
                         material,
                         vertex_colors: mesh.colors.is_some(),
                         triangles: count,
@@ -679,7 +679,7 @@ impl Import {
         }
         batches.submit()?;
 
-        // CPU uploads have one surface per mesh. Preserve their tags and use the
+        // CPU uploads have one surface per mesh. Preserve their parts and use the
         // counts and bounds measured from the uploaded triangles.
         let scene = match &self.scene {
             Some(scene) => {
@@ -709,7 +709,7 @@ impl Import {
                             color: p.color,
                             node,
                             node_name: p.name.clone(),
-                            node_tag: p.tag.clone(),
+                            node_part: p.part_name.clone(),
                         })
                     })
                     .collect(),

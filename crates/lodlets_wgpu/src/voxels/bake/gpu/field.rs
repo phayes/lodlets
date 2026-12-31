@@ -19,7 +19,7 @@ pub(super) struct Params {
     pub slot: u32,
     pub edge: f32,
     pub seed: u32,
-    pub solid: u32,
+    pub opaque: u32,
     pub pad: [u32; 3],
 }
 
@@ -106,7 +106,7 @@ pub struct GpuLevel {
 /// Finished voxels in GPU buffers, finest first.
 #[derive(Clone, Debug)]
 pub struct GpuVoxels {
-    pub fit: Fit,
+    pub density: Density,
     pub levels: Vec<GpuLevel>,
     /// Bounds of the occupied cells at each size and the compact formats the voxels support.
     pub profile: Profile,
@@ -171,7 +171,7 @@ impl GpuVoxels {
         let cells = level.cells as usize;
         let plan = self
             .profile
-            .plan_size(level.grid, self.fit, cells, encoding);
+            .plan_size(level.grid, self.density, cells, encoding);
         let Some(prefix) = plan.prefix() else {
             return Ok((level.buffer.clone(), plan));
         };
@@ -186,7 +186,7 @@ impl GpuVoxels {
         let blocks = level.grid.dims / 4;
         let params = EncodeParams {
             blocks,
-            stride: self.fit.stride() as u32,
+            stride: self.density.stride() as u32,
             output_stride: flags >> 8,
             flags: flags & 0xff,
             payload,
@@ -236,7 +236,7 @@ impl GpuVoxels {
             })
         });
         Ok(Self {
-            fit: voxels.levels()[0].fit(),
+            density: voxels.levels()[0].density(),
             levels: levels.collect::<Result<_>>()?,
             profile: Profile::new(voxels),
         })
@@ -262,7 +262,7 @@ impl GpuVoxels {
             (level.grid, read)
         };
         VoxelCopy {
-            fit: self.fit,
+            density: self.density,
             levels: self.levels.iter().map(copy).collect(),
         }
     }
@@ -270,7 +270,7 @@ impl GpuVoxels {
 
 /// A pending copy to the CPU recorded by [`GpuVoxels::record_copy`].
 pub struct VoxelCopy {
-    fit: Fit,
+    density: Density,
     levels: Vec<(Grid, Readback)>,
 }
 
@@ -281,7 +281,7 @@ impl VoxelCopy {
     pub fn wait(self, source: [u8; 16]) -> Result<Voxels> {
         let levels = self.levels.into_iter().map(|(grid, read)| {
             let words = read.wait()?;
-            Ok(Level::from_words(grid, self.fit, words)?)
+            Ok(Level::from_words(grid, self.density, words)?)
         });
         Ok(Voxels::new(source, levels.collect::<Result<_>>()?)?)
     }

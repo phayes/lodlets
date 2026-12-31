@@ -9,7 +9,7 @@ pub enum Grouping {
     Material,
     Object,
     Mesh,
-    Tag,
+    Part,
     Rule,
 }
 
@@ -35,7 +35,7 @@ impl Index {
         let rules = recipe.rules();
         let mut index = Self {
             by,
-            matches: vec![0; recipe.tags.len()],
+            matches: vec![0; recipe.parts.len()],
             ..default()
         };
         let mut indices = HashMap::new();
@@ -45,7 +45,7 @@ impl Index {
             let rule = rules.resolve(scene, id);
             match rule {
                 Assignment::Rule { key, .. } => {
-                    index.matches[recipe.tags.get_index_of(key).unwrap()] += 1
+                    index.matches[recipe.parts.get_index_of(key).unwrap()] += 1
                 }
                 Assignment::Defaults => index.defaults += 1,
                 Assignment::Missing { .. } => index.missing += 1,
@@ -57,9 +57,9 @@ impl Index {
                 Grouping::Material => name(&mat.name, "Material", surface.material),
                 Grouping::Object => name(&p.node_name, "Node", p.node),
                 Grouping::Mesh => name(&surface.name, "Surface", p.surface),
-                Grouping::Tag => explicit(scene, id)
+                Grouping::Part => explicit(scene, id)
                     .cloned()
-                    .unwrap_or_else(|| "Untagged".into()),
+                    .unwrap_or_else(|| "No bake_part".into()),
                 Grouping::Rule => match rule {
                     Assignment::Rule { key, .. } => key.into(),
                     Assignment::Missing { value, .. } => format!("Missing · {value}"),
@@ -88,10 +88,15 @@ pub fn explicit(scene: &ModelScene, id: usize) -> Option<&String> {
     let p = &scene.placements[id];
     let mesh = &scene.surfaces[p.surface];
     let mat = &scene.materials[mesh.material];
-    [&p.node_tag, &mesh.tag, &mesh.mesh_tag, &mat.tag]
-        .into_iter()
-        .flatten()
-        .next()
+    [
+        &p.node_part,
+        &mesh.part_name,
+        &mesh.mesh_part,
+        &mat.part_name,
+    ]
+    .into_iter()
+    .flatten()
+    .next()
 }
 
 /// Suggest a rule for numbered copies or a shared suffix.

@@ -4,7 +4,7 @@ use crate::buffer::{
     buffer_entry, check, range, whole,
 };
 use crate::voxels::{
-    Fit, Grid,
+    Density, Grid,
     bake::GpuVoxels,
     places::Stamp,
     pool::{Pool, Slot},
@@ -75,7 +75,7 @@ struct PartRow {
 const FAR: u32 = 2;
 /// Bit 2 of [`PartRow::flags`] marks parts for which [`ModelVoxels::lags`] is true.
 const LAGS: u32 = 4;
-/// Bit in [`PartRow::flags`] for the [`VoxelSource::solid`] hint. Must match `SOLID` in
+/// Bit in [`PartRow::flags`] for the [`VoxelSource::opaque`] hint. Must match `SOLID` in
 /// `scene.wesl`.
 const SOLID: u32 = 16;
 
@@ -190,9 +190,9 @@ pub struct VoxelSource<'a> {
     /// If false, the merged copy replaces all its pieces at once.
     pub gradual: bool,
     /// Set this hint for opaque voxels, such as those baked with
-    /// [`Settings::solid`](crate::voxels::bake::Settings::solid). It can speed up drawing opaque voxels and
+    /// [`Settings::opaque`](crate::voxels::bake::Settings::opaque). It can speed up drawing opaque voxels and
     /// slow down drawing translucent ones. It does not change their opacity or the resulting image.
-    pub solid: bool,
+    pub opaque: bool,
 }
 
 struct Part {
@@ -213,7 +213,7 @@ struct Part {
 /// Coarsest voxel level used to build far meshes.
 pub struct Coarsest {
     pub grid: Grid,
-    pub fit: Fit,
+    pub density: Density,
     /// Model-space bounds of occupied voxels.
     pub bounds: (Vec3, Vec3),
     pub buffer: w::Buffer,
@@ -290,7 +290,7 @@ impl ModelVoxels {
                 // Keep drawing those parts individually during the far mesh transition.
                 flags: fit
                     | if coarsest.is_some() { FAR } else { 0 }
-                    | if part.solid { SOLID } else { 0 },
+                    | if part.opaque { SOLID } else { 0 },
                 switch: part.switch,
                 merges: part.merges,
                 gradual: part.gradual,
@@ -367,14 +367,14 @@ impl ModelVoxels {
         let coarsest = voxels.levels.last().and_then(|level| {
             Some(Coarsest {
                 grid: level.grid,
-                fit: voxels.fit,
+                density: voxels.density,
                 bounds: voxels.profile.occupied_bounds(rows.len() - 1)?,
                 buffer: level.buffer.clone(),
                 words: level.words,
                 _memory: memory.reserve(level.buffer.size()),
             })
         });
-        Ok((voxels.fit as u32, rows, fields, coarsest))
+        Ok((voxels.density as u32, rows, fields, coarsest))
     }
 
     /// Copies only the coarsest voxels to the GPU.
@@ -390,7 +390,7 @@ impl ModelVoxels {
             .collect();
         let k = voxels.coarsest();
         let level = &voxels.levels()[k];
-        let fit = level.entry.fit;
+        let fit = level.entry.density;
         let mut fields: Fields = vec![None; rows.len()];
         let Some(bounds) = level.entry.bounds else {
             return Ok((fit as u32, rows, fields, None));
@@ -423,7 +423,7 @@ impl ModelVoxels {
         let joins = k + 1 == rows.len() && !packed;
         let coarsest = joins.then(|| Coarsest {
             grid: level.entry.grid,
-            fit,
+            density: fit,
             bounds,
             buffer,
             words: words.len() as u32,

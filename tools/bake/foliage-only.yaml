@@ -1,6 +1,7 @@
-# Exclude everything except the selected source tags.
-edges: [0.10, 0.20, 0.40]
-defaults: { include: false, fit: scalar }
-tags:
+# Exclude everything except the selected source parts.
+finest: 0.10
+levels: 3
+defaults: { include: false, density: uniform }
+parts:
   foliage: { include: true }
-  card: { include: true, fit: directional }
+  card: { include: true, density: directional }

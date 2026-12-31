@@ -69,7 +69,7 @@ enum Kind {
     /// One voxel level of one part. See [`level_index`].
     Voxels,
     Image,
-    /// Only for meshlets with [`ModelLod::grow`](crate::ModelLod::grow) above zero.
+    /// Only for meshlets with [`ModelLod::grow_to`](crate::ModelLod::grow_to) above zero.
     Grown,
     /// Only for surfaces with [`Surface::vertex_colors`](crate::Surface::vertex_colors).
     Colors,
@@ -241,7 +241,7 @@ impl ModelFile {
                 (own.vertex as usize) < count && own.position.iter().all(|x| x.is_finite())
             };
             ensure!(
-                lod.grown.iter().all(valid) && (info.grow > 0. || lod.grown.is_empty()),
+                lod.grown.iter().all(valid) && (info.grow_to > 0. || lod.grown.is_empty()),
                 "a leaf that was made larger has a bad vertex"
             );
         }
@@ -268,7 +268,7 @@ impl ModelFile {
                 "a part's voxels belong to another bake"
             );
             let suits = |level: &StoredLevel| {
-                level.entry.fit == policy.fit && (policy.compact || !level.packed())
+                level.entry.density == policy.density && (policy.compact || !level.packed())
             };
             ensure!(
                 voxels.levels().iter().all(suits),
@@ -309,14 +309,15 @@ impl ModelFile {
     pub fn from_voxels(voxels: StoredVoxels) -> Result<Self> {
         let levels = voxels.levels();
         let mut recipe = ModelConfig::default();
-        recipe.voxlets.edges = levels.iter().map(|l| l.entry.grid.edge).collect();
+        recipe.voxlets.finest = Some(levels[0].entry.grid.edge);
+        recipe.voxlets.levels = Some(levels.len());
         recipe.defaults.lod = Some(Use::Voxlets.into());
-        recipe.defaults.fit = Some(levels[0].entry.fit);
+        recipe.defaults.density = Some(levels[0].entry.density);
         recipe.defaults.compact = Some(levels.iter().any(StoredLevel::packed));
         // The solid hint can slow down drawing when rays pass through many translucent voxels.
-        recipe.defaults.solid = voxels.is_opaque();
+        recipe.defaults.opaque = voxels.is_opaque();
         let part = Part {
-            tag: None,
+            part_name: None,
             policy: recipe.policy(None),
             placements: vec![],
             merges: 0,
@@ -412,7 +413,7 @@ impl ModelFile {
             use Kind::*;
             let kinds = [Meshlets, Bounds, Groups, Nodes, EncodedTable, EncodedStream];
             sections.extend(kinds.map(|kind| (kind, i)));
-            sections.extend((lod.grow > 0.).then_some((Grown, i)));
+            sections.extend((lod.grow_to > 0.).then_some((Grown, i)));
         }
         let used = (0..).zip(layout.used_textures());
         sections.extend(used.filter(|u| u.1).map(|(i, _)| (Kind::Image, i)));

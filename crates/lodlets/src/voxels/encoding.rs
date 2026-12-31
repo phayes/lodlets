@@ -72,9 +72,9 @@ impl Profile {
             }));
 
             // Check which savings every voxel allows.
-            for r in l.words()[l.header()..].chunks_exact(l.fit.stride()) {
+            for r in l.words()[l.header()..].chunks_exact(l.density.stride()) {
                 same &= *color.get_or_insert(r[0]) == r[0];
-                if half && l.fit == Fit::Scalar {
+                if half && l.density == Density::Uniform {
                     // Reject subnormal results too. Some GPUs flush them to zero.
                     let k = f32::from_bits(r[4]);
                     half = (f16::MIN_POSITIVE.to_f32()..=f16::MAX.to_f32()).contains(&k);
@@ -124,17 +124,23 @@ impl Profile {
 
     /// Chooses the format for a level of the voxels that this profile describes.
     pub fn plan(&self, l: &Level, encoding: Encoding) -> Plan {
-        self.plan_size(l.grid, l.fit, l.occupied(), encoding)
+        self.plan_size(l.grid, l.density, l.occupied(), encoding)
     }
 
-    /// Like [`Self::plan`], for voxels that aren't in memory. Pass the level's grid, fit and
+    /// Like [`Self::plan`], for voxels that aren't in memory. Pass the level's grid, density and
     /// number of occupied cells.
-    pub fn plan_size(&self, grid: Grid, fit: Fit, occupied: usize, encoding: Encoding) -> Plan {
+    pub fn plan_size(
+        &self,
+        grid: Grid,
+        density: Density,
+        occupied: usize,
+        encoding: Encoding,
+    ) -> Plan {
         // Take every saving that the voxels allow.
         let compact = encoding == Encoding::Compact;
         let constant = compact && self.color.is_some();
         let normals = compact && self.normals;
-        let half = compact && self.half && fit == Fit::Scalar;
+        let half = compact && self.half && density == Density::Uniform;
 
         // Densities that don't fit beside the shading values go before all records, in pairs.
         let prefix = if compact { 4 } else { 0 };
@@ -145,7 +151,7 @@ impl Profile {
             + match (normals, half) {
                 (true, true) => 2,
                 (true, false) | (false, true) => 3,
-                (false, false) => fit.stride() - 1,
+                (false, false) => density.stride() - 1,
             };
 
         let flags = (u32::from(constant) * CONSTANT)
@@ -219,7 +225,7 @@ impl Plan {
 
         // Leave room for densities that are stored separately.
         out.resize(self.payload, 0);
-        for (i, r) in records.chunks_exact(level.fit.stride()).enumerate() {
+        for (i, r) in records.chunks_exact(level.density.stride()).enumerate() {
             if self.variable_color() {
                 out.push(r[0]);
             }
@@ -230,7 +236,7 @@ impl Plan {
             };
             if self.normals8() {
                 let [a, e, g, b, c, f] = factors(r);
-                let z = if level.fit == Fit::Directional {
+                let z = if level.density == Density::Directional {
                     r[5] & 65535
                 } else {
                     rate
@@ -296,7 +302,7 @@ mod tests {
             k = src[1] >> 16;
             if !plan.half_rate() {
                 out[4] = src[2];
-                if l.fit == Fit::Directional {
+                if l.density == Density::Directional {
                     out[5] = k;
                 }
             }
@@ -305,7 +311,7 @@ mod tests {
             if plan.half_rate() {
                 k = words[plan.end + index / 2] >> (16 * (index % 2));
             } else {
-                out[4..l.fit.stride()].copy_from_slice(&src[3..l.fit.stride() - 1]);
+                out[4..l.density.stride()].copy_from_slice(&src[3..l.density.stride() - 1]);
             }
         }
         if plan.half_rate() {
@@ -316,7 +322,7 @@ mod tests {
 
     /// Two sizes of voxels with density `k`. Unless `same`, their colours differ. With `large`,
     /// some shading values don't fit in a byte.
-    fn make(fit: Fit, k: f32, same: bool, large: bool) -> Voxels {
+    fn make(density: Density, k: f32, same: bool, large: bool) -> Voxels {
         let g = Grid {
             dims: UVec3::new(36, 20, 28),
             lower: Vec3::splat(-1.),
@@ -324,22 +330,22 @@ mod tests {
         };
         let first = if large { 0xb0003e00 } else { 0xb0003c00 };
         let mut r = [0x123456, first, 0x38003000, 0x3400b100, k.to_bits(), 0];
-        if fit == Fit::Directional {
+        if density == Density::Directional {
             r[4] = 0x40004000;
             r[5] = 0x3c00;
         }
         let ids = [0, 31, 32, 63, 65, g.cells() - 17, g.cells() - 1];
-        let fine = Level::pack(g, fit, ids.map(|i| (i, r))).unwrap();
+        let fine = Level::pack(g, density, ids.map(|i| (i, r))).unwrap();
         if !same {
             r[0] = 0x102030;
         }
-        let coarse = Level::pack(cluster_grid(g), fit, [(0, r)]).unwrap();
+        let coarse = Level::pack(cluster_grid(g), density, [(0, r)]).unwrap();
         Voxels::new([0; 16], vec![fine, coarse]).unwrap()
     }
 
     #[test]
     fn occupied_bounds_follow_cell_faces_each_mip() {
-        let data = make(Fit::Scalar, 1., true, false);
+        let data = make(Density::Uniform, 1., true, false);
         let profile = Profile::new(&data);
         let g = data.levels()[0].grid;
         assert_eq!(profile.occupied_bounds(0), Some((g.lower, g.upper())));
@@ -348,7 +354,7 @@ mod tests {
             profile.occupied_bounds(1),
             Some((g.lower, g.lower + Vec3::splat(g.edge)))
         );
-        let empty = Level::pack(g, Fit::Scalar, []).unwrap();
+        let empty = Level::pack(g, Density::Uniform, []).unwrap();
         let data = Voxels::new([0; 16], vec![empty]).unwrap();
         assert!(Profile::new(&data).occupied_bounds(0).is_none());
     }
@@ -357,10 +363,14 @@ mod tests {
     fn every_voxel_survives_in_every_format() {
         for i in 0..32 {
             let is = |bit: u32| i >> bit & 1 != 0;
-            let fit = if is(0) { Fit::Directional } else { Fit::Scalar };
+            let density = if is(0) {
+                Density::Directional
+            } else {
+                Density::Uniform
+            };
             let [same, large, dense, compact] = [is(1), is(2), is(3), is(4)];
             let rate = if dense { 1e12 } else { 1.1247 };
-            let data = make(fit, rate, same, large);
+            let data = make(density, rate, same, large);
             let encoding = if compact {
                 Encoding::Compact
             } else {
@@ -371,7 +381,10 @@ mod tests {
                 let plan = profile.plan(l, encoding);
                 assert_eq!(plan.variable_color(), !(same && compact));
                 assert_eq!(plan.normals8(), compact && !large);
-                assert_eq!(plan.half_rate(), compact && !dense && fit == Fit::Scalar);
+                assert_eq!(
+                    plan.half_rate(),
+                    compact && !dense && density == Density::Uniform
+                );
 
                 let words = plan.encode(l);
                 assert_eq!(plan.byte_len(), 4 * words.len());
@@ -382,7 +395,7 @@ mod tests {
                         continue;
                     };
                     let orig = l.record(c).unwrap();
-                    assert!(valid_record(&r, fit));
+                    assert!(valid_record(&r, density));
                     assert_eq!(r[0], orig[0]);
                     if plan.normals8() {
                         for (a, b) in factors(&r).into_iter().zip(factors(orig)) {
@@ -395,7 +408,7 @@ mod tests {
                         let [a, b] = [r[4], orig[4]].map(f32::from_bits);
                         assert!((a / b - 1.).abs() <= 0.0005);
                     } else {
-                        assert_eq!(r[4..fit.stride()], orig[4..]);
+                        assert_eq!(r[4..density.stride()], orig[4..]);
                     }
                 }
             }
@@ -405,7 +418,7 @@ mod tests {
     #[test]
     fn preserve_extreme_scalar_rates() {
         for rate in [1e-6, 65536., 1e12] {
-            let v = make(Fit::Scalar, rate, true, false);
+            let v = make(Density::Uniform, rate, true, false);
             let l = &v.levels()[0];
             let plan = Profile::new(&v).plan(l, Encoding::Compact);
             assert!(!plan.half_rate());

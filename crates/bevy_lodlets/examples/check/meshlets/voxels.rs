@@ -6,7 +6,7 @@ use bevy::{
 };
 use bevy_lodlets::{CameraQuality, ViewQuality};
 use lodlets::StoredVoxels;
-use lodlets::voxels::{Fit, Grid, Level, Voxels};
+use lodlets::voxels::{Density, Grid, Level, Voxels};
 use std::collections::HashSet;
 
 /// One color for each voxel size, so that an image shows which size was drawn.
@@ -62,7 +62,7 @@ fn scattered() -> Result<(Voxels, Vec<Cells>)> {
         // Z and 1/1024 along X and Y, as half floats.
         let record = [color, 0x1400, 0x14000000, 0x3c000000, 1e9f32.to_bits(), 0];
         let records = filled.iter().map(|&i| (i, record));
-        levels.push(Level::pack(grid, Fit::Scalar, records)?);
+        levels.push(Level::pack(grid, Density::Uniform, records)?);
         let corner = |i| {
             let steps = grid.coords(i).as_dvec3() * f64::from(grid.edge);
             grid.lower.as_dvec3() + steps
@@ -350,7 +350,7 @@ fn veil(check: &mut Check) -> Result<Handle<LodModelAsset>> {
     };
     let half = std::f32::consts::LN_2.to_bits();
     let record = [0x00ff00, 0x3c00, 0x3c000000, 0x3c000000, half, 0];
-    let level = Level::pack(grid, Fit::Scalar, [(0, record)])?;
+    let level = Level::pack(grid, Density::Uniform, [(0, record)])?;
     add(check, &Voxels::new([4; 16], vec![level])?)
 }
 

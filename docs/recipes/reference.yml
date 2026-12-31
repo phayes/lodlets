@@ -1,0 +1,72 @@
+# Every setting, with its default value. Copy only what you want to change.
+
+# Voxel sizes and sampling for the whole model.
+voxlets:
+  finest: 0.05           # Smallest voxel, in the model's units. Has no default.
+  levels: 4              # Number of sizes, 1 to 32. Each is twice the one before. Has no default.
+  samples_per_axis: 8    # 1 to 32. Doubling it uses four times as many samples.
+  seed: 1                # Changes the random sample positions. The same seed gives the same bake.
+  max_texture: 2048      # Larger textures are halved until they fit, in pixels.
+
+# Limits on the small groups of triangles that are drawn or skipped together.
+meshlets:
+  max_vertices: 128      # 3 to 256.
+  max_triangles: 128     # 1 to 256.
+  group_size: 16         # Meshlets to simplify together, 2 to 64.
+
+# Voxels that replace several parts at once. A set doesn't inherit anything from `defaults`.
+shared_voxlets:
+  whole:
+    finest: 0.20         # Must be one of the sizes above. Has no default.
+    switch_scale: 1      # 2 switches at half the distance.
+    density: uniform     # Or `directional`. See below.
+    opaque: true
+    keep_filled: { one_sided: 0.5, two_sided: 0.9 }
+    compact: false
+    far_mesh: true
+
+# For parts without a rule, and for settings that a rule leaves out.
+defaults:
+  # Choose from foliage, twigs, wood, grass, cards, stone, solid or ground.
+  # Settings written beside a preset replace the preset's own. There is no default.
+  # preset: solid
+
+  # What to draw, from near to far. Use `meshlets`, `voxlets` or both in that order, and then
+  # optionally the name of one shared set.
+  lod: [meshlets]
+
+  # --- Dividing and switching ---
+  # The most placements in one part. Larger parts are divided by position. Off by default.
+  # split: 1024
+  merge: true            # Also bake a divided part's voxels as one set. Faster from afar, but
+                         # takes about twice the voxel memory.
+  switch_scale: 1        # How soon triangles become voxels. 2 switches at half the distance.
+
+  # --- Triangles ---
+  keep_area: 0           # Share of the surface to keep while simplifying, 0 to 1. Try 0.8 for leaves.
+  grow_to: 0             # Enlarge the remaining leaves towards this share of the surface, 0 to 1.
+                         # Set it above keep_area. Trunks and branches can swell, so keep them out.
+  fade_scale: 1          # How soon tiny things fade out. 2 is sooner and 0 is never.
+                         # Only for parts that stay triangles.
+  normal_weight: 0.5     # How strongly to protect shading while simplifying.
+  uv_weight: 1           # The same for texture coordinates.
+  color_weight: 0.5      # The same for vertex colours.
+
+  # --- Voxels ---
+  opaque: true           # Every voxel blocks all light, and some thin ones are left out. Faster and
+                         # smaller. Set it to false if fine details disappear.
+  # Opaque voxels that always stay, by the share covered from one side. Lower keeps more.
+  # Use one number for both, or `off` to let any voxel be left out.
+  keep_filled: { one_sided: 0.5, two_sided: 0.9 }
+  density: uniform       # `directional` suits flat sheets that look thin edge-on.
+  compact: false         # Store voxels in a smaller, slightly rounded format.
+  far_mesh: true         # Join the single mesh that draws many distant models.
+
+# Rules for single parts. They take the same settings as `defaults`.
+parts:
+  Everything_*:
+    lod: [meshlets, voxlets, whole]
+
+# Materials that keep texture coordinates and tangents they don't need themselves, because the
+# app will replace them. Empty by default.
+keep_uvs: []

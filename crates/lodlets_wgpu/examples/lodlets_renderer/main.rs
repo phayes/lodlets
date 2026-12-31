@@ -41,7 +41,7 @@ fn main() -> Result<()> {
         .layout()
         .parts
         .iter()
-        .any(|part| part.policy.far && part.policy.lod.own.voxlets());
+        .any(|part| part.policy.far_mesh && part.policy.lod.own.voxlets());
     let mut app = App::new((&device, &queue), programs(&device)?, &source, SIZE)?;
 
     // Depth must be reversed. wgpu uses the same clip space as Direct3D.

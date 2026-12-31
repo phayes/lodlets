@@ -11,8 +11,8 @@ independent coarsest-first cuts on the GPU with the `cut-study` feature.
 
 ## One bake for every traversal
 
-Each successive edge in `BakeOptions::edges` doubles. The first edge can be any
-valid size in source units. The smallest cells establish the lower corner
+Set `BakeOptions::finest` to a positive size in source units and `BakeOptions::levels`
+to the number of grid sizes. Each successive width doubles. The smallest cells establish the lower corner
 of all grids. Each following dimension is `4 × ceil(previous / 8)` cells.
 Only the upper faces gain padding. Every 4³ parent block owns up to eight
 child blocks, even for a single sheet or odd block counts. Each level

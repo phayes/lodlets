@@ -49,7 +49,7 @@ pub(super) fn plan(
             vertex_count: shape.vertices.len() as u32,
             index_format: Some(w::IndexFormat::Uint32),
             index_count: Some(3 * shape.faces.len() as u32),
-            flags: if finishes[shape.surface as usize].solid {
+            flags: if finishes[shape.surface as usize].opaque {
                 AccelerationStructureGeometryFlags::OPAQUE
             } else {
                 AccelerationStructureGeometryFlags::empty()

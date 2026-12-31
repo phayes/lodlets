@@ -1353,7 +1353,7 @@ impl Input {
                 row[52..55].copy_from_slice(&grid.lower.to_array().map(f32::to_bits));
                 row[55] = grid.edge.to_bits();
                 row[56..59].copy_from_slice(&grid.dims.to_array());
-                row[59] = coarsest.fit as u32;
+                row[59] = coarsest.density as u32;
                 row[60] = part_seed(member.seed, part.number);
                 rows.push(row);
                 uses.push(table);

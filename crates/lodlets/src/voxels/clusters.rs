@@ -27,9 +27,9 @@ mod tests {
         assert_eq!(c.dims, UVec3::new(4, 8, 8));
         assert_eq!(c.lower, g.lower);
 
-        let empty = |grid| Level::pack(grid, Fit::Scalar, []).unwrap();
+        let empty = |grid| Level::pack(grid, Density::Uniform, []).unwrap();
         assert!(Voxels::new([0; 16], vec![empty(g), empty(c)]).is_ok());
-        let directional = Level::pack(c, Fit::Directional, []).unwrap();
+        let directional = Level::pack(c, Density::Directional, []).unwrap();
         assert!(Voxels::new([1; 16], vec![empty(g), directional]).is_err());
         assert!(Voxels::new([1; 16], vec![]).is_err());
         for bad in [

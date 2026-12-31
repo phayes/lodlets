@@ -1,6 +1,6 @@
 //! What a file says about each size of voxels, and the checks that its data agrees.
 use crate::voxels::{
-    Error, Fit, Grid, Result, cluster_grid,
+    Density, Error, Grid, Result, cluster_grid,
     encoding::{CONSTANT, Encoding, HALF, NORMALS},
 };
 use glam::{UVec3, Vec3};
@@ -9,7 +9,7 @@ use glam::{UVec3, Vec3};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LevelEntry {
     pub grid: Grid,
-    pub fit: Fit,
+    pub density: Density,
     /// Bounds along the outer faces of occupied cells, or `None` if the level is
     /// empty.
     pub bounds: Option<(Vec3, Vec3)>,
@@ -25,7 +25,7 @@ pub(crate) const ENTRY_WORDS: usize = 16;
 /// Checks that each level has exactly half the resolution of the one before it.
 pub(crate) fn check_chain(levels: &[LevelEntry]) -> Result<()> {
     let mut pairs = levels.windows(2);
-    if pairs.any(|p| p[1].grid != cluster_grid(p[0].grid) || p[0].fit != p[1].fit) {
+    if pairs.any(|p| p[1].grid != cluster_grid(p[0].grid) || p[0].density != p[1].density) {
         return Err(Error::Invalid("expected aligned 2:1 mip levels"));
     }
     Ok(())
@@ -36,9 +36,9 @@ impl LevelEntry {
     pub(crate) fn to_words(self) -> [u32; ENTRY_WORDS] {
         let [x, y, z] = self.grid.lower.to_array().map(f32::to_bits);
         let [across, up, deep] = self.grid.dims.to_array();
-        let fit = match self.fit {
-            Fit::Scalar => 0,
-            Fit::Directional => 1,
+        let density = match self.density {
+            Density::Uniform => 0,
+            Density::Directional => 1,
         };
         let (low, high) = self.bounds.unwrap_or_default();
         let [a, b, c] = low.to_array().map(f32::to_bits);
@@ -46,7 +46,7 @@ impl LevelEntry {
         let edge = self.grid.edge.to_bits();
         let (occupied, bytes) = (self.occupied, self.field_bytes);
         [
-            x, y, z, edge, across, up, deep, fit, a, b, c, d, e, f, occupied, bytes,
+            x, y, z, edge, across, up, deep, density, a, b, c, d, e, f, occupied, bytes,
         ]
     }
 
@@ -59,10 +59,10 @@ impl LevelEntry {
             dims: UVec3::new(w[4], w[5], w[6]),
         };
         grid.validate()?;
-        let fit = match w[7] {
-            0 => Fit::Scalar,
-            1 => Fit::Directional,
-            _ => return Err(Error::Invalid("unknown fit")),
+        let density = match w[7] {
+            0 => Density::Uniform,
+            1 => Density::Directional,
+            _ => return Err(Error::Invalid("unknown density")),
         };
         let (lo, hi, occupied) = (vec(8), vec(11), w[14]);
         if occupied > grid.cells()
@@ -76,7 +76,7 @@ impl LevelEntry {
         }
         Ok(Self {
             grid,
-            fit,
+            density,
             bounds: (occupied != 0).then_some((lo, hi)),
             occupied,
             field_bytes: w[15],
@@ -190,7 +190,7 @@ impl FieldCheck {
             return Err(Error::Invalid("field occupancy"));
         }
         if self.encoding == Encoding::Original
-            && words != self.end + self.records() * self.entry.fit.stride()
+            && words != self.end + self.records() * self.entry.density.stride()
         {
             return Err(Error::Invalid("field size"));
         }
@@ -212,7 +212,7 @@ impl FieldCheck {
         let [code, _, payload, end] = self.header;
         let has = |bit: u32| code & bit != 0;
         if code & 255 & !(CONSTANT | NORMALS | HALF) != 0
-            || (has(HALF) && self.entry.fit != Fit::Scalar)
+            || (has(HALF) && self.entry.density != Density::Uniform)
         {
             return Err(Error::Invalid("field flags"));
         }
@@ -221,7 +221,7 @@ impl FieldCheck {
             + match (has(NORMALS), has(HALF)) {
                 (true, true) => 2,
                 (true, false) | (false, true) => 3,
-                (false, false) => self.entry.fit.stride() - 1,
+                (false, false) => self.entry.density.stride() - 1,
             };
         let rates = if has(HALF) && !has(NORMALS) {
             self.records().div_ceil(2)
@@ -269,20 +269,21 @@ mod tests {
     };
 
     /// The same voxels in both encodings, with the data of the finest size.
-    fn samples(fit: Fit) -> [(LevelEntry, Encoding, Vec<u32>); 2] {
+    fn samples(density: Density) -> [(LevelEntry, Encoding, Vec<u32>); 2] {
         let fine = Grid {
             dims: UVec3::new(36, 20, 28),
             lower: Vec3::splat(-1.),
             edge: 0.125,
         };
         let mut record = [0x123456, 0xb0003c00, 0x38003000, 0x3400b100, 0x3fa00000, 0];
-        if fit == Fit::Directional {
+        if density == Density::Directional {
             record[4] = 0x40004000;
             record[5] = 0x3c00;
         }
         let n = fine.cells();
-        let level =
-            |grid, ids: &[u32]| Level::pack(grid, fit, ids.iter().map(|&i| (i, record))).unwrap();
+        let level = |grid, ids: &[u32]| {
+            Level::pack(grid, density, ids.iter().map(|&i| (i, record))).unwrap()
+        };
         let levels = vec![
             level(fine, &[0, 31, 32, 63, 65, n - 17, n - 1]),
             level(cluster_grid(fine), &[0, 9]),
@@ -304,7 +305,10 @@ mod tests {
 
     #[test]
     fn incremental_check_agrees_at_every_split() {
-        for (entry, encoding, words) in [Fit::Scalar, Fit::Directional].map(samples).concat() {
+        for (entry, encoding, words) in [Density::Uniform, Density::Directional]
+            .map(samples)
+            .concat()
+        {
             let bytes: &[u8] = bytemuck::cast_slice(&words);
             for cut in (0..=bytes.len()).step_by(4) {
                 let mut check = FieldCheck::new(entry, encoding);
@@ -319,7 +323,7 @@ mod tests {
 
     #[test]
     fn empty_blocks_need_a_jump_in_every_direction() {
-        for (entry, encoding, words) in samples(Fit::Scalar) {
+        for (entry, encoding, words) in samples(Density::Uniform) {
             let start = if encoding == Encoding::Compact { 4 } else { 0 };
             let rows = words[start..start + 3 * entry.blocks()].as_chunks::<3>().0;
             let empty = rows.iter().position(|h| h[0] | h[1] == 0).unwrap();
@@ -333,7 +337,10 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_offsets_and_sizes() {
-        for (entry, encoding, words) in [Fit::Scalar, Fit::Directional].map(samples).concat() {
+        for (entry, encoding, words) in [Density::Uniform, Density::Directional]
+            .map(samples)
+            .concat()
+        {
             check(entry, encoding, &words).unwrap();
             assert!(check(entry, encoding, &words[..words.len() - 1]).is_err());
 

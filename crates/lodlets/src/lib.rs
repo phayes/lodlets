@@ -30,9 +30,9 @@ pub mod view;
 pub mod voxels;
 pub mod walk;
 
-pub use bake::{Fit, KeepFilled, Mesh, Wrap};
+pub use bake::{Density, KeepFilled, Mesh, Wrap};
 pub use config::{
-    Lod, MaterialPreset, MeshletSettings, ModelConfig, Policy, SharedVoxels, TagPolicy, Use,
+    Lod, MeshletSettings, ModelConfig, PartPolicy, PartPreset, Policy, SharedVoxels, Use,
     VoxletSettings,
 };
 pub use file::{LevelEntry, ModelFile, StoredLevel, StoredVoxels, ranges};
@@ -44,7 +44,7 @@ pub use model::{
     Image, Material, ModelScene, Placement, SourceModel, Surface, VOXEL_REFLECTANCE,
     VOXEL_ROUGHNESS,
 };
-pub use plan::{Assignment, ModelPlan, Part, TagOrigin, TagRules, divide};
+pub use plan::{Assignment, ModelPlan, Part, PartOrigin, PartRules, divide};
 pub use quality::{FarQuality, Quality, ViewQuality};
 pub use rules::HandoffMode;
 pub use scene::{Entry, Object, Scene};

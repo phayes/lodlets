@@ -2,7 +2,7 @@
 use super::*;
 use bevy_lodlets::{FarGroup, LodFarGroup, LodFarMember, ShowRepresentations, ViewQuality};
 
-const EDGES: &str = "voxlets: { edges: [0.025, 0.05, 0.1] }";
+const EDGES: &str = "voxlets: { finest: 0.025, levels: 3 }";
 /// Far mesh cell width in world units.
 const PITCH: f32 = 0.05;
 const SEEDS: [u32; 3] = [0x5a17_93c1, 0x0bad_cafe, 0x7777_1234];
@@ -363,7 +363,7 @@ fn ungrouped(check: &mut Check, id: Entity, shot: &Shot, name: &str) -> Result<(
 
 /// Check that a stale far mesh never shows a model in its previous state.
 fn changes(check: &mut Check, baker: &ModelBaker) -> Result<()> {
-    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], switch: 1000 }}");
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], switch_scale: 1000 }}");
     let asset = check.add(rock(12, false).bake_with(baker, &settings)?);
     let shot = shots().remove(1);
     check.look(&shot);
@@ -492,7 +492,7 @@ fn kept(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         Ok(check.add(subject.bake_with(baker, &settings)?))
     };
     let solid = bake("lod: [meshlets]")?;
-    let left_out = bake("lod: [voxlets], far: false")?;
+    let left_out = bake("lod: [voxlets], far_mesh: false")?;
     let included = bake("lod: [voxlets]")?;
     let poses = poses();
 
@@ -533,7 +533,7 @@ fn kept(check: &mut Check, baker: &ModelBaker) -> Result<()> {
 /// Each camera waits for every eligible part to finish switching to voxels before drawing
 /// the far mesh.
 fn waits(check: &mut Check, baker: &ModelBaker) -> Result<()> {
-    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], switch: 2 }}");
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets], switch_scale: 2 }}");
     let model = rock(12, false).bake_with(baker, &settings)?;
     let bounds = model.voxels[0].as_ref().unwrap();
     let bounds = bounds.profile.occupied_bounds(2).unwrap();
@@ -941,7 +941,7 @@ fn reload(check: &mut Check, baker: &ModelBaker) -> Result<()> {
 fn parallel(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let mut images = check.app.world_mut().resource_mut::<Assets<Image>>();
     let subject = card(&mut images);
-    let settings = format!("{EDGES}\ndefaults: {{ lod: [voxlets], fit: directional }}");
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [voxlets], density: directional }}");
     let asset = check.add(subject.bake_with(baker, &settings)?);
     let settings = far_group(PITCH, f32::INFINITY);
     let id = check.app.world_mut().spawn(settings).id();

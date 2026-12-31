@@ -87,7 +87,7 @@ fn look(meshes: Arc<Meshes>, coarse: Arc<ModelVoxels>, kind: Use) -> Look {
     policy.lod = kind.into();
     let part = Part {
         policy,
-        tag: None,
+        part_name: None,
         placements: vec![],
         set: None,
         merges: 0,

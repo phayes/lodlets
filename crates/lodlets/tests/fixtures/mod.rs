@@ -58,7 +58,7 @@ pub fn grid() -> Grid {
 
 pub fn settings() -> Settings {
     Settings {
-        fit: Fit::Directional,
+        density: Density::Directional,
         ..Default::default()
     }
 }
@@ -145,37 +145,38 @@ pub fn check_sides(level: &Level, turned: bool) {
     assert_eq!(color != 0xff00, turned, "{color:06x}");
 }
 
-pub fn recipe() -> (BakeOptions, BakeTags) {
+pub fn recipe() -> (BakeOptions, BakeParts) {
     let options = BakeOptions {
-        edges: vec![0.25, 0.5],
-        defaults: TagOptions {
+        finest: Some(0.25),
+        levels: Some(2),
+        defaults: PartOptions {
             include: Some(false),
-            fit: Some(Fit::Scalar),
+            density: Some(Density::Uniform),
         },
-        tags: [
+        parts: [
             (
                 "scrim".into(),
-                TagOptions {
+                PartOptions {
                     include: Some(true),
-                    fit: Some(Fit::Directional),
+                    density: Some(Density::Directional),
                 },
             ),
             (
                 "post".into(),
-                TagOptions {
+                PartOptions {
                     include: Some(true),
-                    fit: None,
+                    density: None,
                 },
             ),
         ]
         .into(),
         ..BakeOptions::default()
     };
-    let tags = BakeTags {
+    let parts = BakeParts {
         materials: [(0, "scrim".into()), (1, "post".into())].into(),
-        ..BakeTags::default()
+        ..BakeParts::default()
     };
-    (options, tags)
+    (options, parts)
 }
 
 /// Places a small card first so the sheet's tree starts at a nonzero index.

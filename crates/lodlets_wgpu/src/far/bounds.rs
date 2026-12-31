@@ -126,7 +126,7 @@ fn extent(cells: impl Iterator<Item = UVec3>) -> Option<(UVec3, UVec3)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxels::Fit;
+    use crate::voxels::Density;
 
     fn field(cells: &[UVec3]) -> Level {
         let grid = Grid {
@@ -137,7 +137,7 @@ mod tests {
         let mut ids: Vec<_> = cells.iter().map(|&c| grid.index(c)).collect();
         ids.sort_unstable();
         let cell = [0xff, 0x3c00, 0x3c000000, 0x3c000000, 1f32.to_bits(), 0];
-        Level::pack(grid, Fit::Scalar, ids.into_iter().map(|i| (i, cell))).unwrap()
+        Level::pack(grid, Density::Uniform, ids.into_iter().map(|i| (i, cell))).unwrap()
     }
     fn floats(record: &[[u32; 2]]) -> Vec<[f32; 2]> {
         record.iter().map(|p| p.map(f32::from_bits)).collect()
@@ -194,7 +194,7 @@ mod tests {
         };
         let cell = [0xff, 0x3c00, 0x3c000000, 0x3c000000, 1f32.to_bits(), 0];
         let ends = [UVec3::ZERO, UVec3::new(3, 65535, 3)].map(|c| (grid.index(c), cell));
-        let level = Level::pack(grid, Fit::Scalar, ends).unwrap();
+        let level = Level::pack(grid, Density::Uniform, ends).unwrap();
         let shape = Shape {
             slabs: 0,
             boxes: 65536,

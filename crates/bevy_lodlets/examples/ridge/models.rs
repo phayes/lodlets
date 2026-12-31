@@ -24,28 +24,30 @@ use twox_hash::XxHash3_128;
 /// Trunks and branches stay triangles. Leaves turn into voxels in the distance.
 const TREES: &str = "
 voxlets:
-  edges: [0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6]
-tags:
+  finest: 0.025
+  levels: 7
+parts:
   Wood: { lod: [meshlets] }
   Foliage:
     lod: [meshlets, voxlets]
     split: 256
-    solid: true
+    opaque: true
     compact: true
     keep_area: 0.8
-    grow: 0.9
+    grow_to: 0.9
 ";
 
 /// Each patch of grass or shrubs is a part of its own, so that it can change by itself.
 const SCENERY: &str = "
 voxlets:
-  edges: [0.05, 0.1, 0.2, 0.4, 0.8, 1.6]
-tags:
-  Ground: { lod: [meshlets], fade_out: 0 }
+  finest: 0.05
+  levels: 6
+parts:
+  Ground: { lod: [meshlets], fade_scale: 0 }
   Rock: { lod: [meshlets] }
   Stem: { lod: [meshlets] }
-  Shrub: { lod: [meshlets, voxlets], split: 1, solid: true, compact: true, keep_area: 0.8 }
-  Grass: { lod: [meshlets, voxlets], split: 1, solid: true, compact: true, keep_area: 0.8 }
+  Shrub: { lod: [meshlets, voxlets], split: 1, opaque: true, compact: true, keep_area: 0.8 }
+  Grass: { lod: [meshlets, voxlets], split: 1, opaque: true, compact: true, keep_area: 0.8 }
 ";
 
 /// Pixels along each side of a [`Palette`].
@@ -92,7 +94,7 @@ impl Library {
                 let own = own.with_context(|| format!("no material named {name}"))?;
                 *own = Material {
                     name: own.name.take(),
-                    tag: own.tag.take(),
+                    part_name: own.part_name.take(),
                     color: color.extend(1.),
                     double_sided: true,
                     ..default()
@@ -259,7 +261,7 @@ fn patches(shape: &Shape, width: f32) -> Vec<Vec<[u32; 3]>> {
 /// Adds a mesh of these triangles, with only the vertices that they use.
 fn add(
     model: &mut SourceModel,
-    tag: &str,
+    part_name: &str,
     material: usize,
     vertices: &[Vertex],
     faces: &[[u32; 3]],
@@ -292,12 +294,12 @@ fn add(
         color: None,
         node: scene.placements.len(),
         node_name: None,
-        node_tag: Some(tag.to_owned()),
+        node_part: Some(part_name.to_owned()),
     });
     scene.surfaces.push(Surface {
         name: None,
-        tag: None,
-        mesh_tag: None,
+        part_name: None,
+        mesh_part: None,
         material,
         vertex_colors: false,
         triangles: mesh.faces.len() as u32,

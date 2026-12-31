@@ -1,6 +1,6 @@
 //! Edit overrides while displaying the effective values used by ModelPlan.
 use super::*;
-use lodlets::{Fit, MaterialPreset, TagPolicy, Use};
+use lodlets::{Density, PartPolicy, PartPreset, Use};
 
 pub(super) fn panel(ui: &mut Ui, studio: &mut Studio) {
     let doc = studio.doc.as_deref_mut().unwrap();
@@ -105,7 +105,7 @@ pub(super) fn panel(ui: &mut Ui, studio: &mut Studio) {
     let active = rule(&mut next, key);
     let count = key.map_or(doc.parts.defaults, |name| {
         doc.recipe
-            .tags
+            .parts
             .get_index_of(name)
             .map_or(0, |i| doc.parts.matches[i])
     });
@@ -122,13 +122,13 @@ pub(super) fn panel(ui: &mut Ui, studio: &mut Studio) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add_enabled(
-                    *active != TagPolicy::default(),
+                    *active != PartPolicy::default(),
                     Button::new("Reset").small(),
                 )
                 .on_hover_text("Clear the preset and all overrides in this rule")
                 .clicked()
             {
-                *active = TagPolicy::default();
+                *active = PartPolicy::default();
             }
             show = ui
                 .add_enabled(count > 0, Button::new("Show").small())
@@ -188,15 +188,15 @@ pub(super) fn panel(ui: &mut Ui, studio: &mut Studio) {
     }
 }
 
-fn rule<'a>(recipe: &'a mut ModelConfig, key: Option<&str>) -> &'a mut TagPolicy {
+fn rule<'a>(recipe: &'a mut ModelConfig, key: Option<&str>) -> &'a mut PartPolicy {
     match key {
-        Some(name) => recipe.tags.get_mut(name).unwrap(),
+        Some(name) => recipe.parts.get_mut(name).unwrap(),
         None => &mut recipe.defaults,
     }
 }
 
 fn presets(ui: &mut Ui, recipe: &mut ModelConfig, key: Option<&str>, width: f32) {
-    use MaterialPreset::*;
+    use PartPreset::*;
     let selected = rule(recipe, key).preset;
     let inherit = match key.and(recipe.defaults.preset) {
         Some(preset) => format!("Inherit ({preset:?})"),
@@ -204,7 +204,7 @@ fn presets(ui: &mut Ui, recipe: &mut ModelConfig, key: Option<&str>, width: f32)
         None => "None".into(),
     };
     ui.horizontal(|ui| {
-        ui.label("Material preset");
+        ui.label("Part preset");
         ComboBox::from_id_salt("material preset")
             .width(ui.available_width())
             .height(320.)
@@ -236,29 +236,30 @@ fn presets(ui: &mut Ui, recipe: &mut ModelConfig, key: Option<&str>, width: f32)
     });
 }
 
-fn apply_preset(recipe: &mut ModelConfig, key: Option<&str>, preset: MaterialPreset, width: f32) {
+fn apply_preset(recipe: &mut ModelConfig, key: Option<&str>, preset: PartPreset, width: f32) {
     // Drop a redundant LOD override, but keep explicit membership of a
     // shared set (or an opt-out from one in the defaults).
     let inherits_set = key
         .and(recipe.defaults.lod.as_ref())
         .is_some_and(|lod| lod.shared.is_some());
-    let tag = rule(recipe, key);
-    if !inherits_set && tag.lod.as_ref().is_some_and(|lod| lod.shared.is_none()) {
-        tag.lod = None;
+    let rule = rule(recipe, key);
+    if !inherits_set && rule.lod.as_ref().is_some_and(|lod| lod.shared.is_none()) {
+        rule.lod = None;
     }
-    preset.apply(tag);
-    if recipe.voxlets.edges.is_empty() && recipe.policy(key).lod.own.voxlets() {
-        recipe.voxlets.edges = widths(width, 4);
+    preset.apply(rule);
+    if recipe.voxlets.finest.is_none() && recipe.policy(key).lod.own.voxlets() {
+        recipe.voxlets.finest = Some(width);
+        recipe.voxlets.levels = Some(4);
     }
 }
 
 fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig) {
-    section(ui, "Tag rules");
+    section(ui, "Part rules");
     ui.weak("Exact names first, then globs from top to bottom.");
     if edit
         .rule
         .as_ref()
-        .is_some_and(|k| !next.tags.contains_key(k))
+        .is_some_and(|k| !next.parts.contains_key(k))
     {
         edit.rule = None;
     }
@@ -274,8 +275,8 @@ fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig)
     if row(ui, "Defaults", doc.parts.defaults, edit.rule.is_none()) {
         edit.rule = None;
     }
-    let index = edit.rule.as_ref().and_then(|k| next.tags.get_index_of(k));
-    let len = next.tags.len();
+    let index = edit.rule.as_ref().and_then(|k| next.parts.get_index_of(k));
+    let len = next.parts.len();
     if len > 0 {
         let mut list = ScrollArea::vertical()
             .id_salt("rules")
@@ -289,7 +290,7 @@ fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig)
         edit.reveal_rule = false;
         list.show_rows(ui, 26., len, |ui, range| {
             for i in range {
-                let (name, _) = next.tags.get_index(i).unwrap();
+                let (name, _) = next.parts.get_index(i).unwrap();
                 if row(ui, name, doc.parts.matches[i], Some(i) == index) {
                     edit.rule = Some(name.clone());
                 }
@@ -299,18 +300,18 @@ fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig)
     if let Some(i) = index {
         ui.horizontal(|ui| {
             if ui.add_enabled(i > 0, Button::new("Up").small()).clicked() {
-                next.tags.move_index(i, i - 1);
+                next.parts.move_index(i, i - 1);
                 edit.reveal_rule = true;
             }
             if ui
                 .add_enabled(i + 1 < len, Button::new("Down").small())
                 .clicked()
             {
-                next.tags.move_index(i, i + 1);
+                next.parts.move_index(i, i + 1);
                 edit.reveal_rule = true;
             }
             if ui.small_button("Remove").clicked() {
-                next.tags.shift_remove_index(i);
+                next.parts.shift_remove_index(i);
                 edit.rule = None;
             }
         });
@@ -321,7 +322,7 @@ fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig)
                 .hint_text("Leaf.* or *_bark")
                 .desired_width(ui.available_width() - 64.),
         );
-        let valid = !edit.name.trim().is_empty() && !next.tags.contains_key(&edit.name);
+        let valid = !edit.name.trim().is_empty() && !next.parts.contains_key(&edit.name);
         if ui
             .add_enabled(valid, Button::new("Add"))
             .on_hover_text("Add a rule that inherits the defaults")
@@ -329,16 +330,16 @@ fn rules(ui: &mut Ui, doc: &Document, edit: &mut Editor, next: &mut ModelConfig)
             || valid && response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
         {
             let name = std::mem::take(&mut edit.name);
-            next.tags.insert(name.clone(), TagPolicy::default());
+            next.parts.insert(name.clone(), PartPolicy::default());
             edit.rule = Some(name);
             edit.reveal_rule = true;
         }
     });
-    if doc.parts.missing > 0 && ui.button("Add missing bake tags").clicked() {
+    if doc.parts.missing > 0 && ui.button("Add missing part rules").clicked() {
         let matcher = doc.recipe.rules();
         for i in 0..doc.scene().placements.len() {
             if let Assignment::Missing { value, .. } = matcher.resolve(doc.scene(), i) {
-                next.tags.entry(value.to_owned()).or_default();
+                next.parts.entry(value.to_owned()).or_default();
             }
         }
     }
@@ -366,7 +367,7 @@ fn field<T: Clone>(
     });
 }
 
-fn settings(ui: &mut Ui, tag: &mut TagPolicy, p: &mut lodlets::Policy) {
+fn settings(ui: &mut Ui, rule: &mut PartPolicy, p: &mut lodlets::Policy) {
     ui.horizontal_wrapped(|ui| {
         for (kind, name) in [
             (Use::Meshlets, "Meshlets"),
@@ -374,50 +375,50 @@ fn settings(ui: &mut Ui, tag: &mut TagPolicy, p: &mut lodlets::Policy) {
             (Use::Voxlets, "Voxlets"),
         ] {
             if ui.selectable_value(&mut p.lod.own, kind, name).clicked() {
-                tag.lod = Some(p.lod.clone());
+                rule.lod = Some(p.lod.clone());
             }
         }
-        if tag.lod.is_some()
+        if rule.lod.is_some()
             && ui
                 .small_button("Clear")
                 .on_hover_text("Inherit LOD")
                 .clicked()
         {
-            tag.lod = None;
+            rule.lod = None;
         }
     });
     if let Some(set) = &p.lod.shared {
         ui.weak(format!("Then shared set “{set}”"));
     }
     if p.lod.own.meshlets() {
-        field(ui, &mut tag.keep_area, &mut p.keep_area, |ui, v| {
+        field(ui, &mut rule.keep_area, &mut p.keep_area, |ui, v| {
             ui.add(Slider::new(v, 0.0..=1.).text("Keep area"))
                 .on_hover_text(
                     "Stop simplifying when less than this fraction of surface area remains",
                 )
         });
-        field(ui, &mut tag.grow, &mut p.grow, |ui, v| {
-            ui.add(Slider::new(v, 0.0..=1.).text("Grow"))
+        field(ui, &mut rule.grow_to, &mut p.grow_to, |ui, v| {
+            ui.add(Slider::new(v, 0.0..=1.).text("Grow to"))
                 .on_hover_text("Enlarge remaining leaves to retain this share of their area")
         });
     }
     if p.lod.own == Use::Both {
-        field(ui, &mut tag.switch, &mut p.switch, |ui, v| {
+        field(ui, &mut rule.switch_scale, &mut p.switch_scale, |ui, v| {
             ui.add(
                 Slider::new(v, 0.1..=8.)
                     .logarithmic(true)
                     .clamping(SliderClamping::Edits)
-                    .text("Switch"),
+                    .text("Switch scale"),
             )
             .on_hover_text("Higher values switch to voxlets closer to the camera")
         });
     }
     ui.collapsing("More part settings", |ui| {
         for (label, slot, value) in [
-            ("Fade out", &mut tag.fade_out, &mut p.fade_out),
-            ("Normals", &mut tag.normal_weight, &mut p.normal_weight),
-            ("UV weight", &mut tag.uv_weight, &mut p.uv_weight),
-            ("Color weight", &mut tag.color_weight, &mut p.color_weight),
+            ("Fade scale", &mut rule.fade_scale, &mut p.fade_scale),
+            ("Normals", &mut rule.normal_weight, &mut p.normal_weight),
+            ("UV weight", &mut rule.uv_weight, &mut p.uv_weight),
+            ("Color weight", &mut rule.color_weight, &mut p.color_weight),
         ] {
             field(ui, slot, value, |ui, v| {
                 ui.add(
@@ -428,35 +429,38 @@ fn settings(ui: &mut Ui, tag: &mut TagPolicy, p: &mut lodlets::Policy) {
             });
         }
         ui.horizontal(|ui| {
-            let mut split = tag.split.is_some();
+            let mut split = rule.split.is_some();
             if ui.checkbox(&mut split, "Split every").changed() {
-                tag.split = split.then_some(p.split.unwrap_or(32));
+                rule.split = split.then_some(p.split.unwrap_or(32));
             }
-            if let Some(n) = &mut tag.split {
+            if let Some(n) = &mut rule.split {
                 ui.add(DragValue::new(n).range(1..=u32::MAX));
             } else if let Some(n) = p.split {
                 ui.weak(format!("Inherit {n}"));
             }
         });
         if p.lod.own.voxlets() {
-            let mut directional = p.fit == Fit::Directional;
+            let mut directional = p.density == Density::Directional;
             ui.horizontal(|ui| {
-                if ui.checkbox(&mut directional, "Directional fit").changed() {
-                    tag.fit = Some(if directional {
-                        Fit::Directional
+                if ui
+                    .checkbox(&mut directional, "Directional density")
+                    .changed()
+                {
+                    rule.density = Some(if directional {
+                        Density::Directional
                     } else {
-                        Fit::Scalar
+                        Density::Uniform
                     });
                 }
-                if tag.fit.is_some() && ui.small_button("Clear").clicked() {
-                    tag.fit = None;
+                if rule.density.is_some() && ui.small_button("Clear").clicked() {
+                    rule.density = None;
                 }
             });
             for (name, slot, value) in [
-                ("Solid voxels", &mut tag.solid, &mut p.solid),
-                ("Compact storage", &mut tag.compact, &mut p.compact),
-                ("Merge split parts", &mut tag.merge, &mut p.merge),
-                ("Include in far mesh", &mut tag.far, &mut p.far),
+                ("Opaque voxels", &mut rule.opaque, &mut p.opaque),
+                ("Compact storage", &mut rule.compact, &mut p.compact),
+                ("Merge split parts", &mut rule.merge, &mut p.merge),
+                ("Include in far mesh", &mut rule.far_mesh, &mut p.far_mesh),
             ] {
                 field(ui, slot, value, |ui, v| ui.checkbox(v, name));
             }
@@ -464,26 +468,23 @@ fn settings(ui: &mut Ui, tag: &mut TagPolicy, p: &mut lodlets::Policy) {
     });
 }
 
-fn widths(finest: f32, levels: usize) -> Vec<f32> {
-    (0..levels).map(|i| finest * (1u32 << i) as f32).collect()
-}
-
 fn voxels(ui: &mut Ui, next: &mut ModelConfig, width: f32, needed: bool) {
     let v = &mut next.voxlets;
-    let missing = needed && v.edges.is_empty();
+    let missing = needed && v.finest.is_none();
     if missing && ui.button("Set 4 voxel sizes from model bounds").clicked() {
-        v.edges = widths(width, 4);
+        v.finest = Some(width);
+        v.levels = Some(4);
     }
-    let label = if v.edges.is_empty() {
+    let label = if v.finest.is_none() {
         "Voxlets".into()
     } else {
-        format!("Voxlets   ·   {} levels", v.edges.len())
+        format!("Voxlets   ·   {} levels", v.levels.unwrap_or_default())
     };
     CollapsingHeader::new(label)
         .id_salt("voxlets")
         .show(ui, |ui| {
-            let mut finest = v.edges.first().copied().unwrap_or(width);
-            let mut levels = v.edges.len();
+            let mut finest = v.finest.unwrap_or(width);
+            let mut levels = v.levels.unwrap_or_default();
             let mut generate = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Finest");
@@ -499,13 +500,14 @@ fn voxels(ui: &mut Ui, next: &mut ModelConfig, width: f32, needed: bool) {
                 generate |= ui.add(DragValue::new(&mut levels).range(0..=32)).changed();
             });
             if generate {
-                if finest != v.edges.first().copied().unwrap_or(width) {
+                if finest != v.finest.unwrap_or(width) {
                     levels = levels.max(1);
                 }
-                v.edges = widths(finest, levels);
+                v.finest = (levels != 0).then_some(finest);
+                v.levels = (levels != 0).then_some(levels);
             }
-            if !v.edges.is_empty() {
-                ui.weak(format!("Widths in model units  {:?}", v.edges));
+            if v.finest.is_some() {
+                ui.weak(format!("Widths in model units  {:?}", v.widths()));
             }
             ui.add(Slider::new(&mut v.samples_per_axis, 1..=32).text("Samples / axis"));
             ui.horizontal(|ui| {
@@ -535,7 +537,7 @@ fn baked_parts(ui: &mut Ui, doc: &Document, edit: &mut Editor) {
             let name = part
                 .set
                 .as_deref()
-                .or(part.tag.as_deref())
+                .or(part.part_name.as_deref())
                 .unwrap_or("Defaults");
             format!("{}   {name}", i + 1)
         })
@@ -546,8 +548,8 @@ fn baked_parts(ui: &mut Ui, doc: &Document, edit: &mut Editor) {
     let part = &parts[edit.baked_part];
     ui.colored_label(MINT, part.policy.lod.to_string());
     ui.label(format!(
-        "Keep area {}  ·  Grow {}  ·  Switch {}",
-        part.policy.keep_area, part.policy.grow, part.policy.switch
+        "Keep area {}  ·  Grow to {}  ·  Switch scale {}",
+        part.policy.keep_area, part.policy.grow_to, part.policy.switch_scale
     ));
     if let Some(set) = &baked.file().voxels()[edit.baked_part] {
         ui.collapsing(format!("{} voxel levels", set.levels().len()), |ui| {
@@ -643,7 +645,7 @@ mod tests {
     fn one_undo_restores_both_the_rule_and_the_voxel_sizes() {
         let folder = crate::studio::tests::bush("preset-menu");
         let mut doc = Document::open(folder.at("bush.glb"), None).unwrap();
-        let initial = ModelConfig::from_yaml("tags: { Wood: {}, Leaf: {}, Rock: {} }").unwrap();
+        let initial = ModelConfig::from_yaml("parts: { Wood: {}, Leaf: {}, Rock: {} }").unwrap();
         doc.change(initial.clone(), false);
         let mut studio = Studio::default();
         studio.doc = Some(Box::new(doc));
@@ -686,11 +688,8 @@ mod tests {
         click(&mut studio, "Inherit");
         click(&mut studio, "Foliage");
         let doc = studio.doc.as_ref().unwrap();
-        assert_eq!(
-            doc.recipe.tags["Leaf"].preset,
-            Some(MaterialPreset::Foliage)
-        );
-        assert!(doc.plan.is_ok() && doc.recipe.voxlets.edges.len() == 4);
+        assert_eq!(doc.recipe.parts["Leaf"].preset, Some(PartPreset::Foliage));
+        assert!(doc.plan.is_ok() && doc.recipe.voxlets.widths().len() == 4);
         click(&mut studio, "Undo");
         assert_eq!(studio.doc.as_ref().unwrap().recipe, initial);
     }
@@ -698,44 +697,44 @@ mod tests {
     #[test]
     fn selecting_a_preset_replaces_its_fields_and_only_seeds_missing_widths() {
         let mut recipe = ModelConfig::from_yaml(
-            "tags: { Leaf: { lod: [meshlets], grow: 0.5, split: 16, uv_weight: 2 }, Bark: {} }",
+            "parts: { Leaf: { lod: [meshlets], grow_to: 0.5, split: 16, uv_weight: 2 }, Bark: {} }",
         )
         .unwrap();
-        apply_preset(&mut recipe, None, MaterialPreset::Solid, 0.01);
-        assert!(recipe.voxlets.edges.is_empty());
-        apply_preset(&mut recipe, Some("Leaf"), MaterialPreset::Foliage, 0.01);
+        apply_preset(&mut recipe, None, PartPreset::Solid, 0.01);
+        assert!(recipe.voxlets.finest.is_none());
+        apply_preset(&mut recipe, Some("Leaf"), PartPreset::Foliage, 0.01);
         let leaf = recipe.policy(Some("Leaf"));
         assert_eq!(leaf.lod.own, Use::Both);
         assert_eq!(
-            (leaf.grow, leaf.split, leaf.uv_weight),
+            (leaf.grow_to, leaf.split, leaf.uv_weight),
             (0.9, Some(1024), 2.)
         );
-        assert!(recipe.tags["Leaf"].lod.is_none());
-        assert_eq!(recipe.tags["Bark"], TagPolicy::default());
-        assert_eq!(recipe.voxlets.edges, [0.01, 0.02, 0.04, 0.08]);
-        apply_preset(&mut recipe, Some("Leaf"), MaterialPreset::Twigs, 1.);
-        assert_eq!(recipe.policy(Some("Leaf")).grow, 0.);
-        assert_eq!(recipe.voxlets.edges, [0.01, 0.02, 0.04, 0.08]);
+        assert!(recipe.parts["Leaf"].lod.is_none());
+        assert_eq!(recipe.parts["Bark"], PartPolicy::default());
+        assert_eq!(recipe.voxlets.widths(), [0.01, 0.02, 0.04, 0.08]);
+        apply_preset(&mut recipe, Some("Leaf"), PartPreset::Twigs, 1.);
+        assert_eq!(recipe.policy(Some("Leaf")).grow_to, 0.);
+        assert_eq!(recipe.voxlets.widths(), [0.01, 0.02, 0.04, 0.08]);
     }
 
     #[test]
     fn selecting_a_preset_preserves_shared_sets_and_opt_outs() {
         let mut recipe = ModelConfig::from_yaml(
             "
-voxlets: { edges: [1, 2, 4] }
-shared: { tree: { finest: 4 } }
-tags:
+voxlets: { finest: 1, levels: 3 }
+shared_voxlets: { tree: { finest: 4 } }
+parts:
   Leaf: { lod: [meshlets, tree] }
   Stone: { lod: [meshlets] }
 ",
         )
         .unwrap();
-        apply_preset(&mut recipe, Some("Leaf"), MaterialPreset::Foliage, 0.1);
+        apply_preset(&mut recipe, Some("Leaf"), PartPreset::Foliage, 0.1);
         let leaf = recipe.policy(Some("Leaf"));
         assert_eq!(leaf.lod.own, Use::Both);
         assert_eq!(leaf.lod.shared.as_deref(), Some("tree"));
         recipe.defaults.lod = Some(leaf.lod);
-        apply_preset(&mut recipe, Some("Stone"), MaterialPreset::Stone, 0.1);
+        apply_preset(&mut recipe, Some("Stone"), PartPreset::Stone, 0.1);
         assert_eq!(recipe.policy(Some("Stone")).lod, Use::Meshlets.into());
         recipe.validate().unwrap();
     }

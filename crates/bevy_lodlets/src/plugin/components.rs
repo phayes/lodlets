@@ -26,7 +26,7 @@ pub struct LodModel {
     pub voxel_scale: f32,
     /// Affects only parts baked with both triangles and voxels. By default they switch
     /// to voxels with distance, according to
-    /// [`ViewQuality::voxel_switch`](crate::ViewQuality::voxel_switch) and the tag's `switch`
+    /// [`ViewQuality::voxel_switch`](crate::ViewQuality::voxel_switch) and the part's `switch_scale`
     /// setting.
     pub mode: HandoffMode,
     /// Seed for voxel sampling and fades. Set it for repeatable patterns across runs.

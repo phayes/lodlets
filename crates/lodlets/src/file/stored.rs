@@ -144,7 +144,7 @@ impl StoredVoxels {
             let words = profile.plan(level, encoding).encode(level);
             let entry = LevelEntry {
                 grid: level.grid(),
-                fit: level.fit(),
+                density: level.density(),
                 bounds: profile.occupied_bounds(k),
                 occupied: level.occupied() as u32,
                 field_bytes: 4 * words.len() as u32,
@@ -181,14 +181,14 @@ impl StoredVoxels {
     pub(crate) fn is_opaque(&self) -> Option<bool> {
         let level = &self.levels[self.coarsest()];
         let words = level.words().filter(|_| !level.packed())?;
-        Some(all_opaque(level.entry.grid, level.entry.fit, words))
+        Some(all_opaque(level.entry.grid, level.entry.density, words))
     }
 
     /// Returns `None` if some voxels are still in the file or in a compact format.
     pub fn voxels(&self) -> Option<Voxels> {
         let levels = self.levels.iter().map(|level| {
             let words = level.words().filter(|_| !level.packed())?.to_vec();
-            Level::from_words(level.entry.grid, level.entry.fit, words).ok()
+            Level::from_words(level.entry.grid, level.entry.density, words).ok()
         });
         Voxels::new(self.source, levels.collect::<Option<_>>()?).ok()
     }

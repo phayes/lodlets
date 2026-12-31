@@ -125,7 +125,7 @@ fn edits_and_picking_use_the_imported_geometry() {
         Some(2)
     );
     let mut next = doc.recipe.clone();
-    next.tags.shift_remove("Leaf");
+    next.parts.shift_remove("Leaf");
     doc.change(next, false);
     assert!(doc.dirty() && doc.plan.is_err());
     assert_eq!(doc.parts.missing, 1);
@@ -143,9 +143,17 @@ fn edit_yaml_shows_the_complete_default_recipe() {
     let mut edit = document::YamlEdit::new(&original).unwrap();
     let shown: yaml_serde::Value = yaml_serde::from_str(&edit.text).unwrap();
     for key in [
-        "voxlets", "meshlets", "shared", "defaults", "tags", "keep_uvs",
+        "voxlets",
+        "meshlets",
+        "shared_voxlets",
+        "defaults",
+        "parts",
+        "keep_uvs",
     ] {
         assert!(shown.get(key).is_some(), "missing {key}");
+    }
+    for name in ["finest", "levels"] {
+        assert!(shown["voxlets"].get(name).unwrap().is_null());
     }
     assert_eq!(shown["voxlets"]["samples_per_axis"], 8);
     assert_eq!(shown["meshlets"]["max_vertices"], 128);
@@ -160,9 +168,9 @@ fn edit_yaml_shows_the_complete_default_recipe() {
 }
 
 #[test]
-fn edit_yaml_preserves_tag_inheritance_and_explicit_overrides() {
+fn edit_yaml_preserves_part_inheritance_and_explicit_overrides() {
     let original = ModelConfig::from_yaml(
-        "defaults: { keep_area: 0.8 }\ntags: { Leaf.*: {}, '*': { keep_area: 0.8 } }",
+        "defaults: { keep_area: 0.8 }\nparts: { Leaf.*: {}, '*': { keep_area: 0.8 } }",
     )
     .unwrap();
     let mut edit = document::YamlEdit::new(&original).unwrap();
@@ -173,9 +181,9 @@ fn edit_yaml_preserves_tag_inheritance_and_explicit_overrides() {
     edit.reparse(&original);
     let updated = edit.parsed.unwrap();
     assert_eq!(updated.policy(Some("Leaf.001")).keep_area, 0.6);
-    assert_eq!(updated.tags["Leaf.*"].keep_area, None);
-    assert_eq!(updated.tags["*"].keep_area, Some(0.8));
-    assert_eq!(updated.defaults.grow, None);
+    assert_eq!(updated.parts["Leaf.*"].keep_area, None);
+    assert_eq!(updated.parts["*"].keep_area, Some(0.8));
+    assert_eq!(updated.defaults.grow_to, None);
 
     let mut edit = document::YamlEdit::new(&updated).unwrap();
     edit.text = edit
@@ -186,18 +194,18 @@ fn edit_yaml_preserves_tag_inheritance_and_explicit_overrides() {
     assert!(edit.parsed.is_err());
     edit.text = edit.text.replace("keep_area: 1.2", "keep_area: 0.6");
     edit.reparse(&updated);
-    assert_eq!(edit.parsed.unwrap().tags["*"].keep_area, None);
+    assert_eq!(edit.parsed.unwrap().parts["*"].keep_area, None);
 }
 
 #[test]
 fn editing_yaml_keeps_presets_and_only_the_overrides_we_wrote() {
     let original = ModelConfig::from_yaml(
-        "defaults: { preset: solid }\ntags: { Leaf: { preset: foliage, split: 80 }, Rock: {} }",
+        "defaults: { preset: solid }\nparts: { Leaf: { preset: foliage, split: 80 }, Rock: {} }",
     )
     .unwrap();
     let mut edit = document::YamlEdit::new(&original).unwrap();
     assert!(edit.text.contains("preset: foliage"));
-    assert!(edit.text.contains("grow: 0.9"));
+    assert!(edit.text.contains("grow_to: 0.9"));
     edit.reparse(&original);
     assert_eq!(edit.parsed.as_ref().unwrap(), &original);
     edit.text = edit
@@ -206,19 +214,19 @@ fn editing_yaml_keeps_presets_and_only_the_overrides_we_wrote() {
         .replace("preset: solid", "preset: ground");
     edit.reparse(&original);
     let updated = edit.parsed.unwrap();
-    assert_eq!(updated.policy(Some("Leaf")).grow, 0.);
+    assert_eq!(updated.policy(Some("Leaf")).grow_to, 0.);
     assert_eq!(updated.policy(Some("Leaf")).split, Some(80));
-    assert_eq!(updated.policy(Some("Rock")).fade_out, 0.);
+    assert_eq!(updated.policy(Some("Rock")).fade_scale, 0.);
     let saved = document::saved_yaml(&updated).unwrap();
     assert!(saved.contains("preset: twigs"));
-    assert!(!saved.contains("grow:") && !saved.contains("keep_area:"));
+    assert!(!saved.contains("grow_to:") && !saved.contains("keep_area:"));
     assert_eq!(ModelConfig::from_yaml(&saved).unwrap(), updated);
 }
 
 #[test]
 fn saved_yaml_preserves_empty_rules_and_glob_order() {
     let config =
-        ModelConfig::from_yaml("tags: { Leaf.*: {}, '*_bark': {keep_area: 0.8}, '*': {} }")
+        ModelConfig::from_yaml("parts: { Leaf.*: {}, '*_bark': {keep_area: 0.8}, '*': {} }")
             .unwrap();
     let yaml = document::saved_yaml(&config).unwrap();
     assert!(!yaml.contains("null"));
@@ -226,8 +234,8 @@ fn saved_yaml_preserves_empty_rules_and_glob_order() {
 }
 
 #[test]
-fn incomplete_recipes_still_expose_tags_and_undo_one_drag_at_a_time() {
-    let folder = Folder::new("missing-tags", &[]);
+fn incomplete_recipes_still_expose_parts_and_undo_one_drag_at_a_time() {
+    let folder = Folder::new("missing-parts", &[]);
     let path = folder.at("bush.glb");
     fs::write(&path, sample::file()).unwrap();
     let mut doc = Document::open(path, None).unwrap();
@@ -236,23 +244,23 @@ fn incomplete_recipes_still_expose_tags_and_undo_one_drag_at_a_time() {
     assert_eq!(doc.parts.missing, 2);
     doc.regroup(parts::Grouping::Rule);
     assert_eq!(doc.parts.groups[1].label, "Missing · Leaf");
-    doc.regroup(parts::Grouping::Tag);
+    doc.regroup(parts::Grouping::Part);
     assert_eq!(doc.parts.groups[1].label, "Leaf");
-    let recipe = ModelConfig::from_yaml("tags: { '*': {}, 'L*': {} }").unwrap();
+    let recipe = ModelConfig::from_yaml("parts: { '*': {}, 'L*': {} }").unwrap();
     doc.change(recipe.clone(), false);
     assert!(doc.plan.is_ok());
-    assert_eq!(doc.parts.by, parts::Grouping::Tag);
+    assert_eq!(doc.parts.by, parts::Grouping::Part);
     assert_eq!(doc.parts.matches, [3, 0]);
     let mut edited = recipe.clone();
-    edited.tags.move_index(1, 0);
+    edited.parts.move_index(1, 0);
     doc.change(edited.clone(), false);
     assert_eq!(doc.parts.matches, [1, 2]);
     for i in 1..=8 {
-        edited.tags["L*"].keep_area = Some(i as f32 / 10.);
+        edited.parts["L*"].keep_area = Some(i as f32 / 10.);
         doc.change(edited.clone(), i > 1);
     }
     doc.history(false);
-    assert_eq!(doc.recipe.tags["L*"].keep_area, None);
+    assert_eq!(doc.recipe.parts["L*"].keep_area, None);
     doc.history(false);
     assert_eq!(doc.recipe, recipe);
     assert_eq!(doc.parts.matches, [3, 0]);
@@ -527,7 +535,7 @@ fn compare_bake_and_reopen() {
     assert_eq!(linked.recipe, recipe);
     assert!(linked.can_export() && linked.source.is_some());
     let mut changed = linked.recipe.clone();
-    changed.tags["Leaf"].keep_area = Some(0.3);
+    changed.parts["Leaf"].keep_area = Some(0.3);
     linked.change(changed, false);
     assert!(linked.stale && !linked.can_export());
     linked.history(false);

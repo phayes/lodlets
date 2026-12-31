@@ -14,7 +14,7 @@ pub(super) fn parts(ui: &mut Ui, doc: &mut Document, view: &mut View, edit: &mut
                         Grouping::Material,
                         Grouping::Mesh,
                         Grouping::Object,
-                        Grouping::Tag,
+                        Grouping::Part,
                         Grouping::Rule,
                     ] {
                         ui.selectable_value(&mut by, kind, format!("By {kind:?}"));
@@ -74,7 +74,7 @@ pub(super) fn parts(ui: &mut Ui, doc: &mut Document, view: &mut View, edit: &mut
         }
     });
     let Some(id) = view.selected else {
-        ui.weak("Select a group or click the original to inspect its bake rule.");
+        ui.weak("Select a group or click the original to inspect its part rule.");
         return;
     };
     let group = &doc.parts.groups[doc.parts.membership[id]];
@@ -122,7 +122,7 @@ pub(super) fn parts(ui: &mut Ui, doc: &mut Document, view: &mut View, edit: &mut
             ui.colored_label(GOLD, format!("Missing rule for {origin} “{value}”"));
         }
         Assignment::Defaults => {
-            ui.weak("No matching tag. Uses defaults.");
+            ui.weak("No matching rule. Uses defaults.");
         }
         Assignment::Rule { key, value, origin } => {
             ui.colored_label(MINT, format!("{origin} “{value}” uses {key}"));
@@ -138,7 +138,7 @@ pub(super) fn parts(ui: &mut Ui, doc: &mut Document, view: &mut View, edit: &mut
         }
         ui.weak(policy.lod.to_string());
     }
-    // An explicit bake_tag suppresses every name, even an exact one.
+    // An explicit bake_part suppresses every name, even an exact one.
     let property = parts::explicit(scene, id);
     let values: Vec<_> = match property {
         Some(value) => vec![value],
@@ -147,7 +147,7 @@ pub(super) fn parts(ui: &mut Ui, doc: &mut Document, view: &mut View, edit: &mut
     let mut proposed = Vec::new();
     for value in values {
         for name in parts::suggestions(value) {
-            if !doc.recipe.tags.contains_key(&name) && !proposed.contains(&name) {
+            if !doc.recipe.parts.contains_key(&name) && !proposed.contains(&name) {
                 proposed.push(name);
             }
         }
@@ -193,14 +193,14 @@ pub(super) fn metadata<'a>(
                 ui.end_row();
             }
             for (name, value) in [
-                ("Object tag", &placement.node_tag),
-                ("Primitive", &mesh.tag),
-                ("Mesh tag", &mesh.mesh_tag),
-                ("Mat. tag", &mat.tag),
+                ("Object part", &placement.node_part),
+                ("Primitive part", &mesh.part_name),
+                ("Mesh part", &mesh.mesh_part),
+                ("Material part", &mat.part_name),
             ] {
-                if let Some(tag) = value {
-                    ui.weak(name).on_hover_text("bake_tag");
-                    ui.add(Label::new(tag).truncate()).on_hover_text(tag);
+                if let Some(rule) = value {
+                    ui.weak(name).on_hover_text("bake_part");
+                    ui.add(Label::new(rule).truncate()).on_hover_text(rule);
                     ui.end_row();
                 }
             }

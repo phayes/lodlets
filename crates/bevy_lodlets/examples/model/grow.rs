@@ -2,7 +2,7 @@
 use super::sample::LEAF;
 use anyhow::{Result, ensure};
 use bevy::prelude::*;
-use lodlets::{Material, ModelConfig, TagPolicy, Use, Vertex, VoxletSettings};
+use lodlets::{Material, ModelConfig, PartPolicy, Use, Vertex, VoxletSettings};
 use lodlets_wgpu::{
     GeneratedMesh, GeneratedModel, GeneratedPlacement, Region, TriangleCount, TriangleMaterial,
 };
@@ -13,21 +13,22 @@ const MOST: u32 = 16_384;
 
 /// Keeps wood as meshlets and lets leaves switch to voxels with distance.
 pub fn config() -> ModelConfig {
-    let wood = TagPolicy {
+    let wood = PartPolicy {
         lod: Some(Use::Meshlets.into()),
         ..default()
     };
-    let leaves = TagPolicy {
+    let leaves = PartPolicy {
         lod: Some(Use::Both.into()),
         keep_area: Some(0.8),
         ..default()
     };
     ModelConfig {
         voxlets: VoxletSettings {
-            edges: vec![0.025, 0.05, 0.1, 0.2],
+            finest: Some(0.025),
+            levels: Some(4),
             ..default()
         },
-        tags: [("Wood".into(), wood), ("Leaf".into(), leaves)].into(),
+        parts: [("Wood".into(), wood), ("Leaf".into(), leaves)].into(),
         ..default()
     }
 }
@@ -106,12 +107,12 @@ pub fn tree(device: &w::Device, queue: &w::Queue) -> Result<GeneratedModel> {
         // This order must match the shader's material indices, wood first and leaves second.
         materials: vec![
             Material {
-                tag: Some("Wood".into()),
+                part_name: Some("Wood".into()),
                 color: Vec4::new(0.16, 0.1, 0.06, 1.),
                 ..default()
             },
             Material {
-                tag: Some("Leaf".into()),
+                part_name: Some("Leaf".into()),
                 color_texture: Some(0),
                 cutoff: Some(0.5),
                 double_sided: true,
@@ -137,7 +138,7 @@ pub fn tree(device: &w::Device, queue: &w::Queue) -> Result<GeneratedModel> {
             transform: Mat4::IDENTITY,
             color: None,
             name: None,
-            tag: None,
+            part_name: None,
         }],
     })
 }

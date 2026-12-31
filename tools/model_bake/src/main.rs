@@ -1,4 +1,4 @@
-//! Use `lodlets bake` to turn tagged glTF models into `.lodlets` files.
+//! Use `lodlets bake` to turn glTF models into `.lodlets` files.
 #[cfg(feature = "studio")]
 mod studio;
 
@@ -69,7 +69,7 @@ struct Bake {
     /// Override per-model settings with one YAML file for all inputs.
     #[arg(short, long)]
     config: Option<PathBuf>,
-    /// Show parts, tags, settings and output paths without baking or writing files.
+    /// Show parts, rules, settings and output paths without baking or writing files.
     #[arg(long)]
     dry_run: bool,
     /// Rebuild even up-to-date models.

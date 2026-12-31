@@ -30,8 +30,8 @@ pub const VOXEL_REFLECTANCE: f32 = 77. / 255.;
 #[serde(deny_unknown_fields)]
 pub struct Material {
     pub name: Option<String>,
-    /// The material's own `bake_tag`.
-    pub tag: Option<String>,
+    /// The material's own `bake_part`.
+    pub part_name: Option<String>,
     /// Linear colour and opacity, multiplied with the colour texture.
     pub color: Vec4,
     /// An sRGB texture.
@@ -73,7 +73,7 @@ impl Default for Material {
     fn default() -> Self {
         Self {
             name: None,
-            tag: None,
+            part_name: None,
             color: Vec4::ONE,
             color_texture: None,
             normal_texture: None,
@@ -155,10 +155,10 @@ impl Material {
 pub struct Surface {
     /// The name of the mesh this came from.
     pub name: Option<String>,
-    /// `bake_tag` on this group of triangles.
-    pub tag: Option<String>,
-    /// `bake_tag` on the whole mesh.
-    pub mesh_tag: Option<String>,
+    /// `bake_part` on this group of triangles.
+    pub part_name: Option<String>,
+    /// `bake_part` on the whole mesh.
+    pub mesh_part: Option<String>,
     /// Position in [`ModelScene::materials`].
     pub material: usize,
     /// Whether each vertex supplies an RGB multiplier for the material colour.
@@ -188,8 +188,8 @@ pub struct Placement {
     /// Index of the node in the source scene.
     pub node: usize,
     pub node_name: Option<String>,
-    /// `bake_tag` on the scene object.
-    pub node_tag: Option<String>,
+    /// `bake_part` on the scene object.
+    pub node_part: Option<String>,
 }
 
 /// Materials, surfaces and their placements. Copies can share a [`Surface`].

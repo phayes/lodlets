@@ -35,8 +35,8 @@ fn grid(n: u32) -> SourceModel {
     }
     let surface = Surface {
         name: None,
-        tag: None,
-        mesh_tag: None,
+        part_name: None,
+        mesh_part: None,
         material: 0,
         vertex_colors: true,
         triangles: mesh.faces.len() as u32,
@@ -48,7 +48,7 @@ fn grid(n: u32) -> SourceModel {
         color: None,
         node: 0,
         node_name: None,
-        node_tag: None,
+        node_part: None,
     };
     let scene = ModelScene {
         materials: vec![Material::default()],
@@ -122,8 +122,9 @@ fn all_builders_round_trip_and_decode() {
     let mut config = ModelConfig::default();
     config.defaults.lod = Some(Use::Both.into());
     config.defaults.compact = Some(true);
-    config.defaults.solid = Some(false);
-    config.voxlets.edges = vec![0.25, 0.5];
+    config.defaults.opaque = Some(false);
+    config.voxlets.finest = Some(0.25);
+    config.voxlets.levels = Some(2);
     config.meshlets.max_vertices = 32;
     config.meshlets.max_triangles = 32;
     config.meshlets.group_size = 4;
@@ -225,7 +226,7 @@ fn foliage_grows_surviving_pieces_and_keeps_original_attributes() {
     model.scene.surfaces[0].triangles = mesh.faces.len() as u32;
     model.scene.surfaces[0].bounds = model::bounds(mesh);
     let mut config = ModelConfig::default();
-    config.defaults.grow = Some(0.9);
+    config.defaults.grow_to = Some(0.9);
     config.defaults.keep_area = Some(0.8);
     config.meshlets.max_triangles = 32;
     config.meshlets.max_vertices = 32;
@@ -330,7 +331,8 @@ fn worker_count_does_not_change_saved_data() {
     let model = grid(16);
     let mut config = ModelConfig::default();
     config.defaults.lod = Some(Use::Both.into());
-    config.voxlets.edges = vec![0.125, 0.25];
+    config.voxlets.finest = Some(0.125);
+    config.voxlets.levels = Some(2);
     config.meshlets.max_triangles = 32;
     let plan = ModelPlan::new(&model.scene, &config).unwrap();
     for baker in builders() {

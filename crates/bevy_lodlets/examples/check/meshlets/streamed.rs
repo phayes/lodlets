@@ -308,7 +308,7 @@ fn layouts(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let subject = rock(12, false);
     let mut add = |compact| -> Result<_> {
         let defaults = format!("defaults: {{ lod: [voxlets], compact: {compact} }}");
-        let config = format!("voxlets: {{ edges: [0.025, 0.05, 0.1] }}\n{defaults}");
+        let config = format!("voxlets: {{ finest: 0.025, levels: 3 }}\n{defaults}");
         add(check, &save(baker, &subject.bake_with(baker, &config)?)?)
     };
     let assets = [add(false)?, add(true)?];

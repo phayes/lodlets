@@ -70,15 +70,16 @@ mod tests {
 
     #[test]
     fn the_saved_order_of_exact_rules_affects_the_fingerprint() {
-        let mut recipe = ModelConfig::from_yaml("tags: { Wood: {}, Leaf: {} }").unwrap();
+        let mut recipe = ModelConfig::from_yaml("parts: { Wood: {}, Leaf: {} }").unwrap();
         let first = recipe.fingerprint(b"tree").unwrap();
-        recipe.tags.move_index(0, 1);
+        recipe.parts.move_index(0, 1);
         assert_ne!(recipe.fingerprint(b"tree").unwrap(), first);
     }
 
     #[test]
     fn every_input_changes_the_fingerprint() {
-        let base = "tags: { Leaf: { lod: [meshlets, voxlets] } }\nvoxlets: { edges: [1] }";
+        let base =
+            "parts: { Leaf: { lod: [meshlets, voxlets] } }\nvoxlets: { finest: 1, levels: 1 }";
         let base = ModelConfig::from_yaml(base).unwrap();
         let first = base.fingerprint(b"tree 1").unwrap();
         assert_eq!(first, base.clone().fingerprint(b"tree 1").unwrap());
@@ -86,20 +87,20 @@ mod tests {
 
         let changes: [fn(&mut ModelConfig); 12] = [
             |c| {
-                c.shared
+                c.shared_voxlets
                     .extend([("tree".into(), crate::SharedVoxels::new(1.))])
             },
-            |c| c.defaults.grow = Some(0.9),
+            |c| c.defaults.grow_to = Some(0.9),
             |c| c.defaults.color_weight = Some(0.),
             |c| c.keep_uvs.extend(["Bark".into()]),
-            |c| c.voxlets.edges[0] = 2.,
+            |c| c.voxlets.finest = Some(2.),
             |c| c.voxlets.seed = 2,
-            |c| c.defaults.solid = Some(false),
+            |c| c.defaults.opaque = Some(false),
             |c| c.defaults.keep_filled = Some(crate::KeepFilled::Off),
             |c| c.meshlets.group_size = 8,
             |c| c.defaults.keep_area = Some(0.5),
-            |c| c.tags.get_mut("Leaf").unwrap().uv_weight = Some(0.),
-            |c| c.tags.extend([("Wood".into(), Default::default())]),
+            |c| c.parts.get_mut("Leaf").unwrap().uv_weight = Some(0.),
+            |c| c.parts.extend([("Wood".into(), Default::default())]),
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut config = base.clone();

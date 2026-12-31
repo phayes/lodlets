@@ -26,7 +26,7 @@ wgpu-types = { git = "https://github.com/phayes/wgpu", rev = "ba116ff27b49ae2f2a
 Copy the whole `[patch.crates-io]` section. Cargo ignores the one in LODlets' own manifest when
 LODlets is a dependency, and Bevy and LODlets must share one copy of wgpu.
 
-Then add `LodletsPlugin` after `DefaultPlugins`, and put a [baked model](models.md#bake-a-tagged-model)
+Then add `LodletsPlugin` after `DefaultPlugins`, and put a [baked model](models.md#bake-a-gltf-model)
 in your app's asset folder. This one is `assets/trees/linden.lodlets`.
 
 ```rust
@@ -93,7 +93,7 @@ The same loader and component draw it.
 
 ## Bake only voxels
 
-Most apps should [bake a combined model](models.md#bake-a-tagged-model) instead. Use the [Rust toolkit](rust.md)
+Most apps should [bake a combined model](models.md#bake-a-gltf-model) instead. Use the [Rust toolkit](rust.md)
 for CPU baking, or the [wgpu baker](renderer.md) to run on the GPU.
 
 ### Bake the trees
@@ -103,14 +103,14 @@ trees](test-assets.md#rebuild-the-pair), then bake their leaves and draw them:
 
 ```sh
 cargo run --release --locked -p voxlets_cli -- assets/local/rami/TICO5.glb \
-  bakes/production/linden.lodlets --gpu --edges 0.1,0.2,0.4 \
+  bakes/production/linden.lodlets --gpu --finest 0.1 --levels 3 \
   --next assets/local/rami/PISY5.glb \
-  bakes/production/pine.lodlets --gpu --edges 0.05,0.1,0.2
+  bakes/production/pine.lodlets --gpu --finest 0.05 --levels 3
 cargo run --release --locked --example grove -- \
   bakes/production/linden.lodlets bakes/production/pine.lodlets
 ```
 
-- `--edges` lists the voxel sizes, finest first. Each must be twice the one before.
+- `--finest` sets the smallest width. `--levels` sets how many widths to bake. Each doubles the previous one.
 - `--gpu` uses the high-performance GPU on a machine with more than one, and prints its name. It
   uses the GPU's ray tracing hardware if wgpu offers it, which
   [makes crowded trees much faster to bake](baker-performance.md#ray-tracing-hardware). Add
@@ -128,7 +128,7 @@ Python 3 with zstandard and a Pillow that reads BC7 textures.
 ```sh
 python3 tools/cards/prepare_cards.py ../procgena
 cargo run --release --locked -p voxlets_cli -- assets/local/cards/single.json \
-  bakes/production/maple.lodlets --gpu --compare --edges 0.025,0.05,0.1 \
+  bakes/production/maple.lodlets --gpu --compare --finest 0.025 --levels 3 \
   --cutoff 0.5 --bilinear
 ```
 
@@ -163,7 +163,7 @@ fn prepare(mesh: &Mesh, albedo: &Image, normal: &Image) -> anyhow::Result<bake::
 }
 
 fn bake_card(source: &bake::Prepared, gpu: &bake::GpuBaker) -> anyhow::Result<Voxels> {
-    let settings = bake::Settings { fit: bake::Fit::Directional, ..default() };
+    let settings = bake::Settings { density: bake::Density::Directional, ..default() };
     gpu.bake(source, &[0.025, 0.05, 0.1], settings)
 }
 ```
@@ -193,40 +193,41 @@ Call `job.advance()?` once per frame until it returns `Some(field)`.
 and `GpuVoxels::read` copies them to the CPU. Save them with
 [`lodlets::ModelFile::from_voxels`](rust.md#read-and-write-lodlets-files).
 
-### Tagged bake options
+### Part bake options
 
-`BakeOptions` can treat parts of a `Source` differently. Name them with tags. This leaves out
+`BakeOptions` can treat parts of a `Source` differently. Name them with `BakeParts`. This leaves out
 material 0, except on mesh 3:
 
 ```rust
-fn tagged(source: &bake::Source, gpu_baker: &bake::GpuBaker) -> anyhow::Result<(Voxels, Voxels)> {
-    use bake::{BakeOptions, BakeTags, Fit, TagOptions};
-    let mut tags = BakeTags::default();
-    tags.materials.insert(0, "frame".into());
-    tags.meshes.insert(3, "screen".into());
+fn by_part(source: &bake::Source, gpu_baker: &bake::GpuBaker) -> anyhow::Result<(Voxels, Voxels)> {
+    use bake::{BakeOptions, BakeParts, Density, PartOptions};
+    let mut parts = BakeParts::default();
+    parts.materials.insert(0, "frame".into());
+    parts.meshes.insert(3, "screen".into());
 
     let mut options = BakeOptions {
-        edges: vec![0.025, 0.05, 0.1],
+        finest: Some(0.025),
+        levels: Some(3),
         ..Default::default()
     };
-    options.tags.insert("frame".into(), TagOptions {
+    options.parts.insert("frame".into(), PartOptions {
         include: Some(false), ..Default::default()
     });
-    options.tags.insert("screen".into(), TagOptions {
-        fit: Some(Fit::Directional), ..Default::default()
+    options.parts.insert("screen".into(), PartOptions {
+        density: Some(Density::Directional), ..Default::default()
     });
-    let plan = options.prepare(source, &tags)?;
+    let plan = options.prepare(source, &parts)?;
     let cpu = plan.bake()?;
     let gpu = gpu_baker.bake_plan(&plan)?;
     Ok((cpu, gpu))
 }
 ```
 
-- A mesh's tag replaces the tag of its material. Fields that a tag doesn't set come from
-  `options.defaults`, which include everything with a scalar fit.
-- `samples_per_axis`, `seed` and `solid` apply to the whole bake. By default,
+- A mesh's part name replaces the name on its material. Unspecified fields come from
+  `options.defaults`, which include everything with uniform density.
+- `samples_per_axis`, `seed` and `opaque` apply to the whole bake. By default,
   each voxel has 64 coverage samples on each of three axes.
-- A voxel gets the directional fit if any visible sample requests it.
+- A voxel gets directional density if any visible sample requests it.
 
 ## How a bake works
 

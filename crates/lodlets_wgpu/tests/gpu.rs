@@ -123,7 +123,7 @@ const FINISH: [[u8; 4]; 2] = [[200, 90, 10, 77], [100, 250, 0, 0]];
 fn materials() -> Vec<Material> {
     vec![
         Material {
-            tag: Some("Wood".into()),
+            part_name: Some("Wood".into()),
             color: Vec4::new(0.4, 0.3, 0.2, 1.),
             metallic: 0.25,
             roughness: 0.9,
@@ -131,7 +131,7 @@ fn materials() -> Vec<Material> {
             ..Default::default()
         },
         Material {
-            tag: Some("Leaf".into()),
+            part_name: Some("Leaf".into()),
             color_texture: Some(0),
             metallic: 0.,
             roughness: 0.4,
@@ -255,7 +255,7 @@ fn grow(device: &w::Device, queue: &w::Queue) -> GeneratedModel {
                 transform: Mat4::from_translation(Vec3::X * x),
                 color,
                 name: None,
-                tag: None,
+                part_name: None,
             })
             .to_vec(),
     }
@@ -309,10 +309,10 @@ fn save(device: &w::Device, queue: &w::Queue, model: &GeneratedModel) -> (Vec<u8
         "samplers": [edge],
         "textures": [{"source": 0, "sampler": 0}, {"source": 1, "sampler": 0}],
         "materials": [
-            {"extras": {"bake_tag": "Wood"}, "pbrMetallicRoughness": {
+            {"extras": {"bake_part": "Wood"}, "pbrMetallicRoughness": {
                 "baseColorFactor": [0.4, 0.3, 0.2, 1],
                 "metallicFactor": 0.25, "roughnessFactor": 0.9}},
-            {"extras": {"bake_tag": "Leaf"}, "alphaMode": "MASK", "doubleSided": true,
+            {"extras": {"bake_part": "Leaf"}, "alphaMode": "MASK", "doubleSided": true,
              "pbrMetallicRoughness": {
                 "baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 1},
                 "metallicFactor": 0, "roughnessFactor": 0.4},
@@ -352,8 +352,8 @@ fn a_grown_tree_matches_the_same_tree_from_a_file() {
 
     // The generated model and the file should produce identical bake plans.
     let config = ModelConfig::from_yaml(
-        "voxlets: { edges: [0.1] }
-tags: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 } }",
+        "voxlets: { finest: 0.1, levels: 1 }
+parts: { Wood: {}, Leaf: { lod: [meshlets, voxlets], split: 1 } }",
     )
     .unwrap();
     let plan = ModelPlan::new(&source.scene, &config).unwrap();
@@ -479,7 +479,7 @@ fn import(device: &w::Device, importer: &Importer, case: Case) -> anyhow::Result
                 transform: Mat4::IDENTITY,
                 color: None,
                 name: None,
-                tag: None,
+                part_name: None,
             }],
         })?
         .finish()
@@ -690,8 +690,8 @@ fn plain(vertices: Vec<Vertex>, faces: Vec<[u32; 3]>) -> SourceModel {
     model.scene.materials.push(Material::default());
     model.scene.surfaces.push(Surface {
         name: Some("Plain".into()),
-        tag: None,
-        mesh_tag: None,
+        part_name: None,
+        mesh_part: None,
         material: 0,
         vertex_colors: false,
         triangles: 1,
@@ -703,7 +703,7 @@ fn plain(vertices: Vec<Vertex>, faces: Vec<[u32; 3]>) -> SourceModel {
         color: None,
         node: 0,
         node_name: None,
-        node_tag: None,
+        node_part: None,
     });
     model.meshes.push(lodlets_wgpu::bake::Mesh {
         vertices,
@@ -807,7 +807,7 @@ fn meshes_too_large_for_the_device_are_errors() {
                 transform: Mat4::IDENTITY,
                 color: None,
                 name: None,
-                tag: None,
+                part_name: None,
             }],
             ..Default::default()
         });
@@ -859,10 +859,10 @@ fn bake_both(
     model: &SourceModel,
     source: &GpuSource,
 ) {
-    let edges = &config.voxlets.edges;
+    let edges = &config.voxlets.widths();
     let settings = Settings {
-        fit: part.policy.fit,
-        solid: part.policy.solid,
+        density: part.policy.density,
+        opaque: part.policy.opaque,
         ..Default::default()
     };
     let expected = part.source(model, config).unwrap().prepare().unwrap();
@@ -909,10 +909,10 @@ fn a_grown_tree_bakes_like_the_same_tree_from_a_file() {
     let source = importer.start(grown).unwrap().finish().unwrap();
     let model = SourceModel::from_gltf(&file, None, &ModelConfig::default()).unwrap();
     let config = ModelConfig::from_yaml(
-        "voxlets: { edges: [0.05, 0.1, 0.2] }
-tags:
+        "voxlets: { finest: 0.05, levels: 3 }
+parts:
   Wood: { lod: [voxlets] }
-  Leaf: { lod: [meshlets, voxlets], fit: directional, split: 1, solid: true }",
+  Leaf: { lod: [meshlets, voxlets], density: directional, split: 1, opaque: true }",
     )
     .unwrap();
     let plan = ModelPlan::new(&source.scene, &config).unwrap();
@@ -964,7 +964,7 @@ fn converted_textures_bake_like_the_importers() {
         let source = importer.upload(&model).unwrap().finish().unwrap();
         for limit in [64, 9] {
             let text = format!(
-                "voxlets: {{ edges: [0.02, 0.04], max_texture: {limit} }}
+                "voxlets: {{ finest: 0.02, levels: 2, max_texture: {limit} }}
 defaults: {{ lod: [voxlets] }}"
             );
             let config = ModelConfig::from_yaml(&text).unwrap();
@@ -999,7 +999,7 @@ defaults: {{ lod: [voxlets] }}"
             texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
-    let text = "voxlets: { edges: [0.1], max_texture: 16 }\ndefaults: { lod: [voxlets] }";
+    let text = "voxlets: { finest: 0.1, levels: 1, max_texture: 16 }\ndefaults: { lod: [voxlets] }";
     let config = ModelConfig::from_yaml(text).unwrap();
     let plan = ModelPlan::new(&source.scene, &config).unwrap();
     let error = importer.scene(&baker, &source, &plan.parts[0], &config);

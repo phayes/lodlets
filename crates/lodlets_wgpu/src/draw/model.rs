@@ -91,11 +91,11 @@ impl DrawModel {
             merged = merged.max(p + 1 + part.merges);
             VoxelSource {
                 voxels,
-                switch: part.policy.switch,
-                grouped: part.policy.far && outermost,
+                switch: part.policy.switch_scale,
+                grouped: part.policy.far_mesh && outermost,
                 merges: part.merges,
                 gradual: part.set.is_some(),
-                solid: part.policy.solid,
+                opaque: part.policy.opaque,
             }
         });
         let voxels = streamer.add(device, &pipelines.voxels, sources)?;
@@ -118,7 +118,7 @@ impl DrawModel {
                 placements: placements.collect(),
                 fade_out: match taker {
                     Some(_) => 0.,
-                    None => part.policy.fade_out,
+                    None => part.policy.fade_scale,
                 },
                 taker,
             }

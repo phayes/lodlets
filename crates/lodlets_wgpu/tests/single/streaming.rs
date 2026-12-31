@@ -91,7 +91,7 @@ impl Bed {
             grouped: false,
             merges: 0,
             gradual: false,
-            solid: false,
+            opaque: false,
         };
         let model = self
             .streamer
@@ -339,7 +339,7 @@ fn a_size_without_any_voxels_never_stands_in() {
     let mut levels = baked(&bed.device, &bed.queue).levels().to_vec();
     let last = levels.last().unwrap();
     let grid = cluster_grid(last.grid());
-    levels.push(Level::pack(grid, last.fit(), []).unwrap());
+    levels.push(Level::pack(grid, last.density(), []).unwrap());
     let stored = StoredVoxels::new(&Baked::new([1; 16], levels).unwrap(), false);
     let mut bytes = vec![];
     ModelFile::from_voxels(stored)
@@ -379,7 +379,7 @@ fn voxels_load_where_the_coarser_ones_have_none() {
         record[..own.len()].copy_from_slice(own);
         (grid.index(cell), record)
     });
-    levels.push(Level::pack(grid, last.fit(), records).unwrap());
+    levels.push(Level::pack(grid, last.density(), records).unwrap());
     let stored = StoredVoxels::new(&Baked::new([1; 16], levels).unwrap(), false);
     let mut bytes = vec![];
     ModelFile::from_voxels(stored)

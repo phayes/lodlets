@@ -134,7 +134,7 @@ The first GPU pawn bake took 4.69 s even after device creation. The [new measure
 
 Use explicit recipes. Defaults bake only triangles. For trees start with
 5, 10 and 20 cm voxels, then try 2.5 cm. Include split parts, merged and
-shared fields, compact storage and the [foliage preset](models.md#material-presets).
+shared fields, compact storage and the [foliage preset](models.md#part-presets).
 Force the rock and trunk through the voxel path for the hole tests.
 
 ## 2. Benchmark both meshlet builders
@@ -163,9 +163,9 @@ Force the rock and trunk through the voxel path for the hole tests.
   Calculate boxes, spheres, cones, areas and conservative errors. Check that
   every finer group precedes its replacements. Validate hierarchy and list
   ranges, then actually decode the streams on CPU and GPU.
-- [ ] Test `grow: 0` first. Then carry original area through each replacement
+- [ ] Test `grow_to: 0` first. Then carry original area through each replacement
   so [`keep_area`](../crates/lodlets/src/selection/meshlets.rs) can limit LOD
-  selection. For foliage, test `keep_area: 0.8` and `grow: 0.9`. Growing
+  selection. For foliage, test `keep_area: 0.8` and `grow_to: 0.9`. Growing
   surviving pieces must handle closed needles, respect locks, retain source
   attributes and increase error by the movement. Pecania already computes
   [growth in Rust](https://github.com/phayes/pecania/blob/ba415a34b1bfed0e78be34a6948998702c39fcb2/src/workgroup/gpu/grow.rs).
@@ -206,7 +206,7 @@ without tracing rays, including dense foliage and alpha cutouts.
   alpha tests before updating coverage or depth. Consider an area-only shortcut during profiling.
 - [x] Reuse [material conversion](../crates/lodlets/src/textures.rs) and
   preserve texture wrapping and filtering, normal maps, tangents, vertex
-  colours and placement tints. Reuse scalar, directional and mixed extinction
+  colours and placement tints. Reuse uniform, directional and mixed extinction
   fitting, finite half-precision limits, seeded thinning and sparse packing.
 - [ ] Test the current [`keep_filled` policy](../crates/lodlets/src/voxels/bake/keep.rs)
   first. For closed opaque shells, test keeping every positive-area crossing

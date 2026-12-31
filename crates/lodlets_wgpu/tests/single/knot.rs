@@ -128,7 +128,7 @@ impl App {
                         grouped: false,
                         merges: 0,
                         gradual: false,
-                        solid: false,
+                        opaque: false,
                     }],
                 )?
                 .into(),

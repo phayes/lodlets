@@ -25,7 +25,7 @@ use bevy::{
 };
 use bevy_lodlets::*;
 use clap::Parser;
-use lodlets::voxels::{Fit, Grid, Level, Voxels};
+use lodlets::voxels::{Density, Grid, Level, Voxels};
 use lodlets::{ModelFile, StoredVoxels};
 use std::path::PathBuf;
 use sway::Sway;
@@ -62,7 +62,7 @@ fn grating() -> Result<Voxels> {
     });
     Ok(Voxels::new(
         [2; 16],
-        vec![Level::pack(grid, Fit::Scalar, cells)?],
+        vec![Level::pack(grid, Density::Uniform, cells)?],
     )?)
 }
 

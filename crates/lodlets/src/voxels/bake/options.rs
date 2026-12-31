@@ -3,51 +3,54 @@ use super::*;
 use std::collections::BTreeMap;
 
 /// Project-defined names, keyed by index in the source. A mesh (one primitive)
-/// may override its material's tag. These bindings never use Bevy's MeshTag.
+/// may override its material's rule. These bindings never use Bevy's MeshTag.
 #[derive(Clone, Debug, Default)]
-pub struct BakeTags {
+pub struct BakeParts {
     pub materials: BTreeMap<usize, String>,
     pub meshes: BTreeMap<usize, String>,
 }
 
 /// Unspecified fields inherit the asset defaults. The base policy is to
-/// include all supplied geometry and fit scalar extinction.
+/// include all supplied geometry and fit uniform extinction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TagOptions {
+pub struct PartOptions {
     pub include: Option<bool>,
-    pub fit: Option<Fit>,
+    pub density: Option<Density>,
 }
 
 /// One grid per level, shared by every included primitive.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BakeOptions {
-    /// Cell edges in source units, finest first. Double the edge at each mip.
-    pub edges: Vec<f32>,
+    /// Width of the finest voxel in source units.
+    pub finest: Option<f32>,
+    /// Number of levels, from 1 to 32. Each level doubles the width.
+    pub levels: Option<usize>,
     /// A square grid of strata per axis, for 3 × samples_per_axis² samples per cell.
     pub samples_per_axis: u32,
     pub seed: u32,
-    /// Make every voxel opaque and leave out some of the thin ones. See [`Settings::solid`].
-    pub solid: bool,
+    /// Make every voxel opaque and leave out some of the thin ones. See [`Settings::opaque`].
+    pub opaque: bool,
     /// Sets how much of a voxel must be covered to guarantee the baker keeps it.
-    /// Applies only when [`Self::solid`] is true. See [`Settings::keep_filled`].
+    /// Applies only when [`Self::opaque`] is true. See [`Settings::keep_filled`].
     pub keep_filled: KeepFilled,
-    pub defaults: TagOptions,
-    pub tags: BTreeMap<String, TagOptions>,
+    pub defaults: PartOptions,
+    pub parts: BTreeMap<String, PartOptions>,
 }
 
 impl Default for BakeOptions {
     fn default() -> Self {
         let settings = Settings::default();
         Self {
-            edges: vec![],
+            finest: None,
+            levels: None,
             samples_per_axis: settings.samples,
             seed: settings.seed,
-            solid: settings.solid,
+            opaque: settings.opaque,
             keep_filled: settings.keep_filled,
-            defaults: TagOptions::default(),
-            tags: BTreeMap::new(),
+            defaults: PartOptions::default(),
+            parts: BTreeMap::new(),
         }
     }
 }
@@ -62,42 +65,52 @@ pub struct BakePlan {
 }
 
 impl BakeOptions {
-    /// Return the selected fit, or None when this tag is excluded.
-    pub fn resolve(&self, tag: Option<&str>) -> Option<Fit> {
-        let local = tag
-            .and_then(|name| self.tags.get(name))
+    /// All widths in order. Reject missing sizes, nonpositive widths and overflow.
+    pub fn widths(&self) -> Result<Vec<f32>> {
+        crate::config::voxel_widths(self.finest, self.levels)
+    }
+
+    /// Return the selected fit, or None when this rule is excluded.
+    pub fn resolve(&self, rule: Option<&str>) -> Option<Density> {
+        let local = rule
+            .and_then(|name| self.parts.get(name))
             .copied()
             .unwrap_or_default();
         local
             .include
             .or(self.defaults.include)
             .unwrap_or(true)
-            .then_some(local.fit.or(self.defaults.fit).unwrap_or(Fit::Scalar))
+            .then_some(
+                local
+                    .density
+                    .or(self.defaults.density)
+                    .unwrap_or(Density::Uniform),
+            )
     }
 
-    /// A mesh tag replaces its material tag. Missing tags use the defaults.
+    /// A mesh rule replaces its material rule. Missing parts use the defaults.
     /// Unused rules are allowed so one recipe can serve multiple specimens.
-    pub fn prepare(&self, source: &Source, tags: &BakeTags) -> Result<BakePlan> {
-        validate_edges(&self.edges)?;
+    pub fn prepare(&self, source: &Source, parts: &BakeParts) -> Result<BakePlan> {
+        let edges = self.widths()?;
         ensure!(
             (1..=32).contains(&self.samples_per_axis),
             "samples_per_axis must be in 1..=32"
         );
         ensure!(
-            tags.materials.keys().all(|&i| i < source.materials.len()),
-            "unknown material index in BakeTags"
+            parts.materials.keys().all(|&i| i < source.materials.len()),
+            "unknown material index in BakeParts"
         );
         ensure!(
-            tags.meshes.keys().all(|&i| i < source.meshes.len()),
-            "unknown mesh index in BakeTags"
+            parts.meshes.keys().all(|&i| i < source.meshes.len()),
+            "unknown mesh index in BakeParts"
         );
         ensure!(
-            self.tags
+            self.parts
                 .keys()
-                .chain(tags.meshes.values())
-                .chain(tags.materials.values())
+                .chain(parts.meshes.values())
+                .chain(parts.materials.values())
                 .all(|s| !s.trim().is_empty()),
-            "empty bake tag"
+            "empty part rule"
         );
 
         let mut placed = vec![false; source.meshes.len()];
@@ -113,35 +126,35 @@ impl BakeOptions {
                 if !placed[i] {
                     return None;
                 }
-                let tag = tags
+                let rule = parts
                     .meshes
                     .get(&i)
-                    .or_else(|| tags.materials.get(&mesh.material));
-                self.resolve(tag.map(String::as_str))
+                    .or_else(|| parts.materials.get(&mesh.material));
+                self.resolve(rule.map(String::as_str))
             })
             .collect();
-        let directional = fits.contains(&Some(Fit::Directional));
-        let scalar = fits.contains(&Some(Fit::Scalar));
-        ensure!(scalar || directional, "no included placements");
+        let directional = fits.contains(&Some(Density::Directional));
+        let uniform = fits.contains(&Some(Density::Uniform));
+        ensure!(uniform || directional, "no included placements");
         let settings = Settings {
-            fit: if directional {
-                Fit::Directional
+            density: if directional {
+                Density::Directional
             } else {
-                Fit::Scalar
+                Density::Uniform
             },
             samples: self.samples_per_axis,
             seed: self.seed,
-            solid: self.solid,
+            opaque: self.opaque,
             keep_filled: self.keep_filled,
         };
-        let prepared = Prepared::build(source, Some((&fits, settings.fit)))?;
+        let prepared = Prepared::build(source, Some((&fits, settings.density)))?;
         let plan = BakePlan {
             prepared,
-            edges: self.edges.clone(),
+            edges,
             settings,
-            mixed: directional && scalar,
+            mixed: directional && uniform,
         };
-        for &edge in &self.edges {
+        for &edge in &plan.edges {
             plan.validate(plan.prepared.grid(edge)?)?;
         }
         Ok(plan)
@@ -152,7 +165,7 @@ impl BakePlan {
     fn validate(&self, grid: Grid) -> Result<()> {
         self.settings.validate(grid)?;
         if self.mixed {
-            // Replicated scalar rates use all three sets of rays and can
+            // Replicated uniform rates use all three sets of rays and can
             // exceed the peak of an individually fitted half-precision axis.
             let n = self.settings.samples;
             let peak = (6. * (n * n) as f32).ln() / grid.edge;
@@ -164,9 +177,9 @@ impl BakePlan {
         Ok(())
     }
 
-    /// Mixed assets use the directional layout. Scalar cells have three equal rates.
-    pub fn fit(&self) -> Fit {
-        self.settings.fit
+    /// Mixed assets use the directional layout. Uniform cells have three equal rates.
+    pub fn density(&self) -> Density {
+        self.settings.density
     }
     pub fn bake(&self) -> Result<Voxels> {
         self.prepared.bake(&self.edges, self.settings)

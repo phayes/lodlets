@@ -114,7 +114,7 @@ impl Shared {
             };
             let triangles = source.scene.surfaces[lod.surface].triangles;
             let options = MeshletLodOptions {
-                keep_area: lod.grow,
+                keep_area: lod.grow_to,
                 ..options
             };
             let built = self

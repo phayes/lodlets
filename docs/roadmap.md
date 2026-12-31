@@ -237,7 +237,7 @@ original alpha-masked mesh. This path stays independent of
   hierarchy. Compare a hard switch and a complementary fade.
 - [x] Replay both RAMI trees at 240, 108 and 43 px. Check rotated and
   filtered cards, a zoom reversal with sway and a voxel level sweep.
-- [x] Add [project-defined bake tags and partial overrides](implementation.md#tagged-bake-options)
+- [x] Add [project-defined parts and partial overrides](implementation.md#part-bake-options)
   to both bakers. Exercise whole trees and mixed fits with one fit per cell.
 - [x] Switch using the projected finest baked voxel size. Keep explicit
   diameter settings for repeatable comparisons and test residency changes.

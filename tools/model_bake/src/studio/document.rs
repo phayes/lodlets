@@ -5,7 +5,7 @@ use bevy::prelude::Vec3;
 use bevy_lodlets::LodModelAsset;
 use lodlets::cpu::CpuBaker;
 use lodlets::{
-    ModelConfig, ModelFile, ModelPlan, ModelScene, Policy, SourceModel, TagPolicy, Use,
+    ModelConfig, ModelFile, ModelPlan, ModelScene, PartPolicy, Policy, SourceModel, Use,
     file_identity,
 };
 use std::{
@@ -118,7 +118,7 @@ impl Baked {
             .any(|part| part.policy.lod.own == Use::Both || part.set.is_some());
         let can_fade = parts.iter().any(|part| {
             let p = &part.policy;
-            p.lod.own == Use::Meshlets && p.lod.shared.is_none() && p.fade_out > 0.
+            p.lod.own == Use::Meshlets && p.lod.shared.is_none() && p.fade_scale > 0.
         });
         Self {
             asset: file.into(),
@@ -355,14 +355,14 @@ impl YamlEdit {
         let mut full = recipe.clone();
         // Get the effective fields from the baker, but keep the preset on
         // the rule where it was chosen. Baked policies have no preset name.
-        let fill = |key, tag: &mut TagPolicy| -> Result<()> {
-            let preset = tag.preset;
-            *tag = yaml_serde::from_value(yaml_serde::to_value(recipe.policy(key))?)?;
-            tag.preset = preset;
+        let fill = |key, rule: &mut PartPolicy| -> Result<()> {
+            let preset = rule.preset;
+            *rule = yaml_serde::from_value(yaml_serde::to_value(recipe.policy(key))?)?;
+            rule.preset = preset;
             Ok(())
         };
         fill(None, &mut full.defaults)?;
-        for (key, policy) in &mut full.tags {
+        for (key, policy) in &mut full.parts {
             fill(Some(key), policy)?;
         }
         let text = yaml_serde::to_string(&full)?;
@@ -382,7 +382,7 @@ impl YamlEdit {
         // Values supplied just for display must not become overrides when
         // another field changes. Preserve explicit settings, even if equal
         // to the inherited value, and leave newly added rules as written.
-        fn restore(edited: &mut TagPolicy, before: &TagPolicy, shown: Policy) -> Result<()> {
+        fn restore(edited: &mut PartPolicy, before: &PartPolicy, shown: Policy) -> Result<()> {
             let before = yaml_serde::to_value(before)?;
             let shown = yaml_serde::to_value(shown)?;
             let mut fields = yaml_serde::to_value(&*edited)?;
@@ -398,8 +398,8 @@ impl YamlEdit {
             &original.defaults,
             original.policy(None),
         )?;
-        for (key, policy) in &mut next.tags {
-            if let Some(before) = original.tags.get(key) {
+        for (key, policy) in &mut next.parts {
+            if let Some(before) = original.parts.get(key) {
                 restore(policy, before, original.policy(Some(key)))?;
             }
         }
@@ -422,11 +422,14 @@ pub fn saved_yaml(recipe: &ModelConfig) -> Result<String> {
     root.as_mapping_mut()
         .unwrap()
         .retain(|key, val| base.get(key) != Some(val));
+    if let Some(v) = root.get_mut("voxlets") {
+        trim(v);
+    }
     if let Some(v) = root.get_mut("defaults") {
         trim(v);
     }
-    if let Some(tags) = root.get_mut("tags").and_then(Value::as_mapping_mut) {
-        for policy in tags.values_mut() {
+    if let Some(parts) = root.get_mut("parts").and_then(Value::as_mapping_mut) {
+        for policy in parts.values_mut() {
             trim(policy);
         }
     }
