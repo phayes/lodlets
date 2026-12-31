@@ -1,7 +1,7 @@
 //! The layout of a `.lodlets` file, with a table, then separate sections of data.
 //!
 //! Each section can be read, checked and unpacked without the others. The *head* of a file ends
-//! with the last section that is needed to show anything at all, so one read is enough to start.
+//! with the last section that is needed to show anything at all, so a single contiguous range covers startup.
 use super::ranges::RangeSource;
 use crate::voxels::{Error, Result};
 use std::{borrow::Cow, io::Write, ops::Range};
@@ -158,31 +158,52 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(std::array::from_fn(|i| bytes[at + i]))
 }
 
-/// Reads the head of a file, and nothing else. Returns the table and all bytes of the head.
+/// Reads just the head. Files with up to `STEP` bytes after the fixed header
+/// take two reads. Larger heads use additional bounded reads.
 pub async fn open(magic: &[u8; 8], source: &dyn RangeSource) -> Result<(Table, Vec<u8>)> {
-    let mut head = source.read(0..FRONT as u64).await?;
-    let front = head.first_chunk::<FRONT>();
-    let front = front.ok_or(Error::Invalid("the file is too short"))?;
-    let end = table_len(magic, front)? as u64;
-    head.extend(source.read(FRONT as u64..end).await?);
+    open_chunks(magic, source, STEP as u64).await
+}
 
-    // Trust the length of the head only after checking the table. Even then, read in steps, so
-    // that a made-up length fails at the end of the file instead of asking for that much memory.
+async fn open_chunks(
+    magic: &[u8; 8],
+    source: &dyn RangeSource,
+    chunk: u64,
+) -> Result<(Table, Vec<u8>)> {
+    let mut head = source.read(0..FRONT as u64).await?;
+    let front: &[u8; FRONT] = head
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::Invalid("wrong header length"))?;
+    let table_end = table_len(magic, front)? as u64;
+    let end = number(front, FRONT - 8);
+    if end < table_end {
+        return Err(Error::Invalid("the head ends inside the table"));
+    }
+
+    // The first chunk includes the whole index. Bound the unverified length
+    // and check the table before making any further requests.
+    const _: () = assert!(ENTRY * MOST_SECTIONS + CHECK <= STEP);
+    let first = end.min(table_end.max(FRONT as u64 + chunk));
+    append(source, &mut head, first).await?;
     let table = Table::decode(magic, &head)?;
     while (head.len() as u64) < table.head {
-        let start = head.len() as u64;
-        let bytes = source
-            .read(start..table.head.min(start + STEP as u64))
-            .await?;
-        if bytes.is_empty() {
-            return Err(Error::Invalid("the file is too short"));
-        }
-        head.extend(bytes);
-    }
-    if head.len() as u64 != table.head {
-        return Err(Error::Invalid("the start of the file has the wrong length"));
+        let next = table.head.min((head.len() as u64).saturating_add(chunk));
+        append(source, &mut head, next).await?;
     }
     Ok((table, head))
+}
+
+async fn append(source: &dyn RangeSource, head: &mut Vec<u8>, end: u64) -> Result<()> {
+    let start = head.len() as u64;
+    let size = end - start;
+    let bytes = source.read(start..end).await?;
+    if bytes.len() as u64 != size {
+        return Err(Error::Invalid("wrong range response length"));
+    }
+    head.try_reserve(bytes.len())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    head.extend_from_slice(&bytes);
+    Ok(())
 }
 
 impl Table {
@@ -382,6 +403,57 @@ mod tests {
         assert_eq!(open(&bytes).unwrap(), (whole.clone(), bytes[..end].into()));
         assert!(open(&bytes[..end]).is_ok());
         assert!(open(&bytes[..end - 1]).is_err());
+    }
+
+    #[test]
+    fn opening_in_small_chunks_stops_exactly_at_the_head() {
+        let (bytes, _) = file();
+        let table = Table::decode(MAGIC, &bytes).unwrap();
+        let source = Fenced(
+            crate::ranges::MemoryRanges(bytes.clone().into()),
+            table.head,
+        );
+        for size in [32, 256, 1024] {
+            assert!(table.head > size * 2);
+            let (read, head) = pollster::block_on(open_chunks(MAGIC, &source, size)).unwrap();
+            assert_eq!(read, table);
+            assert_eq!(head, &bytes[..table.head as usize]);
+        }
+    }
+
+    #[test]
+    fn opening_rejects_short_or_excess_range_responses() {
+        struct Wrong {
+            data: Vec<u8>,
+            first: bool,
+            extra: bool,
+        }
+        impl RangeSource for Wrong {
+            fn read(&self, range: Range<u64>) -> crate::ranges::RangeFuture<'_> {
+                Box::pin(async move {
+                    let mut bytes = self.data[range.start as usize..range.end as usize].to_vec();
+                    if self.first == (range.start == 0) {
+                        if self.extra {
+                            bytes.push(0);
+                        } else {
+                            bytes.pop();
+                        }
+                    }
+                    Ok(bytes)
+                })
+            }
+        }
+        let (data, _) = file();
+        for first in [true, false] {
+            for extra in [true, false] {
+                let source = Wrong {
+                    data: data.clone(),
+                    first,
+                    extra,
+                };
+                assert!(pollster::block_on(open(MAGIC, &source)).is_err());
+            }
+        }
     }
 
     /// Changes a number in the table entry of section `i`, and repairs the checksum.

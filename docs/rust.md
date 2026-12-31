@@ -82,6 +82,7 @@ the meshlet hierarchy, table and stream sizes. It preserves the compressed
 triangle lists so you can rewrite the file without unpacking them.
 [The wgpu toolkit](renderer.md) unpacks these lists for drawing.
 
+For a static web server, follow [the HTTP range requirements](renderer.md#serve-a-model-with-http-ranges).
 For large files, [open a range source](renderer.md#load-a-model) with
 `ModelFile::open`. It reads the meshlets and coarse voxels up front. Fetch a
 finer level with `level.read().await?` and call `decode` on the result to

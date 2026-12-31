@@ -465,7 +465,7 @@ impl ModelFile {
         });
         let mut contents = fixed.collect::<Result<Vec<_>>>()?;
 
-        // One read must be enough to show the whole model, so its coarsest voxels come first.
+        // Keep all coarsest levels together so the head can show the whole model.
         let counts = level_counts(&self.voxels);
         let head = contents.len() + required_levels(&counts);
         for [part, level] in level_order(&counts) {

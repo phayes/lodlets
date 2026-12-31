@@ -270,6 +270,33 @@ those are, and a `Streaming` with your limits for GPU memory and uploads. Open f
 `ModelFile::open`, because `ModelFile::from_bytes` keeps the whole file in memory. To load from an
 archive or a network, implement `lodlets::ranges::RangeSource`.
 
+### Serve a model with HTTP ranges
+
+A static file server is enough. It must support single byte ranges on a stable
+representation. Request identity encoding and turn off any server or CDN
+transformation of the file. Use immutable file names or a strong ETag and
+`If-Match` so successive reads cannot combine two versions.
+
+Implement `RangeSource::read` for your HTTP client. For `start..end` send
+`Range: bytes=start-last`, where `last = end - 1`. Return empty bytes locally
+for an empty range. Require `206 Partial Content` and a `Content-Range` matching
+the requested interval. Read exactly `end - start` bytes. Reject a full `200`
+response before reading its body, a changed file, a short response or a range
+the server cannot supply. The [loopback test](../crates/lodlets/tests/http.rs)
+exercises opening and loading finer levels without fetching any byte twice.
+
+`ModelFile::open` reads the fixed header, then the index and the rest of the
+initial data together. Each follow-up read is limited to 64 MiB. It stops exactly
+at the end of the head. Large heads use extra reads after the index is verified.
+On disk `FileRanges` uses the same offsets without seeking a shared file cursor.
+
+**File layout rule for new sections.** Keep the complete index at the front.
+Every section must be independently readable, checksummed and decodable.
+Place the minimum drawable data first and keep sections used together adjacent.
+For voxel levels, put the coarsest drawable levels of all parts first, then
+each refinement across the parts. A reader can combine neighbouring byte ranges
+and verify each section separately.
+
 ## Draw a frame
 
 1. **Describe the views.** Write a `ViewUniform` for the camera and one for each shadow map into
