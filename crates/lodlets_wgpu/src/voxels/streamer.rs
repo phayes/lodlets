@@ -110,6 +110,10 @@ pub struct Stats {
     pub triangle_bytes: u64,
     /// GPU bytes that would be used by exactly the pages wanted now and selection tables.
     pub triangle_wanted_bytes: u64,
+    /// Decoded bytes of ready fields from streamed voxel sources.
+    pub voxel_bytes: u64,
+    /// Ready texture chains including the retained fallback for a higher resolution image.
+    pub texture_bytes: u64,
     /// Parts still missing detail for `Keep` or `load_all`. Failed or blocked reads count too.
     pub pending: usize,
     /// Loads running now, including those waiting for their upload.
@@ -399,6 +403,10 @@ impl Streamer {
         self.fixed.bytes() + self.streamed.bytes()
     }
 
+    pub fn pinned_bytes(&self) -> u64 {
+        self.fixed.bytes()
+    }
+
     /// Prepares a model for drawing. Its finer voxels are loaded when a view wants them.
     ///
     /// This copies the coarsest voxels, so call it from a background thread if an app is drawing.
@@ -586,6 +594,20 @@ impl Streamer {
             stats.triangle_bytes += model.triangle_bytes;
             stats.triangle_wanted_bytes += model.triangle_bytes;
             for p in model.parts.iter().flatten() {
+                match &p.stored {
+                    Stored::Texture(chain) => {
+                        stats.texture_bytes += chain.image.gpu_bytes(p.pinned);
+                        if p.loaded < p.pinned {
+                            stats.texture_bytes += chain.image.gpu_bytes(p.loaded);
+                        }
+                    }
+                    Stored::Voxels(_) => {
+                        stats.voxel_bytes += (p.loaded..=p.pinned)
+                            .map(|level| p.bytes(level))
+                            .sum::<u64>();
+                    }
+                    Stored::Page(_) => {}
+                }
                 if let Stored::Page(page) = &p.stored {
                     stats.pages_wanted += usize::from(p.wanted);
                     stats.pages_loaded += usize::from(p.loaded == 0);

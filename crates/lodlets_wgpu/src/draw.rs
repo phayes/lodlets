@@ -9,6 +9,9 @@ use crate::voxels::{draw as voxels, streamer};
 use lodlets::{ids, view};
 
 mod atlas;
+mod budget;
+pub use budget::FrameBudget;
+pub use lodlets::budget::{Budget, Memory, Timing};
 use lodlets::{bounds, handoff, scene, tiles, walk};
 mod covers;
 mod frame;

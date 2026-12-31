@@ -3,6 +3,7 @@ import package::bevy::{DepthOutput, gbuffer, lighting_id};
 import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_depth, shadow_hit};
 import lodlets::voxlets::items;
 import lodlets::scene::WIREFRAME;
+@if(study) import lodlets::draw::voxlets::view_words;
 @if(recolor) import lodlets::scene::PAINTED_VOXELS;
 
 // With the feature `recolor`, append an app's `recolor` to the compiled shader:
@@ -17,15 +18,21 @@ fn corner(@builtin(instance_index) instance: u32, @builtin(vertex_index) index: 
 }
 
 @if(early_depth) @fragment @early_depth_test(less_equal)
-fn camera(in: Box) -> DepthOutput { return output(in, camera_hit(in, 0.)); }
+fn camera(in: Box) -> DepthOutput { @if(study) skip(in); return output(in, camera_hit(in, 0.)); }
 @if(!early_depth) @fragment
-fn camera(in: Box) -> DepthOutput { return output(in, camera_hit(in, 0.)); }
+fn camera(in: Box) -> DepthOutput { @if(study) skip(in); return output(in, camera_hit(in, 0.)); }
 
 // Stops rays at surfaces that are already drawn.
 @if(early_depth) @fragment @early_depth_test(less_equal)
-fn clipped(in: Box) -> DepthOutput { return output(in, camera_hit(in, drawn_depth(in))); }
+fn clipped(in: Box) -> DepthOutput { @if(study) skip(in); return output(in, camera_hit(in, drawn_depth(in))); }
 @if(!early_depth) @fragment
-fn clipped(in: Box) -> DepthOutput { return output(in, camera_hit(in, drawn_depth(in))); }
+fn clipped(in: Box) -> DepthOutput { @if(study) skip(in); return output(in, camera_hit(in, drawn_depth(in))); }
+
+@if(study)
+fn skip(in:Box) {
+    let count=view_words(in).x;
+    if count>1u && (u32(in.at.x)+3u*u32(in.at.y))%10u<count { discard; }
+}
 
 fn output(in: Box, hit: VoxelHit) -> DepthOutput {
     let n = hit.surface.normal;
@@ -47,7 +54,13 @@ fn output(in: Box, hit: VoxelHit) -> DepthOutput {
         let edge = max(min(d.x, d.y), min(d.z, max(d.x, d.y)));
         color = mix(vec3f(0.01, 0.03, 0.05), vec3f(0.22, 0.67, 0.84), smoothstep(0.015, 0.045, edge));
     }
-    let words = gbuffer(color, hit.surface);
+    var words = gbuffer(color, hit.surface);
+    @if(study)
+    if view_words(in).x==1u {
+        let local=(item.inv*vec4f(hit.world,1.)).xyz;
+        let cell=vec3u(max((local-item.lower)/item.edge,vec3f(0.)));
+        words.x=((item.seed*2654435761u) ^ (cell.x*73856093u) ^ (cell.y*19349663u) ^ (cell.z*83492791u) ^ bitcast<u32>(item.edge)) | 1u;
+    }
     return DepthOutput(hit.depth, words, lighting_id(hit.surface), vec4f(n * 0.5 + 0.5, 1.), hit.motion);
 }
 

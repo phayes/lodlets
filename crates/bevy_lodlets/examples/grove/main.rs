@@ -1,6 +1,7 @@
 //! A crowd of trees made of voxels, and a repeatable 1080p benchmark without a window.
 #[path = "../common/measure.rs"]
 pub mod measure;
+mod probe;
 #[path = "../common/sway.rs"]
 mod sway;
 use anyhow::{Result, ensure};
@@ -68,6 +69,18 @@ fn grating() -> Result<Voxels> {
 
 #[derive(Parser)]
 struct Args {
+    /// A landscape of fixed trees extending away from the camera.
+    #[arg(long,conflicts_with_all=["gratings","study"])]
+    forest: bool,
+    /// Headless study only. 1 compares hits, 5 or 9 throw away pixels to measure the best possible saving.
+    #[arg(long,requires="pairs",conflicts_with_all=["capture","gratings","occluded"])]
+    study: Option<u32>,
+    /// GPU milliseconds for model rendering, across all views.
+    #[arg(long)]
+    target_ms: Option<f32>,
+    /// Shared memory target in MiB.
+    #[arg(long)]
+    budget_mib: Option<u64>,
     /// One or more .lodlets files with a single voxel part.
     #[arg(required_unless_present = "gratings", conflicts_with = "gratings")]
     files: Vec<PathBuf>,
@@ -201,7 +214,16 @@ fn main() -> Result<()> {
     }
     app.finish();
     app.cleanup();
+    if let Some(mode) = a.study {
+        ensure!(matches!(mode, 1 | 5 | 9), "study must be 1, 5 or 9");
+        ray_study(&mut app, mode);
+    }
     let w = app.world_mut();
+    {
+        let mut settings = w.resource_mut::<LodModelSettings>();
+        settings.budget.target_ms = a.target_ms;
+        settings.budget.memory_bytes = a.budget_mib.map(|m| m.saturating_mul(1 << 20));
+    }
     w.insert_resource(a.quality);
     w.insert_resource(ClearColor(Color::srgb(0.77, 0.86, 0.94)));
     w.insert_resource(DirectionalLightShadowMap { size: 1024 });
@@ -224,10 +246,14 @@ fn main() -> Result<()> {
             Projection::Perspective(PerspectiveProjection {
                 fov,
                 near: 0.05,
-                far: 110.,
+                far: if a.forest { 5000. } else { 110. },
                 ..default()
             }),
-            Transform::IDENTITY,
+            if a.forest {
+                Transform::from_xyz(0., 22., 15.).looking_at(Vec3::new(0., 12., -52.), Vec3::Y)
+            } else {
+                Transform::IDENTITY
+            },
         ))
         .id();
     if headless {
@@ -253,7 +279,7 @@ fn main() -> Result<()> {
             num_cascades: 2,
             minimum_distance: 0.05,
             first_cascade_far_bound: 42.,
-            maximum_distance: 88.,
+            maximum_distance: if a.forest { 256. } else { 88. },
             ..default()
         }
         .build(),
@@ -283,6 +309,23 @@ fn main() -> Result<()> {
         }
     }
     let mut assets = vec![];
+    if a.forest {
+        let soil = w
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::srgb(0.28, 0.31, 0.18),
+                perceptual_roughness: 1.,
+                ..default()
+            });
+        let ground = w
+            .resource_mut::<Assets<Mesh>>()
+            .add(Plane3d::default().mesh().size(6500., 6500.));
+        w.spawn((
+            Mesh3d(ground),
+            MeshMaterial3d(soil),
+            Transform::from_xyz(0., 0., -1200.),
+        ));
+    }
     if a.gratings.is_some() {
         ensure!(
             a.count.is_multiple_of(4),
@@ -335,23 +378,35 @@ fn main() -> Result<()> {
             rotation,
             scale: Vec3::splat(scale),
         };
-        let (joint, tip) = sway::spawn(w, placement);
-        w.entity_mut(joint).insert(Tree(i));
         let mut model = LodModel::new(asset.clone());
         model.seed = Some(i as u32 + 101);
         model.cast_shadows = !a.no_shadows;
         model.voxel_scale = a.cell_pixels / ViewQuality::MAX.voxel_size;
-        w.spawn((model, ChildOf(tip)));
-        trees.push(joint);
+        if a.forest {
+            let x = (offset.x + 0.3 * (i as f32 * 13.7).sin()) * 7.5;
+            let z = -((i / cols) as f32) * 7.5 + 1.5 * (i as f32 * 6.7).sin();
+            let place = Transform::from_xyz(x, 0., z)
+                .with_rotation(rotation)
+                .with_scale(Vec3::splat(0.85 + 0.15 * (i as f32 * 2.3).cos()));
+            trees.push(w.spawn((model, place)).id());
+        } else {
+            let (joint, tip) = sway::spawn(w, placement);
+            w.entity_mut(joint).insert(Tree(i));
+            w.spawn((model, ChildOf(tip)));
+            trees.push(joint);
+        }
     }
     if !headless {
-        if a.gratings.is_none() {
+        if a.gratings.is_none() && !a.forest {
             app.add_systems(Update, update);
         }
         app.run();
         return Ok(());
     }
     let device = app.world().resource::<RenderDevice>().clone();
+    if a.study == Some(1) {
+        return probe::compare(&mut app, camera, device.wgpu_device());
+    }
     let queue = app.world().resource::<RenderQueue>().clone();
     let timer = measure::Timer::install(&mut app, device.wgpu_device(), a.pairs > 0)?;
     let mut results = [vec![], vec![]];
@@ -377,7 +432,7 @@ fn main() -> Result<()> {
         for i in 0..(48 + a.pairs) {
             let t = i as f32 / 60.;
             // Writing a pose marks the crown as changed, even if it stays the same.
-            if !a.still {
+            if !a.still && !a.forest {
                 for (j, &id) in trees.iter().enumerate() {
                     app.world_mut().get_mut::<Sway>(id).unwrap().0 =
                         if a.gratings.is_some() { 0. } else { pose(j, t) };

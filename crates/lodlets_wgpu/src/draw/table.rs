@@ -150,6 +150,13 @@ pub struct Rows<'a> {
 }
 
 impl Tables {
+    pub fn bytes(&self) -> u64 {
+        self.0
+            .values()
+            .map(|t| t.rows.size() + t.members.size())
+            .sum()
+    }
+
     /// Brings a scene's rows up to date. `looks` describes the model of each look, or is `None`
     /// for those that draw nothing, and `shapes` must be `None` for the same ones. Rows in `extra`
     /// follow those of the objects. Pass the same for all cameras that draw the scene in one

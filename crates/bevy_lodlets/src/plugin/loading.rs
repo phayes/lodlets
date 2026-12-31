@@ -77,11 +77,38 @@ pub(super) fn load(
     mut scene: ResMut<Scene>,
     mut models: ResMut<Models>,
     mut stats: ResMut<LodModelStats>,
-    views: Query<&ExtractedView, With<ExtractedCamera>>,
+    views: Query<
+        (
+            &ExtractedView,
+            &Msaa,
+            Has<bevy::core_pipeline::prepass::DeferredPrepass>,
+        ),
+        With<ExtractedCamera>,
+    >,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
     let models = &mut *models;
+    let budget = scene.settings.budget;
+    let pixels = views
+        .iter()
+        .filter(|(_, msaa, deferred)| **msaa == Msaa::Off && *deferred)
+        .map(|(v, ..)| f64::from(v.viewport.z) * f64::from(v.viewport.w))
+        .sum::<f64>();
+    let work = pixels as f32 * (1. + (scene.len() as f32).ln_1p());
+    let timing = models
+        .budget
+        .begin_frame(device.wgpu_device(), &queue, budget.target(), work);
+    if timing.unsupported && !stats.timing.unsupported {
+        tracing::warn!("LODlets time control needs TIMESTAMP_QUERY. Keeping the selected quality.");
+    }
     let mut next = LodModelStats {
+        timing,
+        memory_limit: budget.memory_bytes,
+        peak_bytes: if stats.memory_limit == budget.memory_bytes {
+            stats.peak_bytes
+        } else {
+            0
+        },
         camera_meshlets: stats.camera_meshlets,
         shadow_meshlets: stats.shadow_meshlets,
         camera_triangles: stats.camera_triangles,
@@ -91,15 +118,21 @@ pub(super) fn load(
         shadow_voxels: stats.shadow_voxels,
         camera_cells: stats.camera_cells,
         missed: stats.missed,
+        list_payload: stats.list_payload,
         ..default()
     };
-    let views = views.iter().map(|view| view_id(&view.retained_view_entity));
+    let views = views
+        .iter()
+        .map(|(view, ..)| view_id(&view.retained_view_entity));
     let views: HashSet<_> = views.collect();
     models.too_large.retain(|view| views.contains(view));
     for totals in models.renderer.collect(|view| views.contains(&view)) {
         [next.camera_voxels, next.shadow_voxels] = totals.voxels;
         next.camera_cells = totals.cells;
         let meshlets = totals.meshlets;
+        next.list_payload = meshlets.drawn.iter().sum::<u64>() * 16
+            + meshlets.indexed * 12
+            + totals.voxels.iter().sum::<u64>() * (256 + 8);
         [next.camera_meshlets, next.shadow_meshlets] = meshlets.drawn;
         next.camera_triangles = meshlets.camera_triangles;
         next.hidden_meshlets = meshlets.hidden;
@@ -127,6 +160,11 @@ pub(super) fn load(
     next.waiting = scene.len() - drawn.map(|(.., count)| count).sum::<usize>();
 
     // Update far groups only after checking which members finished loading.
+    next.pinned_bytes = models.shared.loader.pinned_bytes();
+    let available = budget
+        .memory_bytes
+        .map(|n| n.saturating_sub(next.pinned_bytes));
+    models.renderer.set_working_memory(available);
     if let Some(pipelines) = models.shared.loader.pipelines() {
         let mut update = Update {
             settings: scene
@@ -135,7 +173,7 @@ pub(super) fn load(
                 .map(|(&group, own)| (group_id(group), own.0))
                 .collect(),
             pitch_scale: scene.quality.far.pitch_scale,
-            most_bytes: scene.settings.far_bytes,
+            most_bytes: available.map_or(scene.settings.far_bytes, |b| b / 8),
             ..default()
         };
         for (entity, object) in scene.members() {
@@ -167,12 +205,15 @@ pub(super) fn load(
         next.far_bytes = totals.bytes;
     }
 
+    next.update_memory(&models.renderer);
+    let mut streaming = scene.settings.streaming;
+    if let Some(limit) = budget.memory_bytes {
+        streaming.memory_bytes = next.memory.for_models(limit);
+    }
     let (loader, wants) = (&models.shared.loader, &mut models.renderer.wants);
-    next.streaming = loader.update(device.wgpu_device(), wants, &scene.settings.streaming);
+    next.streaming = loader.update(device.wgpu_device(), wants, &streaming);
     next.resident_bytes = loader.resident_bytes();
-    next.shadow_cache_bytes = models.renderer.shadow_bytes();
-    next.hidden_bytes = models.renderer.hidden_bytes();
-    next.list_bytes = models.renderer.list_bytes();
+    next.update_memory(&models.renderer);
     models.kept.update(&mut scene);
     *stats = next;
 }

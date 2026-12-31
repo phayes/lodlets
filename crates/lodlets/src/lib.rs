@@ -3,6 +3,7 @@
 //! Enable `cpu-meshlets` to bake a complete model with `cpu::CpuBaker`.
 //! Enable `import` to load glTF and YAML, or `parallel` to bake on multiple CPU threads.
 pub mod bounds;
+pub mod budget;
 mod config;
 #[cfg(feature = "cpu-meshlets")]
 pub mod cpu;

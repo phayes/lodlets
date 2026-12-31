@@ -28,6 +28,16 @@ impl StepTimes {
 /// Asset counts include a shared model once, regardless of how many entities use it.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct LodModelStats {
+    /// Most recent complete timing across cameras, and current quality step.
+    pub timing: draw::Timing,
+    /// Estimated working set, excluding temporary copies and unused space in shared arenas.
+    pub memory: draw::Memory,
+    /// Target bytes shared by all cameras, if enabled.
+    pub memory_limit: Option<u64>,
+    /// Bytes that must remain resident even without any fine detail.
+    pub pinned_bytes: u64,
+    /// Most recent total working set high-water mark.
+    pub peak_bytes: u64,
     /// Assets being prepared or uploaded to the GPU, or waiting for a material.
     pub loading: usize,
     /// Assets ready to draw.
@@ -46,6 +56,9 @@ pub struct LodModelStats {
     pub rounds: usize,
     /// Bytes allocated for meshlet and voxel draw lists.
     pub list_bytes: u64,
+    /// Payload of the last reporting camera's visible meshlet and voxel entries and
+    /// triangle indices, across rounds. Excludes temporary candidates and per-placement state.
+    pub list_payload: u64,
     /// Bytes reserved for triangles, voxels and textures across all models.
     pub resident_bytes: u64,
     /// Levels being loaded from files, and totals since startup.
@@ -88,6 +101,22 @@ pub struct LodModelStats {
     pub far_bytes: u64,
     /// Entries lost to list overflow since startup. Report any nonzero count as a LODlets bug.
     pub missed: u64,
+}
+
+impl LodModelStats {
+    pub(super) fn update_memory(&mut self, renderer: &Renderer) {
+        self.shadow_cache_bytes = renderer.shadow_bytes();
+        self.hidden_bytes = renderer.hidden_bytes();
+        self.list_bytes = renderer.list_bytes();
+        self.memory = draw::Memory {
+            models: self.resident_bytes,
+            lists: self.list_bytes,
+            shadows: self.shadow_cache_bytes,
+            far: self.far_bytes,
+            extra: self.hidden_bytes + renderer.auxiliary_bytes(),
+        };
+        self.peak_bytes = self.peak_bytes.max(self.memory.total());
+    }
 }
 
 type CameraSettings<'w, 's> = Query<

@@ -861,6 +861,17 @@ pub struct Uploads {
 }
 
 impl Uploads {
+    pub fn auxiliary_bytes(&self) -> u64 {
+        self.eyes.size()
+            + self.parts.size()
+            + self.levels.size()
+            + self.sights.size()
+            + self.spreads.size()
+            + self.state.size()
+            + self.counts.size()
+            + self.starts.size()
+    }
+
     /// Whether the last frame of this camera remembers voxel sizes for an object. Pass the
     /// [`Place::since`](crate::voxels::places::Place::since) of its place.
     pub fn knows(&self, places: Stamp, since: u64) -> bool {

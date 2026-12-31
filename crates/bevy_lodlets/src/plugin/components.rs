@@ -116,6 +116,8 @@ pub struct MatteMeshlets;
 /// GPU memory budgets shared by all [`LodModel`] entities. Set detail with [`LodQuality`].
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct LodModelSettings {
+    /// Optional frame time and memory targets shared by all cameras.
+    pub budget: draw::Budget,
     /// Target bytes per meshlet selection list. Each of the three lists defaults to
     /// 64 MiB. Larger scenes draw in multiple rounds, which costs time but preserves
     /// the image.
@@ -143,6 +145,7 @@ impl Default for LodModelSettings {
     fn default() -> Self {
         Self {
             list_bytes: 64 << 20,
+            budget: default(),
             streaming: default(),
             far_bytes: 512 << 20,
         }

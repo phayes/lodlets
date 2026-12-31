@@ -2,7 +2,9 @@ use std::{env, fs, path::PathBuf};
 use wesl::{Compiler, resolver::StandardResolver};
 
 /// Shaders to compile: their file in `shaders`, the features to turn on, and the output's name.
-const SHADERS: [(&str, &[&str], &str); 10] = [
+const SHADERS: [(&str, &[&str], &str); 12] = [
+    ("model", &["study"], "study"),
+    ("model", &["study", "early_depth"], "early_study"),
     ("composite", &[], "composite"),
     ("model", &[], "model"),
     ("model", &["early_depth"], "early_model"),
@@ -46,7 +48,7 @@ fn main() {
     fs::write(out.join("pick.wgsl"), shader.to_string()).unwrap();
     for (file, features, name) in SHADERS {
         let own = &mut compiler.options.features;
-        for feature in ["materials", "moving", "recolor", "early_depth"] {
+        for feature in ["materials", "moving", "recolor", "early_depth", "study"] {
             own.set(feature, features.contains(&feature));
         }
         own.set("voxlet_field", false);

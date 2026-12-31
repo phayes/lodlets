@@ -527,6 +527,7 @@ impl Pipelines {
 /// The lists that choosing fills. Views and rounds take turns using them.
 #[derive(Default)]
 pub struct Lists {
+    cap: Option<u64>,
     own: [Growing; 3],
     /// Candidates for a second visibility check. Batch offsets match the visible list.
     hidden: Growing,
@@ -539,9 +540,23 @@ pub struct Lists {
 }
 
 impl Lists {
+    /// Cap the optional index acceleration. Excess triangles use the direct draw.
+    pub fn limit(&mut self, cap: Option<u64>) {
+        if self.cap != cap && cap.is_some() {
+            *self = Self {
+                triangles: self.triangles,
+                ..Default::default()
+            };
+        }
+        self.cap = cap;
+    }
+
     /// Makes room for as many triangles as an earlier frame had. Without these reports, large
     /// scenes take longer to draw.
     pub fn learn(&mut self, totals: &Totals) {
+        if self.cap.is_some() {
+            self.triangles -= self.triangles / 64;
+        }
         self.triangles = self.triangles.max(totals.triangles);
     }
 
@@ -618,6 +633,21 @@ pub struct Uploads {
     starts: Growing,
     asked: Growing,
     pub last: hidden::Last,
+}
+
+impl Uploads {
+    pub fn auxiliary_bytes(&self) -> u64 {
+        self.batches.size()
+            + self.runs.size()
+            + self.pairs.size()
+            + self.items.size()
+            + self.counts.size()
+            + self.calls.size()
+            + self.steps.size()
+            + self.starts.size()
+            + self.asked.size()
+            + self.jobs.iter().map(Growing::size).sum::<u64>()
+    }
 }
 
 /// One batch of a mesh for one view.
@@ -879,7 +909,9 @@ impl Frame {
         let [least, most] = INDEX_BYTES;
         let expected = TRIANGLE * (lists.triangles + lists.triangles / 4);
         let bytes = (TRIANGLE * longest).min(expected.clamp(least, most));
-        let bytes = bytes.min(binding_limit(device));
+        let bytes = bytes
+            .min(binding_limit(device))
+            .min(lists.cap.unwrap_or(most).max(256));
         let indices = lists.indices.fit(device, bytes, U::INDEX)?;
         let most_triangles = (indices.size() / TRIANGLE) as u32;
 

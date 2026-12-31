@@ -804,6 +804,56 @@ make leaves stop casting shadows. Only `LOW` raises it.
 Settings of a part, a `LodModel` or a `LodFarGroup` multiply these. A part whose rule has
 `switch_scale: 2` changes sooner than others at every quality.
 
+### Let the renderer adjust quality
+
+Both budgets are optional. In Studio open **Rendering budgets** under the preview
+controls. In Bevy set the same limits for all cameras together.
+
+```rust
+use bevy::prelude::*;
+use bevy_lodlets::{LodModelSettings, LodBudget, ViewQuality};
+
+fn limit(mut settings: ResMut<LodModelSettings>) {
+    settings.budget = LodBudget {
+        target_ms: Some(16.0),
+        memory_bytes: Some(512 << 20),
+        minimum: Some(ViewQuality::LOW),
+    };
+}
+```
+
+The preset or camera override is the best quality. The controller starts
+there and relaxes the switches to voxels and far meshes before spending
+much of the allowed triangle error. It adjusts the shadow targets in four
+steps and leaves the size of far mesh cells alone. Voxels at the back of a
+dense view can get coarser sooner, within the same minimum quality. Selection
+asks the streamer for the detail it actually intends to draw.
+
+The time target covers GPU work drawing LODlets models, including their
+shadows. Allow extra time for lighting, other assets, uploads and the rest
+of the app. A camera with a high minimum quality or only a few baked levels
+can miss its target. Without the device feature `TIMESTAMP_QUERY` the
+renderer keeps the chosen quality and reports that time control is unavailable.
+
+The memory target replaces the separate stream and far mesh targets. With
+plenty of room the lists retain their usual capacity. Under pressure, meshlets
+use more selection rounds and can fall back to drawing directly. The shadow
+cache and far meshes each get up to about an eighth of the available space.
+The rest goes to the shared model streamer after subtracting actual list,
+cache and table allocations. Expect coarser models just after turning quickly.
+
+This is a working set target. It can't bound a driver's allocations. A model's
+base levels, models explicitly kept loaded, a large placement, voxel lists,
+and tables for all the instances can exceed it. Growing buffers, outstanding
+draws, building far meshes and temporary copies can also raise peak use.
+Read `LodModelStats` in the render world for `timing`, `memory`, `pinned_bytes`,
+`peak_bytes`, streamed geometry and the round count. Check `timing.met()`
+and compare `memory.total()` with `memory_limit` when enforcing a budget.
+
+At 1080p, 512 MiB was enough for the test forest and Ridge. The largest
+working set in the still views was 425 MiB. Use `--target-ms 16 --budget-mib 512` with the Ridge or grove example.
+See [the budget experiments](budgets.md) for results and commands.
+
 ## Bake triangle textures
 
 `lodlets bake` writes the complete mip chain. Desktop GPUs can sample the blocks directly.

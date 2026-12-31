@@ -61,6 +61,15 @@ const BLOCK: f32 = 32.;
 #[derive(Parser)]
 #[command(about = "A walk through the woods on a ridge")]
 struct Args {
+    /// Append a matched flight from the overlook to the pine stand and back to the capture.
+    #[arg(long,requires="capture",value_parser=clap::value_parser!(u32).range(2..=3600))]
+    flight: Option<u32>,
+    /// Aim for this much GPU work on models across all views, in milliseconds.
+    #[arg(long)]
+    target_ms: Option<f32>,
+    /// Share this many MiB among model data, draw lists, shadows and far meshes.
+    #[arg(long)]
+    budget_mib: Option<u64>,
     /// Align temporal dithering for comparisons. Reset history on this frame, then every 128 frames.
     #[arg(long, requires="capture", value_parser=clap::value_parser!(u32).range(1..=10000))]
     sample_at: Option<u32>,
@@ -241,6 +250,11 @@ fn main() -> Result<()> {
         ..default()
     });
     let mut app = app(window, args.memory << 20);
+    {
+        let mut settings = app.world_mut().resource_mut::<LodModelSettings>();
+        settings.budget.target_ms = args.target_ms;
+        settings.budget.memory_bytes = args.budget_mib.map(|m| m.saturating_mul(1 << 20));
+    }
     app.world_mut()
         .resource_mut::<LodModelSettings>()
         .streaming
@@ -286,7 +300,7 @@ fn main() -> Result<()> {
     app.add_systems(PostUpdate, follow.before(TransformSystems::Propagate));
 
     if let Some(folder) = &args.capture {
-        return capture(app, &args.view, folder, args.sample_at);
+        return capture(app, &args.view, folder, args.sample_at, args.flight);
     }
     show(app.world_mut(), picture, args.size);
     let exit = app.add_systems(Update, (switch, travel).chain()).run();
@@ -571,7 +585,13 @@ fn fly(from: Transform, way: Vec3, drag: Vec2) -> Transform {
 
 /// Visits the views in turn. At each one, waits until everything is there, then measures and
 /// saves a picture.
-fn capture(mut app: App, views: &[View], folder: &Path, sample_at: Option<u32>) -> Result<()> {
+fn capture(
+    mut app: App,
+    views: &[View],
+    folder: &Path,
+    sample_at: Option<u32>,
+    flight: Option<u32>,
+) -> Result<()> {
     std::fs::create_dir_all(folder)?;
     let device = app.world().resource::<RenderDevice>().clone();
     let device = device.wgpu_device();
@@ -655,6 +675,54 @@ fn capture(mut app: App, views: &[View], folder: &Path, sample_at: Option<u32>) 
         measure::report_steps(&steps);
         let path = folder.join(format!("{}.png", view.name()));
         timer.capture(&mut app, device, size, &path)?;
+    }
+    if let Some(frames) = flight {
+        use std::io::Write;
+        let mut file = std::fs::File::create(folder.join("flight.csv"))?;
+        writeln!(
+            file,
+            "frame,whole_ms,model_ms,step,bytes,lists,triangles,voxel_boxes,missed"
+        )?;
+        let (a, b) = (overlook(), pines());
+        let size = app.world().resource::<Walk>().size;
+        for frame in 0..frames {
+            let t = frame as f32 / (frames - 1) as f32;
+            let mix = 0.5 - 0.5 * (std::f32::consts::TAU * t).cos();
+            let mut walk = app.world_mut().resource_mut::<Walk>();
+            walk.survey = None;
+            walk.flight = Some(Transform {
+                translation: a.translation.lerp(b.translation, mix)
+                    + Vec3::Y * mix * (1. - mix) * 16.,
+                rotation: a.rotation.slerp(b.rotation, mix),
+                ..default()
+            });
+            timer.forget_steps();
+            timer.capture(
+                &mut app,
+                device,
+                size,
+                &folder.join(format!("frame-{frame:04}.png")),
+            )?;
+            let ms = timer.time(device, period)?;
+            let s = stats(&app);
+            ensure!(
+                s.missed == 0 && s.failed == 0,
+                "missing geometry at frame {frame}"
+            );
+            writeln!(
+                file,
+                "{frame},{ms:.4},{},{},{},{},{},{},{}",
+                s.timing
+                    .measured_ms
+                    .map_or(String::new(), |m| m.to_string()),
+                s.timing.step,
+                s.memory.total(),
+                s.list_bytes,
+                s.camera_triangles,
+                s.camera_voxels,
+                s.missed
+            )?;
+        }
     }
     Ok(())
 }

@@ -152,7 +152,12 @@ pub(super) fn draw_models(
     if *msaa != Msaa::Off || scene.is_empty() {
         return;
     }
-    let (Some(textures), Some(last_offset)) = (textures, last_offset) else {
+    let Some(textures) = textures else { return };
+    if textures.deferred.is_none() {
+        return;
+    }
+    let Some(last_offset) = last_offset else {
+        models.budget.skip_frame();
         return;
     };
     let (Some(deferred), Some(route), Some(normal), Some(motion), Some(snapshot)) = (
@@ -162,9 +167,11 @@ pub(super) fn draw_models(
         &textures.motion_vectors,
         &textures.depth,
     ) else {
+        models.budget.skip_frame();
         return;
     };
     let Some(textures_depth) = textures.depth_only_view() else {
+        models.budget.skip_frame();
         return;
     };
     let (Some(now), Some(before)) = (views.uniforms.buffer(), last_views.uniforms.buffer()) else {
@@ -206,6 +213,9 @@ pub(super) fn draw_models(
             all_looks[number] = looks(number, set);
         }
     }
+    if scene.sets.drawn().any(|(i, _, _)| all_looks[i].is_none()) {
+        models.budget.skip_frame();
+    }
     if all_looks.iter().all(Option::is_none) {
         return;
     }
@@ -214,7 +224,10 @@ pub(super) fn draw_models(
     let lights = lights.into_iter().flat_map(|l| &l.lights);
     let lights: Vec<_> = lights.filter_map(|&l| shadows.get(l).ok()).collect();
     let quality = quality.map_or(scene.quality.view, |quality| quality.0);
-    let quality = quality.checked();
+    let quality = stats
+        .timing
+        .quality(quality, scene.settings.budget.minimum)
+        .checked();
     let viewport = view.main_pass_viewport(resolution);
     let describe = |view: &ExtractedView, viewport, jitter, shadow| {
         let sampling = scene.drawing.sampling;
@@ -242,6 +255,15 @@ pub(super) fn draw_models(
         depth: textures_depth,
     };
     models.renderer.wireframe = wire;
+    let worst = scene
+        .settings
+        .budget
+        .minimum
+        .unwrap_or(lodlets::ViewQuality::LOW)
+        .checked();
+    let pressure = f32::from(stats.timing.step) / f32::from(draw::Timing::STEPS);
+    models.renderer.crowd_scale =
+        (1. + pressure).min(worst.voxel_size / quality.voxel_size.max(1e-6));
     let frame = models.renderer.prepare(
         (device, &queue),
         pipelines,
@@ -253,6 +275,7 @@ pub(super) fn draw_models(
     let mut frame = match frame {
         Ok(frame) => frame,
         Err(error) => {
+            models.budget.skip_frame();
             if models.too_large.insert(id) {
                 tracing::error!("LODlets models can't be drawn: {error:#}");
             }
@@ -283,6 +306,7 @@ pub(super) fn draw_models(
     };
     let clip = scene.drawing.opaque_depth_clipping;
     let encoder = ctx.command_encoder();
+    models.budget.begin(device, encoder, textures_depth);
     screen.mark(encoder, "start");
     let renderer = &mut models.renderer;
     renderer.record(
@@ -305,5 +329,6 @@ pub(super) fn draw_models(
         shared.composite.draw(device, &mut pass, layer);
         stats.cached_shadow_views += usize::from(layer.ready);
     }
-    stats.shadow_cache_bytes = renderer.shadow_bytes();
+    stats.update_memory(renderer);
+    models.budget.end(device, encoder, textures_depth);
 }

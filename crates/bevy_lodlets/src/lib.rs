@@ -35,6 +35,7 @@ mod ranges;
 mod settings;
 mod shaders;
 
+pub use lodlets::budget::{Budget as LodBudget, Memory as LodMemory, Timing as LodTiming};
 pub use lodlets::rules::HandoffMode;
 pub use lodlets::{FarQuality, Quality, ViewQuality};
 pub use lodlets_wgpu::draw::{
@@ -47,7 +48,7 @@ pub use plugin::{
     surface_material,
 };
 #[doc(hidden)]
-pub use plugin::{MatteMeshlets, StepTimes};
+pub use plugin::{MatteMeshlets, StepTimes, ray_study};
 pub use settings::{LodDrawSettings, LodSampling, ShadowCache};
 
 use bevy::prelude::{App, Plugin};

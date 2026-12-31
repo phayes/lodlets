@@ -126,6 +126,28 @@ impl Default for Shared {
     }
 }
 
+/// Install before loading the first model in the grove experiment only. Value 1 writes
+/// a cell key into the G-buffer. Values 5 and 9 discard that many of every ten pixels.
+#[doc(hidden)]
+pub fn ray_study(app: &mut App, mode: u32) {
+    assert!(matches!(mode, 1 | 5 | 9));
+    let mut models = app
+        .sub_app_mut(RenderApp)
+        .world_mut()
+        .resource_mut::<Models>();
+    assert!(models.states.is_empty());
+    let mut p = programs(None);
+    p.voxels.source = shaders::STUDY.into();
+    p.voxels.early_depth = Some(shaders::EARLY_STUDY.into());
+    let mut format = formats();
+    format.words[0] = mode;
+    let spawn: draw::Spawn = Arc::new(|job| IoTaskPool::get().spawn(job).detach());
+    models.shared = Arc::new(Shared {
+        loader: Loader::new(format, p, Some(spawn)),
+        composite: default(),
+    });
+}
+
 #[derive(Resource, Default)]
 struct Models {
     states: HashMap<Id, (LodModelAsset, State)>,
@@ -135,6 +157,7 @@ struct Models {
     /// What to draw meshes with, by number in [`Scene::sets`].
     looks: Vec<Status>,
     renderer: Renderer,
+    budget: draw::FrameBudget,
     kept: Kept,
     /// Cameras with a preparation error. Log once until preparation succeeds again.
     too_large: HashSet<ViewId>,

@@ -67,6 +67,11 @@ impl Loader {
         self.streamer.bytes()
     }
 
+    /// Coarse fallbacks and non-streamable model data.
+    pub fn pinned_bytes(&self) -> u64 {
+        self.streamer.pinned_bytes()
+    }
+
     /// Starts loading a model. This can take a while, so call it from a background thread.
     /// Always pass the same device.
     ///

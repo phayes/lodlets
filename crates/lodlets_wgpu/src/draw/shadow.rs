@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use wgpu as w;
 
 /// Maximum bytes for cached model shadow layers across all cameras.
-const LIMIT: u64 = 128 << 20;
+pub(super) const LIMIT: u64 = 128 << 20;
 
 /// Allow up to 5% estimated change in apparent size before updating the reference camera.
 const DRIFT: f32 = 0.05;

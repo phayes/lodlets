@@ -646,13 +646,16 @@ fn shortcuts(ctx: &Context, studio: &mut Studio) {
 }
 
 pub fn draw(
+    (mut settings, stats): (
+        ResMut<bevy_lodlets::LodModelSettings>,
+        Res<bevy_lodlets::LodModelStats>,
+    ),
     mut context: Single<&mut EguiContext, With<PrimaryEguiContext>>,
     mut studio: ResMut<Studio>,
     canvas_image: Res<Canvas>,
     mut images: ResMut<Assets<BevyImage>>,
     time: Res<Time>,
     mut icons: Local<Option<[TextureHandle; 2]>>,
-    stats: Res<bevy_lodlets::LodModelStats>,
 ) {
     let ctx = context.get_mut();
     let [toolbar, welcome] = icons.get_or_insert_with(|| {
@@ -708,7 +711,12 @@ pub fn draw(
             .size_range(210.0..=if narrow { 250. } else { 350. })
             .frame(panel)
             .show(&mut root, |ui| {
-                ScrollArea::vertical().show(ui, |ui| left(ui, studio));
+                ScrollArea::vertical().show(ui, |ui| {
+                    left(ui, studio);
+                    ui.collapsing("Rendering budgets", |ui| {
+                        budgets(ui, &mut settings.budget, &stats)
+                    });
+                });
             });
         let width = (root.available_width() - 302.).clamp(290., 460.);
         Panel::right("recipe")
@@ -729,4 +737,47 @@ pub fn draw(
             canvas(ui, studio, &canvas_image, &mut images, welcome.id())
         });
     recipe::modal(ctx, studio);
+}
+
+fn budgets(ui: &mut Ui, budget: &mut bevy_lodlets::LodBudget, stats: &bevy_lodlets::LodModelStats) {
+    let mut time = budget.target_ms.is_some();
+    ui.checkbox(&mut time, "Limit GPU time");
+    if time {
+        let ms = budget.target_ms.get_or_insert(10.);
+        ui.add(Slider::new(ms, 1.0..=50.0).suffix(" ms"));
+        let timing = stats.timing;
+        if timing.unsupported {
+            ui.label("GPU timer unavailable");
+        } else if let Some(cost) = timing.measured_ms {
+            let percent =
+                100. - 100. * f32::from(timing.step) / f32::from(bevy_lodlets::LodTiming::STEPS);
+            ui.label(format!("{cost:.2} ms · {percent:.0}% detail"));
+            if timing.met() == Some(false) {
+                ui.weak("Above target");
+            }
+        }
+    } else {
+        budget.target_ms = None;
+    }
+    let mut memory = budget.memory_bytes.is_some();
+    ui.checkbox(&mut memory, "Limit GPU memory");
+    if memory {
+        let mut mib = budget.memory_bytes.unwrap_or(1024 << 20) >> 20;
+        ui.add(
+            Slider::new(&mut mib, 16..=8192)
+                .logarithmic(true)
+                .suffix(" MiB"),
+        );
+        budget.memory_bytes = Some(mib << 20);
+        ui.label(format!(
+            "{} MiB used · {} MiB pinned",
+            stats.memory.total() >> 20,
+            stats.pinned_bytes >> 20
+        ));
+        if stats.memory.total() > (mib << 20) {
+            ui.weak("Above target");
+        }
+    } else {
+        budget.memory_bytes = None;
+    }
 }

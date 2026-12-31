@@ -13,6 +13,8 @@ pub(crate) const PLACEMENT_BYTES: u32 = 176;
 pub(crate) const PICK: &str = shader!("pick");
 /// Draws voxels.
 pub(crate) const MODEL: &str = shader!("model");
+pub(crate) const STUDY: &str = shader!("study");
+pub(crate) const EARLY_STUDY: &str = shader!("early_study");
 /// Draws voxels with a custom colour function. Append the WGSL `recolor` function
 /// described by [`LodColorPlugin`](crate::LodColorPlugin). Its shared values come from
 /// the uniform buffer at group 3, binding 0.

@@ -989,14 +989,27 @@ fn crowd(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         let whole = check.compare(&title, &subject, &asset, &poses)?;
         let simple = check.models(&asset, &poses, 1.)?;
         ensure!(check.rounds == 1, "{title}: the lists are too short");
-        for bytes in [1 << 14, 1] {
+        for (bytes, memory_bytes) in [(1 << 14, None), (1, None), (1, Some(1))] {
             let limit = LodModelSettings {
                 list_bytes: bytes,
+                budget: bevy_lodlets::LodBudget {
+                    memory_bytes,
+                    ..default()
+                },
                 ..default()
             };
             check.app.insert_resource(limit);
             for (pixels, whole) in [(0., &whole), (1., &simple)] {
                 let image = check.models(&asset, &poses, pixels)?;
+                if let Some(limit) = memory_bytes {
+                    let report = check.stats();
+                    ensure!(
+                        report.memory_limit == Some(limit)
+                            && report.memory.total() > limit
+                            && report.missed == 0,
+                        "mandatory allocations should be reported without losing geometry"
+                    );
+                }
                 ensure!(
                     alike(&image, whole) && check.rounds > 1,
                     "{title}: {} rounds changed the image",

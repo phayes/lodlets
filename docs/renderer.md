@@ -413,6 +413,27 @@ during the frame. Use the same encoder and submit before preparing that camera a
 | `skip_hidden` | Leaves out triangles that are hidden behind others. Helps most in dense scenes. |
 | `store_shadows` | Keeps the shadows of objects that stand still. Combine each of `Frame::layers` with its shadow map after `record`. Shadows of moving triangles go straight to the shadow map. This also works while the camera moves. A shadow map may move with it, but only by whole pixels, and it must not turn or change size. Layers then have a margin, and `Layer::shift` says where to read them. Kept shadows can be a little out of date where objects switch to voxels or fade out, by a few percent of their size on screen. The example shows how to combine the layers in `join` in `light.wgsl`, but it leaves this setting off. |
 
+### Optional frame budgets
+
+Keep one `draw::FrameBudget` per device. Call `begin_frame` once before
+preparing any cameras. Pass the target from `Budget::target()` and a positive
+estimate of work such as the total viewport area multiplied by a measure of
+visible content. Only the ratio between frames matters. For each camera,
+use `timing.quality(best, budget.minimum)` as its view quality. Bracket the
+camera and its shadow commands with `begin` and `end`, using the same encoder
+and a sampleable, single-sample depth view that the camera writes. Finish
+each interval before starting another. Poll the device as usual. Results
+arrive asynchronously. Check `Timing::unsupported` and `Timing::met()`.
+
+For memory, subtract pinned model bytes from the target with saturating
+arithmetic and call `Renderer::set_working_memory` before preparing views.
+Give far groups a share of that space. Subtract caches, lists, auxiliary
+buffers and far meshes from the original target before calling the
+loader's update. `lodlets::budget::Memory::for_models` does this arithmetic.
+The [Bevy integration](../crates/bevy_lodlets/src/plugin/loading.rs) shows
+how to share one allowance among multiple views. See the
+[measurements and limitations](budgets.md).
+
 ## Limits
 
 - Rendering is deferred or opaque forward. There is no blending and no multisampling.

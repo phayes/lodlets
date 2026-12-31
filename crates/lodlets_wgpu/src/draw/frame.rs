@@ -192,6 +192,11 @@ struct Uploads {
 /// Everything that stays from frame to frame, for all cameras.
 #[derive(Default)]
 pub struct Renderer {
+    /// Up to this factor of extra voxel width in the back of dense crowds.
+    /// Values of one or less disable it. The default is off.
+    pub crowd_scale: f32,
+    allowance: Option<u64>,
+    per_list: u64,
     /// Request per-triangle corners and set the WIREFRAME flags for camera shaders.
     /// The shaders decide how to draw the edges. Has no effect on shadow maps.
     pub wireframe: bool,
@@ -247,6 +252,31 @@ pub struct Frame {
 }
 
 impl Renderer {
+    /// Set the share of a memory target available after non-streamable models.
+    /// Lower limits use additional selection rounds, never truncated lists.
+    pub fn set_working_memory(&mut self, available: Option<u64>) {
+        // Leave room for four selection lists and the index buffer before
+        // reducing their capacities. Round down to avoid reallocating for
+        // small changes to the model set.
+        let cap = available.filter(|b| *b < 6 * (64 << 20)).map(|n| {
+            let requested = (n / 6).max(1 << 20);
+            1_u64 << requested.ilog2()
+        });
+        self.allowance = available;
+        self.lists.limit(cap);
+        self.per_list = cap.map_or(0, |n| n / 2);
+    }
+
+    /// Scene tables and per-camera buffers other than lists, shadow maps and depth pyramids.
+    pub fn auxiliary_bytes(&self) -> u64 {
+        self.tables.bytes()
+            + self
+                .uploads
+                .values()
+                .map(|u| u.views.size() + u.voxels.auxiliary_bytes() + u.meshlets.auxiliary_bytes())
+                .sum::<u64>()
+    }
+
     /// Returns what the GPU reported about earlier frames, usually a few frames late. Call this
     /// once per frame. It also updates [`Self::wants`].
     ///
@@ -367,7 +397,13 @@ impl Renderer {
         let ids: Vec<_> = views.iter().map(|view| view.id).collect();
         let (camera, viewport) = (ids[0], views[0].camera.viewport);
         let others = self.uploads.iter().filter(|(other, _)| **other != camera);
-        let stored = others.map(|(_, uploads)| uploads.shadows.bytes()).sum();
+        let reserved = self
+            .allowance
+            .map_or(0, |bytes| shadow::LIMIT.saturating_sub(bytes / 8));
+        let stored = others
+            .map(|(_, uploads)| uploads.shadows.bytes())
+            .sum::<u64>()
+            + reserved;
         let uploads = self.uploads.entry(camera).or_default();
 
         // Choose the coverage of stored layers before testing which objects they can see.
@@ -390,6 +426,9 @@ impl Renderer {
         }
         if settings.paint {
             eyes[0].paint();
+        }
+        if self.crowd_scale > 1. {
+            eyes[0].paint |= (((self.crowd_scale - 1.).min(1.) * 255.) as u32) << 8;
         }
         if self.wireframe {
             // WIREFRAME in scene.wesl, below the high 16 bits reserved for coverage.
@@ -419,6 +458,11 @@ impl Renderer {
         let places = table.homes.stamp();
         let key = |own: &Shown| -> Key { (own.id, models[own.look].id) };
         let most = settings.list_bytes.min(binding_limit(device));
+        let most = if self.per_list == 0 {
+            most
+        } else {
+            most.min(self.per_list)
+        };
 
         let last = &mut uploads.meshlets.last;
         let checked = settings.skip_hidden.then_some(viewport);

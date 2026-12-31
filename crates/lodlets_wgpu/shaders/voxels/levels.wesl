@@ -76,7 +76,7 @@ public struct Eye {
     // The rows of `sights` to work through.
     first: u32,
     count: u32,
-    // PAINTED_VOXELS and WIREFRAME bits.
+    // PAINTED_VOXELS and WIREFRAME bits. Bits 8..15 relax the back of dense views.
     paint: u32,
     // Multiplies `switch_size` for every part.
     voxel_switch: f32,
@@ -306,9 +306,17 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
         let finest = levels[part.first_level];
         let middle = finest.lower + 0.5 * finest.edge * vec3f(finest.dims);
         let scale = eye.bias * pixel_scale(m, abs((m * vec4f(middle, 1.)).w));
+        var limit=sight.voxel_size;
+        if eye.paint >= 256u && eye.cuts[0].x>0. {
+            let clip=m*vec4f(middle,1.);
+            let z=vec4f(clip.z/max(clip.w,0.00001));
+            let behind=vec4u(z<eye.cuts[0])+vec4u(z<eye.cuts[1]);
+            let far=saturate((f32(dot(behind,vec4u(1u)))-2.)/5.);
+            limit*=1.+far*f32(eye.paint>>8u)/255.;
+        }
         var k = part.levels - 1u;
         while k > 0u {
-            if level_fits(k, last, levels[part.first_level + k].edge * scale, sight.voxel_size) { break; }
+            if level_fits(k, last, levels[part.first_level + k].edge * scale, limit) { break; }
             k -= 1u;
         }
 
@@ -342,7 +350,7 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
         items[item] = Instance(
             object.world, object.inverse, mat3x4f(previous[0], previous[1], previous[2]),
             select(0u, anchor(m, finest.lower), eye.anchored != 0u), bounds.nearest, object.custom,
-            bounds.rect, level.lower, level.edge, level.dims, (own << 16u) | (part.flags & (DIRECTIONAL | SOLID)) | eye.paint | rest | select(0u, CASTS, eye.shadow != 0u),
+            bounds.rect, level.lower, level.edge, level.dims, (own << 16u) | (part.flags & (DIRECTIONAL | SOLID)) | (eye.paint & 255u) | rest | select(0u, CASTS, eye.shadow != 0u),
             seed, level.field, empty_cells(level),
         );
         let depth = vec4f(clamp(bounds.nearest, 0., 1.));
