@@ -7,8 +7,6 @@ use clap::Parser;
 use lodlets::cpu::CpuBaker;
 use lodlets::{ModelConfig, ModelFile, ModelPlan, SourceModel, file_identity};
 #[cfg(feature = "gpu")]
-use lodlets_wgpu::ModelBaker;
-#[cfg(feature = "gpu")]
 mod gpu;
 use std::{
     collections::HashMap,
@@ -38,7 +36,7 @@ enum Command {
 enum Backend {
     /// Rasterise triangles and build meshlets in Rust.
     Cpu,
-    /// Parallelise individual surfaces without meshoptimizer memory or work limits.
+    /// Build meshlets in bounded parallel batches and rasterise triangles on the CPU.
     CpuParallel,
     /// Use the native meshoptimizer library for meshlets.
     #[cfg(feature = "native-meshopt")]
@@ -49,6 +47,9 @@ enum Backend {
     /// Finish CPU meshlets before starting GPU voxel fields to reduce peak memory.
     #[cfg(feature = "gpu")]
     HybridSequential,
+    /// Use the GPU for voxel fields and for spatial clustering on large, disordered surfaces.
+    #[cfg(feature = "gpu")]
+    HybridSpatial,
     /// Use the device baker for both meshlets and voxels.
     #[cfg(feature = "gpu")]
     Gpu,
@@ -57,7 +58,7 @@ enum Backend {
 #[derive(Default)]
 struct Batch {
     #[cfg(feature = "gpu")]
-    device: Option<ModelBaker>,
+    device: Option<gpu::Device>,
 }
 
 #[derive(clap::Args)]
@@ -118,7 +119,7 @@ fn run(args: &Bake) -> Result<()> {
         !args.no_ray_tracing
             || args.backend.is_none_or(|b| matches!(
                 b,
-                Backend::Gpu | Backend::Hybrid | Backend::HybridSequential
+                Backend::Gpu | Backend::Hybrid | Backend::HybridSequential | Backend::HybridSpatial
             )),
         "--no-ray-tracing requires the GPU baker"
     );
@@ -242,10 +243,10 @@ fn bake(args: &Bake, job: &Job, shared: Option<&ModelConfig>, _batch: &mut Batch
     #[cfg(feature = "gpu")]
     if matches!(
         backend,
-        Backend::Gpu | Backend::Hybrid | Backend::HybridSequential
+        Backend::Gpu | Backend::Hybrid | Backend::HybridSequential | Backend::HybridSpatial
     ) && _batch.device.is_none()
     {
-        _batch.device = Some(gpu::open(!args.no_ray_tracing)?);
+        _batch.device = Some(gpu::open(!args.no_ray_tracing, backend == Backend::Gpu)?);
     }
     let start = Instant::now();
     let bake = |baker: CpuBaker| baker.bake(&model, &plan, &config, fingerprint);
@@ -255,17 +256,18 @@ fn bake(args: &Bake, job: &Job, shared: Option<&ModelConfig>, _batch: &mut Batch
         #[cfg(feature = "native-meshopt")]
         Backend::Native => bake(CpuBaker::Native),
         #[cfg(feature = "gpu")]
-        Backend::Hybrid | Backend::HybridSequential => gpu::hybrid(
+        Backend::Hybrid | Backend::HybridSequential | Backend::HybridSpatial => gpu::hybrid(
             _batch.device.as_ref().unwrap(),
             &model,
             &plan,
             &config,
             fingerprint,
-            if backend == Backend::Hybrid {
+            if backend != Backend::HybridSequential {
                 lodlets::cpu::VoxelSchedule::Overlap
             } else {
                 lodlets::cpu::VoxelSchedule::Sequential
             },
+            backend == Backend::HybridSpatial,
         ),
         #[cfg(feature = "gpu")]
         Backend::Gpu => gpu::bake(

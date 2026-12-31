@@ -13,8 +13,9 @@ doc = false
 
 [features]
 default = ["studio"]
-gpu = ["dep:lodlets_wgpu", "dep:wgpu", "dep:pollster"]
+gpu = ["dep:lodlets_wgpu", "dep:wgpu", "dep:pollster", "meshoptimizer-rs/gpu"]
 native-meshopt = ["lodlets/native-meshopt"]
+profile-meshlets = ["lodlets/profile-meshlets"]
 studio = [
     "gpu",
     "dep:bevy", "dep:bevy_egui", "dep:bevy_lodlets", "dep:gltf", "dep:image", "dep:rfd", "dep:yaml_serde",
@@ -36,6 +37,7 @@ rfd = { version = "0.18", optional = true }
 yaml_serde = { version = "0.10.7", optional = true }
 lodlets = { workspace = true, features = ["import", "parallel", "cpu-meshlets", "bake-textures"] }
 lodlets_wgpu = { workspace = true, optional = true }
+meshoptimizer-rs = { path = "../../vendor/meshoptimizer-rs", optional = true }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 pollster = { workspace = true, optional = true }

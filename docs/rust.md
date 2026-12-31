@@ -56,12 +56,14 @@ pub fn bake_model(
 
 Use `lodlets::file_identity(path)?` with `import`, or supply bytes identifying
 every input of a generated model. Recompute the identity when any input changes.
-With `parallel`, the default is `CpuBaker::RustParallel`. It splits work within
-large surfaces and disables meshoptimizer’s per-surface work and memory limits.
-Choose `CpuBaker::Rust` to retain those limits. That is also the default
-when `parallel` is disabled.
+With `parallel`, the default is `CpuBaker::RustParallel`. It splits large
+surfaces into batches and runs them on the current Rayon pool. Without
+`parallel`, the default is `CpuBaker::Rust`, which uses the original grouping
+algorithm. Both use the default per-call meshoptimizer workspace limits.
+A caller that shares a configured builder across models can pass it to
+`CpuBaker::Batched`. See [CPU and GPU meshlets](meshoptimizer.md).
 `CpuBaker::Native` with `native-meshopt` builds the C++ meshoptimizer library
-through the `meshopt` crate. Both produce the same file format.
+through the `meshopt` crate. All builders produce the same file format.
 
 ## Read and write `.lodlets` files
 

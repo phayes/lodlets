@@ -21,11 +21,12 @@ implementation. Both paths produce files the same renderer can load.
 
 The [CPU baker](../crates/lodlets/src/cpu.rs) now produces complete models.
 The CLI, Studio, Ridge cache and sample glTF use the parallel Rust builder.
-Use `--backend cpu` for bounded meshoptimizer scratch or `--backend native`
-for C++ with `native-meshopt`. The optional `hybrid` backend sends just
-the voxel work to the existing GPU baker. The procedural tree stays on the GPU.
-The CPU baker retained the existing binary format.
-Bump the algorithm version separately when the output changes.
+Both Rust builders use bounded meshoptimizer workspaces. Use `--backend cpu`
+for upstream grouping or `--backend native` for C++ with `native-meshopt`.
+The optional `hybrid` backend bakes GPU voxel fields while the CPU builds
+meshlets. `hybrid-spatial` can also use GPU sorting and clustering in the
+[local meshoptimizer fork](meshoptimizer.md). The procedural tree stays on
+the GPU. Bake fingerprints change independently of the readable file version.
 
 - [x] Bake on servers without an adapter. The [headless test](../tools/model_bake/tests/headless.rs)
   exercises the CLI on a generated masked glTF, including a compact shared field.
@@ -76,8 +77,9 @@ RAYON_NUM_THREADS=8 "$runner" "$asset" --config tools/quality/recipes/combined.y
 
 For the GPU comparisons add `gpu` to the feature list, then pass
 `--gpu hardware` or `--gpu compute` to the example. The hardware run
-requires actual ray-query support. Cold CLI runs, Studio frame measurements,
-peak memory and per-stage profiling remain separate work.
+requires actual ray-query support. The [fork measurements](meshoptimizer.md)
+include fresh CLI runs, peak memory and per-stage profiling. Studio frame
+measurements remain separate work.
 
 ## Starting point
 

@@ -15,7 +15,7 @@ pub(super) struct Group {
     pub clusters: Vec<Cluster>,
 }
 
-impl CpuBaker {
+impl CpuBaker<'_> {
     pub(super) fn build(
         self,
         input: &Indexed,
@@ -44,7 +44,7 @@ impl CpuBaker {
         let vertices = limits.max_vertices as usize;
         let partition = limits.group_size as usize;
         #[cfg(feature = "native-meshopt")]
-        if self == Self::Native {
+        if matches!(self, Self::Native) {
             use meshopt::SimplifyVertex;
             let locks: Vec<_> = input
                 .locks
@@ -125,13 +125,10 @@ impl CpuBaker {
         let groups = match self {
             #[cfg(feature = "parallel")]
             Self::RustParallel => {
-                // Finite limits force meshoptimizer-rs to use its serial loop.
-                let mut workspace = mo::Workspace::new(mo::Limits {
-                    max_bytes: usize::MAX,
-                    max_work: u64::MAX,
-                });
-                clod::build_parallel(cfg, mesh, &mut workspace)?
+                let mut workspace = mo::Workspace::default();
+                clod::BatchBuilder::default().build(cfg, mesh, &mut workspace)?
             }
+            Self::Batched(builder) => builder.build(cfg, mesh, &mut mo::Workspace::default())?,
             _ => clod::build(cfg, mesh, &mut mo::Workspace::default())?,
         };
         Ok(groups

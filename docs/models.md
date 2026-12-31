@@ -430,6 +430,7 @@ target/release/lodlets bake pine.glb
 | `cpu-parallel` (default) | Rust port, also parallel within a surface | Always available |
 | `native` | C++ meshoptimizer through `meshopt`, parallel across surfaces | `native-meshopt`, requires a C++ compiler |
 | `hybrid` | CPU meshlets while the GPU bakes voxel fields | `gpu`, included with Studio |
+| `hybrid-spatial` | Also use the GPU to sort and cluster large, disordered surfaces | `gpu`, included with Studio |
 | `hybrid-sequential` | Finish CPU meshlets before starting the GPU fields | `gpu`, included with Studio |
 | `gpu` | The original device baker with ray queries when available | `gpu`, included with Studio |
 
@@ -437,10 +438,13 @@ For a large number of repeated leaves, try `--backend hybrid`. It uploads only
 the voxel parts, then reads their fields back. See [timings and memory](hybrid-performance.md).
 Use `hybrid-sequential` to
 release the CPU builder's temporary storage before uploading voxel data.
-Explicit GPU and hybrid requests
-require an adapter. The default works with no GPU. Use `--backend cpu` to retain
-the meshoptimizer library’s per-surface memory and work limits. The parallel
-builder lifts these limits to allow multiple workers inside one surface.
+Explicit GPU and hybrid requests require an adapter. The default works with
+no GPU. Both Rust builders use bounded workspaces. `cpu-parallel` can change
+the meshlet grouping and coarser geometry on large surfaces. `cpu` uses the
+original grouping algorithm. `hybrid-spatial` can help when consecutive
+triangles are scattered across a large mesh. The builder automatically
+keeps smaller and already ordered surfaces on the CPU. See [the fork,
+measurements and limits](meshoptimizer.md).
 
 Use `RAYON_NUM_THREADS` to limit CPU workers. All CPU choices use the same
 triangle voxeliser. `--no-ray-tracing` selects GPU compute shaders for the

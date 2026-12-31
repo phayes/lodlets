@@ -1,10 +1,10 @@
 # CPU baker measurements
 
-The CLI, Studio and Ridge build imported models on the CPU by default.
-The Rust implementation can split a large surface between workers. The
-C++ builder wins on a single worker. For dense repeated foliage the optional
-`--backend hybrid` builds the meshlets on the CPU and uses the existing GPU
-voxel baker. See [choosing a backend](models.md#choose-a-baker).
+These measurements cover the first CPU baker in `issue-31`. Later changes
+[overlapped GPU voxels with CPU meshlets](hybrid-performance.md) and
+[introduced a local meshoptimizer fork](meshoptimizer.md). The fork changes
+the timing and workspace limits for large surfaces. See [choosing a
+backend](models.md#choose-a-baker) for the current choices.
 
 ## Conditions
 
@@ -52,12 +52,12 @@ These totals exclude preparation, texture conversion and model assembly.
 
 ## What changed
 
-- `meshoptimizer-rs` 0.2.20 requires maximal workspace limits for work
+- Upstream `meshoptimizer-rs` 0.2.20 required maximal workspace limits for work
   within one surface. Confirmed on the linden's 2,241,280-triangle petiole
   surface alone. One warm build phase took 3.22 seconds on one worker and
   1.39 on eight. The eight-worker process used more CPU seconds than elapsed
   seconds. Peak process memory including import and verification was about
-  833 MiB on eight workers. Use `cpu` on memory-constrained machines.
+  833 MiB on eight workers. The fork also parallelises bounded builds.
 - Caching bounds validation once per surface cut the petiole encoding phase
   from 14.43 seconds to 0.21 in a spot check with identical files. Reusing
   joined indices cut indexing from 524 ms to 138 ms.

@@ -103,9 +103,14 @@ fn main() -> Result<()> {
     #[cfg(feature = "gpu")]
     let sequential;
     #[cfg(feature = "gpu")]
+    let spatial;
+    #[cfg(feature = "gpu")]
     if let Some(mode) = args.gpu {
         let hardware = mode == RayMode::Hardware;
-        device = gpu::open(hardware)?;
+        device = gpu::open(
+            hardware,
+            args.only.is_empty() || args.only.iter().any(|b| b.starts_with("gpu-")),
+        )?;
         ensure!(
             device.uses_ray_tracing() == hardware,
             "requested ray mode unavailable"
@@ -121,6 +126,7 @@ fn main() -> Result<()> {
                     &config,
                     fingerprint,
                     VoxelSchedule::Overlap,
+                    false,
                 )
             };
             sequential = || {
@@ -131,10 +137,25 @@ fn main() -> Result<()> {
                     &config,
                     fingerprint,
                     VoxelSchedule::Sequential,
+                    false,
                 )
             };
             jobs.push(("hybrid", &hybrid));
             jobs.push(("hybrid-sequential", &sequential));
+        }
+        if plan.parts.iter().any(|p| p.policy.lod.own.meshlets()) {
+            spatial = || {
+                gpu::hybrid(
+                    &device,
+                    &model,
+                    &plan,
+                    &config,
+                    fingerprint,
+                    lodlets::cpu::VoxelSchedule::Overlap,
+                    true,
+                )
+            };
+            jobs.push(("hybrid-spatial", &spatial));
         }
         jobs.push((if hardware { "gpu-rt" } else { "gpu-compute" }, &gpu));
     }

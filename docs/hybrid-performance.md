@@ -6,6 +6,10 @@ voxel field, one at a time. Both jobs finish before texture compression and
 file assembly. `hybrid-sequential` finishes the meshlets first. CPU-only
 baking does the same and requires no graphics device.
 
+These timings cover `issue-31-overlap`. The [meshoptimizer fork](meshoptimizer.md)
+later changed the CPU builder and added `hybrid-spatial`. Use the newer
+measurements when estimating current bake time.
+
 ## Preliminary comparison
 
 31 December 2026, M1 Max, eight Rayon workers, release build, Metal ray

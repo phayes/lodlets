@@ -49,9 +49,21 @@ pub(super) fn measure(
             }
         }
     }
-    for c in groups.iter_mut().flat_map(|g| &mut g.clusters) {
-        c.area = area(positions, &c.indices);
+    let measure_group = |g: &mut Group| {
+        for c in &mut g.clusters {
+            c.area = area(positions, &c.indices);
+        }
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        groups
+            .par_iter_mut()
+            .with_min_len(32)
+            .for_each(measure_group);
     }
+    #[cfg(not(feature = "parallel"))]
+    groups.iter_mut().for_each(measure_group);
     let pieces = (grow > 0.).then(|| Pieces::new(input, groups));
     let mut stats: Vec<Stats> = Vec::new();
     let mut scale = vec![1.; groups.len()];

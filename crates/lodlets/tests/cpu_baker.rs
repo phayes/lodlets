@@ -4,9 +4,12 @@ use glam::{Mat4, Vec3};
 use lodlets::{cpu::CpuBaker, *};
 use meshoptimizer_rs::{Workspace, codec::decode_meshlet_raw};
 
-fn builders() -> Vec<CpuBaker> {
+fn builders() -> Vec<CpuBaker<'static>> {
+    static BATCH: std::sync::OnceLock<meshoptimizer_rs::clusterlod::BatchBuilder> =
+        std::sync::OnceLock::new();
     vec![
         CpuBaker::Rust,
+        CpuBaker::Batched(BATCH.get_or_init(Default::default)),
         #[cfg(feature = "parallel")]
         CpuBaker::RustParallel,
         #[cfg(feature = "native-meshopt")]
@@ -839,5 +842,49 @@ fn streamed_geometry_round_trips_without_changing_a_border_vertex() -> anyhow::R
         assert!(pollster::block_on(damaged.pages()[index].read()).is_err());
         assert!(pollster::block_on(damaged.pages()[0].read()).is_ok());
     }
+    Ok(())
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn scattered_faces_keep_referenced_vertices_and_colours_in_source_order() -> anyhow::Result<()> {
+    let mut model = grid(182);
+    let input = &mut model.meshes[0];
+    let mut state = 31u32;
+    for i in (1..input.faces.len()).rev() {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        input.faces.swap(i, state as usize % (i + 1));
+    }
+    let count = input.vertices.len();
+    input.vertices.push(Vertex::at(Vec3::new(0.5, 0.5, 0.25)));
+    input.colors.push(Vec3::Y);
+    let config = ModelConfig::default();
+    let plan = ModelPlan::new(&model.scene, &config)?;
+    let run = |workers| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()?
+            .install(|| CpuBaker::RustParallel.bake(&model, &plan, &config, [3; 16]))
+    };
+    let file = run(1)?;
+    let vertices = &file.vertices()[&0];
+    assert_eq!(vertices.len(), count);
+    for i in 0..count {
+        assert_eq!(
+            vertices.vertex(i).position,
+            model.meshes[0].vertices[i].position
+        );
+        assert_eq!(
+            file.colors()[&0][i],
+            VertexColor::pack(model.meshes[0].colors[i])?
+        );
+    }
+    assert!(run(4)?.to_bytes()? == file.to_bytes()?);
+    model.meshes[0].faces[1][2] = u32::MAX;
+    assert!(
+        CpuBaker::RustParallel
+            .bake(&model, &plan, &config, [3; 16])
+            .is_err()
+    );
     Ok(())
 }

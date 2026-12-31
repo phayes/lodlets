@@ -3654,6 +3654,7 @@ dependencies = [
  "glob",
  "gltf",
  "half",
+ "hashbrown 0.17.2",
  "image",
  "indexmap",
  "meshopt",
@@ -3682,6 +3683,7 @@ dependencies = [
  "image",
  "lodlets",
  "lodlets_wgpu",
+ "meshoptimizer-rs",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -3827,11 +3829,14 @@ dependencies = [
 [[package]]
 name = "meshoptimizer-rs"
 version = "0.2.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab99571085778e066aab135f33893e927ca7d74916ef33ff408b16ce8c652a2"
 dependencies = [
+ "bytemuck",
  "libm",
+ "nibe_gpu",
  "rayon",
+ "wesl",
+ "wgpu",
+ "workgroup",
 ]
 
 [[package]]

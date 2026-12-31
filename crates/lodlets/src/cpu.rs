@@ -14,16 +14,17 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 
 /// Choose the meshlet implementation independently of voxel rasterisation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CpuBaker {
+#[derive(Clone, Copy, Debug, Default)]
+pub enum CpuBaker<'a> {
     /// Rust cluster LOD, processing independent surfaces concurrently with `parallel`.
     #[cfg_attr(not(feature = "parallel"), default)]
     Rust,
-    /// Split individual surfaces across the same Rayon pool. This opts out of
-    /// meshoptimizer's memory and work limits and needs extra scratch per worker.
+    /// Use bounded batches on the current Rayon pool for individual surfaces.
     #[cfg(feature = "parallel")]
     #[default]
     RustParallel,
+    /// Reuse a configured meshoptimizer builder across surfaces and models.
+    Batched(&'a meshoptimizer_rs::clusterlod::BatchBuilder),
     /// Use meshoptimizer through the meshopt C++ bindings.
     #[cfg(feature = "native-meshopt")]
     Native,
@@ -60,7 +61,7 @@ impl VoxelSchedule {
     }
 }
 
-impl CpuBaker {
+impl CpuBaker<'_> {
     /// Build all requested LODs and voxel fields. Use [`ModelConfig::fingerprint`]
     /// with the identity of the source to label the result.
     pub fn bake(
@@ -206,19 +207,29 @@ impl CpuBaker {
         layout: &ModelLayout,
         config: &ModelConfig,
     ) -> Result<Triangles> {
-        let mut inputs = BTreeMap::new();
-        for lod in &layout.lods {
-            if let std::collections::btree_map::Entry::Vacant(entry) = inputs.entry(lod.surface) {
-                entry.insert(
-                    Indexed::new(model, lod.surface)
-                        .with_context(|| format!("indexing surface {}", lod.surface))?,
-                );
-            }
-        }
+        #[cfg(feature = "profile-meshlets")]
+        let stage_start = std::time::Instant::now();
+        let surfaces: std::collections::BTreeSet<_> =
+            layout.lods.iter().map(|lod| lod.surface).collect();
+        #[cfg(feature = "parallel")]
+        let surfaces = surfaces.into_par_iter();
+        #[cfg(not(feature = "parallel"))]
+        let surfaces = surfaces.into_iter();
+        let mut inputs: BTreeMap<_, _> = surfaces
+            .map(|surface| {
+                let mesh = Indexed::new(model, surface)
+                    .with_context(|| format!("indexing surface {surface}"))?;
+                Ok((surface, mesh))
+            })
+            .collect::<Result<_>>()?;
         for neighbours in layout.neighbours() {
             lock_shared(&mut inputs, &neighbours);
         }
+        #[cfg(feature = "profile-meshlets")]
+        let stage_indexed = stage_start.elapsed();
         let build = |lod: &ModelLod| {
+            #[cfg(feature = "profile-meshlets")]
+            let before = std::time::Instant::now();
             let input = &inputs[&lod.surface];
             let mut positions: Vec<_> = input
                 .vertices
@@ -226,7 +237,19 @@ impl CpuBaker {
                 .map(|v| v.position.to_array())
                 .collect();
             let groups = self.build(input, lod, &config.meshlets, &mut positions)?;
-            hierarchy::encode(self, input, lod.grow_to, groups, positions)
+            #[cfg(feature = "profile-meshlets")]
+            let built = before.elapsed();
+            let out = hierarchy::encode(self, input, lod.grow_to, groups, positions);
+            #[cfg(feature = "profile-meshlets")]
+            if input.indices.len() >= 4096 * 3 && std::env::var_os("MESHOPT_PROFILE").is_some() {
+                eprintln!(
+                    "surface {} build={:.3} encode={:.3}",
+                    input.indices.len() / 3,
+                    built.as_secs_f64() * 1000.,
+                    (before.elapsed() - built).as_secs_f64() * 1000.
+                );
+            }
+            out
         };
         #[cfg(feature = "parallel")]
         let lods = layout.lods.par_iter();
@@ -235,6 +258,8 @@ impl CpuBaker {
         let lods = lods
             .map(|lod| build(lod).with_context(|| format!("baking surface {}", lod.surface)))
             .collect::<Result<Vec<_>>>()?;
+        #[cfg(feature = "profile-meshlets")]
+        let stage_lods = stage_start.elapsed();
         let mut vertices = BTreeMap::new();
         let mut colors = BTreeMap::new();
         for (id, input) in inputs {
@@ -253,6 +278,15 @@ impl CpuBaker {
             }
         }
 
+        #[cfg(feature = "profile-meshlets")]
+        if std::env::var_os("MESHOPT_PROFILE").is_some() {
+            eprintln!(
+                "model 0 index={:.3} lods={:.3} pack={:.3}",
+                stage_indexed.as_secs_f64() * 1000.,
+                (stage_lods - stage_indexed).as_secs_f64() * 1000.,
+                (stage_start.elapsed() - stage_lods).as_secs_f64() * 1000.
+            );
+        }
         Ok(Triangles {
             vertices,
             colors,
@@ -287,49 +321,91 @@ impl Indexed {
             mesh.faces.len() <= i32::MAX as usize / 3,
             "too many triangle corners"
         );
-        let mut index = HashMap::with_capacity(mesh.vertices.len().min(mesh.faces.len() * 3));
-        // Repeated source indices have already passed validation and welding.
-        let mut remap = vec![u32::MAX; mesh.vertices.len()];
-        let mut vertices = vec![];
-        let mut colors = vec![];
-        let mut indices = Vec::with_capacity(mesh.faces.len() * 3);
-        // Order by first use. Compare all retained attributes, including split
-        // normals and UV seams. Signed zeros compare equal in gather.wesl.
-        for &corner in mesh.faces.iter().flatten() {
-            let id = remap
-                .get_mut(corner as usize)
-                .context("vertex outside surface")?;
-            if *id != u32::MAX {
-                indices.push(*id);
-                continue;
+        // Keep only indices in the weld table. Compare full attributes on a hit,
+        // including colour, and hash both signs of zero identically.
+        use std::hash::BuildHasher;
+        let capacity = mesh.vertices.len().min(mesh.faces.len() * 3);
+        let mut index = hashbrown::HashTable::<u32>::with_capacity(capacity);
+        let seed = hashbrown::DefaultHashBuilder::default();
+        let hash = |vertex: Vertex, color: Vec3| {
+            let words = bytemuck::cast::<_, [f32; 12]>(vertex).map(bits);
+            if surface.vertex_colors {
+                seed.hash_one((words, color.to_array().map(bits)))
+            } else {
+                seed.hash_one(words)
             }
-            let mut v = mesh.vertices[corner as usize];
-            if !material.has_uvs() {
+        };
+        let mut remap = vec![u32::MAX; mesh.vertices.len()];
+        let mut vertices = Vec::with_capacity(capacity);
+        let mut colors = Vec::with_capacity(if surface.vertex_colors { capacity } else { 0 });
+        let has_uvs = material.has_uvs();
+        let has_tangents = material.has_tangents();
+        let mut weld = |corner: usize| -> Result<u32> {
+            let mut v = mesh.vertices[corner];
+            if !has_uvs {
                 v.uv = Default::default();
             }
-            if !material.has_tangents() {
+            if !has_tangents {
                 v.tangent = Default::default();
             }
-            let color = mesh
-                .colors
-                .get(corner as usize)
-                .copied()
-                .unwrap_or(Vec3::ONE);
+            let color = mesh.colors.get(corner).copied().unwrap_or(Vec3::ONE);
             let floats = bytemuck::cast::<Vertex, [f32; 12]>(v);
             ensure!(
                 floats.iter().all(|x| x.is_finite()) && bake::valid_color(color),
                 "invalid vertex attributes"
             );
-            let key = (floats.map(bits), color.to_array().map(bits));
-            *id = *index.entry(key).or_insert_with(|| {
-                let id = vertices.len() as u32;
-                vertices.push(v);
-                if surface.vertex_colors {
-                    colors.push(color);
+            let own_color = |i: usize| colors.get(i).copied().unwrap_or(Vec3::ONE);
+            Ok(*index
+                .entry(
+                    hash(v, color),
+                    |&i| vertices[i as usize] == v && own_color(i as usize) == color,
+                    |&i| hash(vertices[i as usize], own_color(i as usize)),
+                )
+                .or_insert_with(|| {
+                    let id = vertices.len() as u32;
+                    vertices.push(v);
+                    if surface.vertex_colors {
+                        colors.push(color);
+                    }
+                    id
+                })
+                .get())
+        };
+        // Keep first-use order for nearby faces. When faces jump around a
+        // large vertex array, keep the source order for the used vertices.
+        let scattered = mesh.faces.len() >= 65536
+            && mesh.vertices.len() >= 4096
+            && (0..128)
+                .filter(|&i| {
+                    let j = i * (mesh.faces.len() / 128);
+                    mesh.faces[j][0].abs_diff(mesh.faces[j + 1][0]) as usize
+                        > mesh.vertices.len() / 32
+                })
+                .count()
+                >= 96;
+        let mut indices = Vec::with_capacity(mesh.faces.len() * 3);
+        if scattered {
+            for &corner in mesh.faces.as_flattened() {
+                *remap
+                    .get_mut(corner as usize)
+                    .context("vertex outside surface")? = 0;
+            }
+            for (corner, id) in remap.iter_mut().enumerate() {
+                if *id == 0 {
+                    *id = weld(corner)?;
                 }
-                id
-            });
-            indices.push(*id);
+            }
+            indices.extend(mesh.faces.as_flattened().iter().map(|&v| remap[v as usize]));
+        } else {
+            for &corner in mesh.faces.as_flattened() {
+                let id = remap
+                    .get_mut(corner as usize)
+                    .context("vertex outside surface")?;
+                if *id == u32::MAX {
+                    *id = weld(corner as usize)?;
+                }
+                indices.push(*id);
+            }
         }
         Ok(Self {
             locks: vec![false; vertices.len()],
