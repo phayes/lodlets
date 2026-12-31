@@ -429,11 +429,15 @@ target/release/lodlets bake pine.glb
 | `cpu` | Rust meshoptimizer port, parallel across surfaces | Always available |
 | `cpu-parallel` (default) | Rust port, also parallel within a surface | Always available |
 | `native` | C++ meshoptimizer through `meshopt`, parallel across surfaces | `native-meshopt`, requires a C++ compiler |
-| `hybrid` | CPU meshlets and GPU voxel fields | `gpu`, included with Studio |
+| `hybrid` | CPU meshlets while the GPU bakes voxel fields | `gpu`, included with Studio |
+| `hybrid-sequential` | Finish CPU meshlets before starting the GPU fields | `gpu`, included with Studio |
 | `gpu` | The original device baker with ray queries when available | `gpu`, included with Studio |
 
 For a large number of repeated leaves, try `--backend hybrid`. It uploads only
-the voxel parts, then reads their fields back. Explicit GPU and hybrid requests
+the voxel parts, then reads their fields back. See [timings and memory](hybrid-performance.md).
+Use `hybrid-sequential` to
+release the CPU builder's temporary storage before uploading voxel data.
+Explicit GPU and hybrid requests
 require an adapter. The default works with no GPU. Use `--backend cpu` to retain
 the meshoptimizer library’s per-surface memory and work limits. The parallel
 builder lifts these limits to allow multiple workers inside one surface.

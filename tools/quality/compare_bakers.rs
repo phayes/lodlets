@@ -101,6 +101,8 @@ fn main() -> Result<()> {
     #[cfg(feature = "gpu")]
     let hybrid;
     #[cfg(feature = "gpu")]
+    let sequential;
+    #[cfg(feature = "gpu")]
     if let Some(mode) = args.gpu {
         let hardware = mode == RayMode::Hardware;
         device = gpu::open(hardware)?;
@@ -110,8 +112,29 @@ fn main() -> Result<()> {
         );
         gpu = || gpu::bake(&device, &model, &plan, &config, fingerprint);
         if plan.parts.iter().any(|p| p.policy.lod.own.voxlets()) {
-            hybrid = || gpu::hybrid(&device, &model, &plan, &config, fingerprint);
+            use lodlets::cpu::VoxelSchedule;
+            hybrid = || {
+                gpu::hybrid(
+                    &device,
+                    &model,
+                    &plan,
+                    &config,
+                    fingerprint,
+                    VoxelSchedule::Overlap,
+                )
+            };
+            sequential = || {
+                gpu::hybrid(
+                    &device,
+                    &model,
+                    &plan,
+                    &config,
+                    fingerprint,
+                    VoxelSchedule::Sequential,
+                )
+            };
             jobs.push(("hybrid", &hybrid));
+            jobs.push(("hybrid-sequential", &sequential));
         }
         jobs.push((if hardware { "gpu-rt" } else { "gpu-compute" }, &gpu));
     }

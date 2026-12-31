@@ -29,6 +29,37 @@ pub enum CpuBaker {
     Native,
 }
 
+/// When the supplied voxel baker runs relative to triangle processing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoxelSchedule {
+    /// Release the meshlet builder's scratch space before preparing voxels.
+    Sequential,
+    /// Allow both to run at once in a `parallel` build. The voxel callback
+    /// still runs on the calling thread and is never called concurrently.
+    /// Overlap needs a free worker. Both jobs finish even if one fails.
+    /// If both fail, the triangle error takes precedence.
+    Overlap,
+}
+
+impl VoxelSchedule {
+    fn run<T: Send, U>(
+        self,
+        triangles: impl FnOnce() -> Result<T> + Send,
+        voxels: impl FnOnce() -> Result<U>,
+    ) -> Result<(T, U)> {
+        #[cfg(feature = "parallel")]
+        if self == Self::Overlap {
+            let mut built = None;
+            let fields = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| built = Some(triangles()));
+                voxels()
+            });
+            return Ok((built.expect("scoped meshlet job joined")?, fields?));
+        }
+        Ok((triangles()?, voxels()?))
+    }
+}
+
 impl CpuBaker {
     /// Build all requested LODs and voxel fields. Use [`ModelConfig::fingerprint`]
     /// with the identity of the source to label the result.
@@ -44,6 +75,7 @@ impl CpuBaker {
             plan,
             config,
             fingerprint,
+            VoxelSchedule::Sequential,
             |source, edges, settings| {
                 let levels = source.levels(edges, settings)?;
                 Ok(Voxels::new(fingerprint, levels)?)
@@ -60,6 +92,7 @@ impl CpuBaker {
         plan: &ModelPlan,
         config: &ModelConfig,
         fingerprint: [u8; 16],
+        schedule: VoxelSchedule,
         mut bake_field: impl FnMut(&bake::Prepared, &[f32], bake::Settings) -> Result<Voxels>,
     ) -> Result<ModelFile> {
         ensure!(
@@ -97,12 +130,82 @@ impl CpuBaker {
                 "surface vertex colour count mismatch"
             );
         }
-        if layout.parts.iter().any(|p| p.policy.lod.own.voxlets()) {
+        let has_fields = layout.parts.iter().any(|p| p.policy.lod.own.voxlets());
+        if has_fields {
             let means = model.finish_maps()?;
             for part in &mut layout.parts {
                 part.set_palette(&layout.scene, &means)?;
             }
         }
+        let schedule = if has_fields && !layout.lods.is_empty() {
+            schedule
+        } else {
+            VoxelSchedule::Sequential
+        };
+        let (
+            Triangles {
+                vertices,
+                colors,
+                lods,
+            },
+            fields,
+        ) = schedule.run(
+            || self.triangles(model, &layout, config),
+            || {
+                let mut fields = Vec::with_capacity(layout.parts.len());
+                for part in &layout.parts {
+                    let policy = &part.policy;
+                    if !policy.lod.own.voxlets() {
+                        fields.push(None);
+                        continue;
+                    }
+                    let prepared = part.source(model, config)?.prepare()?;
+                    let settings = bake::Settings {
+                        density: policy.density,
+                        samples: config.voxlets.samples_per_axis,
+                        seed: config.voxlets.seed,
+                        opaque: policy.opaque,
+                        keep_filled: policy.keep_filled,
+                    };
+                    let edges = config.widths(part.set.as_deref());
+                    let voxels = bake_field(&prepared, &edges, settings)?;
+                    ensure!(
+                        voxels
+                            .levels()
+                            .iter()
+                            .map(|l| l.grid().edge)
+                            .eq(edges.iter().copied()),
+                        "voxel baker returned the wrong level sizes"
+                    );
+                    fields.push(Some(StoredVoxels::new(&voxels, policy.compact)));
+                }
+                Ok(fields)
+            },
+        )?;
+        let images = layout
+            .used_textures()
+            .into_iter()
+            .enumerate()
+            .map(|(i, used)| {
+                used.then(|| {
+                    let mut image = model.images[i].clone();
+                    if layout.is_color(i) && !layout.is_masked(i) {
+                        image.make_opaque();
+                    }
+                    image
+                })
+            })
+            .collect();
+        let images = crate::bake_textures(&mut layout, images)?;
+        ModelFile::new(fingerprint, layout, vertices, colors, lods, fields, images)
+    }
+
+    fn triangles(
+        self,
+        model: &SourceModel,
+        layout: &ModelLayout,
+        config: &ModelConfig,
+    ) -> Result<Triangles> {
         let mut inputs = BTreeMap::new();
         for lod in &layout.lods {
             if let std::collections::btree_map::Entry::Vacant(entry) = inputs.entry(lod.surface) {
@@ -150,51 +253,18 @@ impl CpuBaker {
             }
         }
 
-        let mut fields = Vec::with_capacity(layout.parts.len());
-        for part in &layout.parts {
-            let policy = &part.policy;
-            if !policy.lod.own.voxlets() {
-                fields.push(None);
-                continue;
-            }
-            let prepared = part.source(model, config)?.prepare()?;
-            let settings = bake::Settings {
-                density: policy.density,
-                samples: config.voxlets.samples_per_axis,
-                seed: config.voxlets.seed,
-                opaque: policy.opaque,
-                keep_filled: policy.keep_filled,
-            };
-            let edges = config.widths(part.set.as_deref());
-            let voxels = bake_field(&prepared, &edges, settings)?;
-            ensure!(
-                voxels
-                    .levels()
-                    .iter()
-                    .map(|l| l.grid().edge)
-                    .eq(edges.iter().copied()),
-                "voxel baker returned the wrong level sizes"
-            );
-            fields.push(Some(StoredVoxels::new(&voxels, policy.compact)));
-        }
-        let images = layout
-            .used_textures()
-            .into_iter()
-            .enumerate()
-            .map(|(i, used)| {
-                used.then(|| {
-                    let mut image = model.images[i].clone();
-                    if layout.is_color(i) && !layout.is_masked(i) {
-                        image.make_opaque();
-                    }
-                    image
-                })
-            })
-            .collect();
-        let mut layout = layout;
-        let images = crate::bake_textures(&mut layout, images)?;
-        ModelFile::new(fingerprint, layout, vertices, colors, lods, fields, images)
+        Ok(Triangles {
+            vertices,
+            colors,
+            lods,
+        })
     }
+}
+
+struct Triangles {
+    vertices: BTreeMap<usize, crate::PackedVertices>,
+    colors: BTreeMap<usize, Vec<crate::VertexColor>>,
+    lods: Vec<crate::file::FileLod>,
 }
 
 struct Indexed {

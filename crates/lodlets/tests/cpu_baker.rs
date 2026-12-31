@@ -119,6 +119,69 @@ fn decode(file: &ModelFile, model: &SourceModel) {
     }
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn overlapping_voxels_use_the_calling_thread_and_handle_a_single_rayon_worker() {
+    use lodlets::cpu::VoxelSchedule;
+    use std::rc::Rc;
+
+    let model = grid(18);
+    let mut config = ModelConfig::default();
+    config.defaults.lod = Some(Use::Both.into());
+    config.voxlets.finest = Some(0.125);
+    config.voxlets.levels = Some(2);
+    let plan = ModelPlan::new(&model.scene, &config).unwrap();
+    let baker = CpuBaker::default();
+    let expected = baker
+        .bake(&model, &plan, &config, [8; 16])
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    for workers in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let caller = Rc::new(std::thread::current().id());
+            let mut calls = 0;
+            let file = baker
+                .bake_with_voxels(
+                    &model,
+                    &plan,
+                    &config,
+                    [8; 16],
+                    VoxelSchedule::Overlap,
+                    |prepared, edges, settings| {
+                        assert_eq!(*caller, std::thread::current().id());
+                        calls += 1;
+                        Ok(voxels::Voxels::new(
+                            [8; 16],
+                            bake::aligned_grids(prepared.view().placed.bounds, edges)?
+                                .into_iter()
+                                .map(|grid| prepared.cpu_level(grid, settings))
+                                .collect::<anyhow::Result<Vec<_>>>()?,
+                        )?)
+                    },
+                )
+                .unwrap();
+            assert_eq!(calls, 1);
+            assert_eq!(file.to_bytes().unwrap(), expected);
+            let error = baker
+                .bake_with_voxels(
+                    &model,
+                    &plan,
+                    &config,
+                    [8; 16],
+                    VoxelSchedule::Overlap,
+                    |_, _, _| anyhow::bail!("voxel readback failed"),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "voxel readback failed");
+        });
+    }
+}
+
 #[test]
 fn all_builders_round_trip_and_decode() {
     let model = grid(18);

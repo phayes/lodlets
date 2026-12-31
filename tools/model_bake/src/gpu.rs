@@ -1,6 +1,6 @@
 //! Open one GPU baker per batch and read back completed models.
 use anyhow::{Context, Result};
-use lodlets::{ModelConfig, ModelFile, ModelPlan, SourceModel};
+use lodlets::{ModelConfig, ModelFile, ModelPlan, SourceModel, cpu::VoxelSchedule};
 use lodlets_wgpu::{ModelBaker, bake::GpuBaker};
 
 pub fn bake(
@@ -22,6 +22,7 @@ pub fn hybrid(
     plan: &ModelPlan,
     config: &ModelConfig,
     fingerprint: [u8; 16],
+    schedule: VoxelSchedule,
 ) -> Result<ModelFile> {
     let gpu = baker.voxel_baker();
     lodlets::cpu::CpuBaker::default().bake_with_voxels(
@@ -29,6 +30,7 @@ pub fn hybrid(
         plan,
         config,
         fingerprint,
+        schedule,
         |prepared, edges, settings| {
             let scene = gpu.upload(prepared)?;
             gpu.start(&scene, edges, settings)?

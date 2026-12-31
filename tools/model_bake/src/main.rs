@@ -43,9 +43,12 @@ enum Backend {
     /// Use the native meshoptimizer library for meshlets.
     #[cfg(feature = "native-meshopt")]
     Native,
-    /// Build meshlets on the CPU and bake voxel fields on the GPU.
+    /// Build CPU meshlets while baking GPU voxel fields.
     #[cfg(feature = "gpu")]
     Hybrid,
+    /// Finish CPU meshlets before starting GPU voxel fields to reduce peak memory.
+    #[cfg(feature = "gpu")]
+    HybridSequential,
     /// Use the device baker for both meshlets and voxels.
     #[cfg(feature = "gpu")]
     Gpu,
@@ -113,9 +116,10 @@ fn run(args: &Bake) -> Result<()> {
     #[cfg(feature = "gpu")]
     ensure!(
         !args.no_ray_tracing
-            || args
-                .backend
-                .is_none_or(|b| matches!(b, Backend::Gpu | Backend::Hybrid)),
+            || args.backend.is_none_or(|b| matches!(
+                b,
+                Backend::Gpu | Backend::Hybrid | Backend::HybridSequential
+            )),
         "--no-ray-tracing requires the GPU baker"
     );
     let mut baker = Batch::default();
@@ -236,7 +240,11 @@ fn bake(args: &Bake, job: &Job, shared: Option<&ModelConfig>, _batch: &mut Batch
         backend
     };
     #[cfg(feature = "gpu")]
-    if matches!(backend, Backend::Gpu | Backend::Hybrid) && _batch.device.is_none() {
+    if matches!(
+        backend,
+        Backend::Gpu | Backend::Hybrid | Backend::HybridSequential
+    ) && _batch.device.is_none()
+    {
         _batch.device = Some(gpu::open(!args.no_ray_tracing)?);
     }
     let start = Instant::now();
@@ -247,12 +255,17 @@ fn bake(args: &Bake, job: &Job, shared: Option<&ModelConfig>, _batch: &mut Batch
         #[cfg(feature = "native-meshopt")]
         Backend::Native => bake(CpuBaker::Native),
         #[cfg(feature = "gpu")]
-        Backend::Hybrid => gpu::hybrid(
+        Backend::Hybrid | Backend::HybridSequential => gpu::hybrid(
             _batch.device.as_ref().unwrap(),
             &model,
             &plan,
             &config,
             fingerprint,
+            if backend == Backend::Hybrid {
+                lodlets::cpu::VoxelSchedule::Overlap
+            } else {
+                lodlets::cpu::VoxelSchedule::Sequential
+            },
         ),
         #[cfg(feature = "gpu")]
         Backend::Gpu => gpu::bake(
