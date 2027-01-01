@@ -2,7 +2,7 @@
 use super::{
     gpu::Formats,
     model::{DrawModel, Pipelines, Programs},
-    streamer::{Residency, Settings, Spawn, Stats, Streamer, Wants},
+    streamer::{Residency, Settings, Spawn, Stats, Streamer, Wants, Watch},
     voxels::Voxels,
 };
 use crate::{GpuModel, Importer, ModelLayout, ModelUpload};
@@ -62,7 +62,9 @@ impl Loader {
         self.pipelines.get()
     }
 
-    /// GPU bytes for loaded and incoming triangles, voxels and textures, excluding unused space in shared buffers.
+    /// Returns GPU bytes reserved for loaded and incoming triangles, voxels and textures. This
+    /// includes temporary buffers for moving triangle pages and excludes unused capacity in
+    /// shared buffers.
     pub fn resident_bytes(&self) -> u64 {
         self.streamer.bytes()
     }
@@ -167,11 +169,24 @@ impl Loader {
     /// after [`Renderer::collect`](super::Renderer::collect) and before preparing any camera.
     /// Pass the renderer's [`wants`](super::Renderer::wants).
     pub fn update(&self, device: &w::Device, wants: &mut Wants, settings: &Settings) -> Stats {
+        self.update_timed(device, wants, settings, None)
+    }
+
+    /// Benchmark version of [`Self::update`] with optional CPU timings and GPU markers.
+    #[doc(hidden)]
+    pub fn update_timed(
+        &self,
+        device: &w::Device,
+        wants: &mut Wants,
+        settings: &Settings,
+        watch: Option<&dyn Watch>,
+    ) -> Stats {
         // Without pipelines there are no models.
         let pipelines = self.pipelines.get();
         pipelines.map_or_else(Stats::default, |pipelines| {
             let pipelines = &pipelines.voxels;
-            self.streamer.update(device, pipelines, wants, settings)
+            let gpu = (device, pipelines);
+            self.streamer.update(gpu, wants, settings, watch)
         })
     }
 }

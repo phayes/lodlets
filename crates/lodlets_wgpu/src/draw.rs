@@ -34,6 +34,8 @@ pub use crate::buffer::{Bindings, Canvas, Formats, Resources, Targets};
 pub use crate::meshlets::draw::{
     Kind, Material, Pass, PipelineMaterial, PlacementTable, Program, Shader, ShadowProgram, begin,
 };
+#[doc(hidden)]
+pub use crate::voxels::streamer::Watch;
 pub use crate::voxels::{
     draw::Program as VoxelProgram,
     streamer::{Job, Residency, Settings as Streaming, Spawn, Stats as StreamStats, Wants},

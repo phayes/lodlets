@@ -78,6 +78,14 @@ pub struct App {
     /// Another camera to prepare in every frame, and whether it comes first. Its image is never
     /// drawn, so this only tests that cameras don't disturb each other.
     pub other: Option<(Camera, bool)>,
+    /// Number of cameras per frame. Defaults to one. Call [`Self::draw`] once per camera in index
+    /// order. Each camera keeps its own cached shadows.
+    pub cameras: u64,
+    /// Zero-based camera index. Set it before each call to [`Self::draw`]. Camera zero updates
+    /// streaming for all views. The last camera ends the frame.
+    pub camera: u64,
+    /// GPU reports collected at the end of the last completed frame.
+    pub reports: Vec<Totals>,
     pub model: Arc<DrawModel>,
     /// The leaf shader, and for each of the model's meshes whether it's a leaf.
     leaf: Arc<Shader>,
@@ -177,6 +185,9 @@ impl App {
             counts: Counts::default(),
             stored: false,
             other: None,
+            cameras: 1,
+            camera: 0,
+            reports: vec![],
             model,
             views: uniform(2 * u64::from(VIEW)),
             previous: uniform(size_of::<PreviousUniform>() as u64),
@@ -190,7 +201,8 @@ impl App {
     /// Draws one frame. Returns how much was drawn and how many far meshes are ready. It takes
     /// several frames to make one.
     ///
-    /// While far meshes are being made, the first number can be missing or arrive a frame late.
+    /// Only the last [camera](Self::cameras) can return drawing totals. While far meshes are being
+    /// built, the totals may be unavailable or one frame late.
     pub fn draw(&mut self, scene: &Scene) -> Result<(Option<Totals>, FarTotals)> {
         self.draw_with(scene, None)
     }
@@ -203,8 +215,10 @@ impl App {
     ) -> Result<(Option<Totals>, FarTotals)> {
         let (device, queue) = (&self.device, &self.queue);
         // Load the voxels that earlier frames wanted. Until they arrive, coarser ones are drawn.
-        let wants = &mut self.renderer.wants;
-        self.streamed = self.loader.update(device, wants, &self.streaming);
+        if self.camera == 0 {
+            let wants = &mut self.renderer.wants;
+            self.streamed = self.loader.update(device, wants, &self.streaming);
+        }
         let pipelines = self.loader.pipelines().context("no model is loaded")?;
         let camera = &scene.camera;
         let area = (scene.shadow_center, scene.shadow_reach);
@@ -311,11 +325,11 @@ impl App {
             )
         };
         if let Some((other, true)) = self.other {
-            prepare(1, other)?;
+            prepare(self.camera + 1, other)?;
         }
-        let mut frame = prepare(0, *camera)?;
+        let mut frame = prepare(self.camera, *camera)?;
         if let Some((other, false)) = self.other {
-            prepare(1, other)?;
+            prepare(self.camera + 1, other)?;
         }
         self.counts = frame.counts();
         self.stored = frame.layers().any(|(_, layer)| layer.ready);
@@ -398,7 +412,11 @@ impl App {
 
         // Waiting for every frame is slow. An app would use what earlier frames report.
         device.poll(w::PollType::wait_indefinitely())?;
-        Ok((self.renderer.collect(|_| true).pop(), far))
+        if self.camera + 1 < self.cameras {
+            return Ok((None, far));
+        }
+        self.reports = self.renderer.collect(|_| true);
+        Ok((self.reports.last().copied(), far))
     }
 }
 

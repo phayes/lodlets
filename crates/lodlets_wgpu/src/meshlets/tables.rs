@@ -99,6 +99,12 @@ impl Own {
         let at = self.parts[0].1.start + first as u64 * ROWS[2];
         q.write_buffer(&self.parts[0].0, at, bytemuck::cast_slice(data));
     }
+    /// Returns the GPU buffer containing the meshlet table and the byte offset of this mesh's
+    /// first entry.
+    #[cfg(test)]
+    pub(crate) fn meshlets(&self) -> (&w::Buffer, u64) {
+        (&self.parts[0].0, self.parts[0].1.start)
+    }
     pub(super) fn arena(&mut self, buffer: &w::Buffer) {
         self.parts[1] = (buffer.clone(), 0..buffer.size());
         self.triangles = 0;
@@ -169,7 +175,7 @@ impl Tables {
                 buffers.push(device.create_buffer(&w::BufferDescriptor {
                     label: Some("LODlets meshlet tables"),
                     size,
-                    usage: U::STORAGE | U::COPY_DST,
+                    usage: U::STORAGE | U::COPY_DST | U::COPY_SRC,
                     mapped_at_creation: false,
                 }));
             }

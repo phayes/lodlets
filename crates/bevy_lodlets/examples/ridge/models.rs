@@ -10,12 +10,14 @@ use bevy::{
 use bevy_lodlets::LodModelAsset;
 use lodlets::cpu::CpuBaker;
 use lodlets::lighting::LightCopy;
+use lodlets::ranges::{FileRanges, RangeFuture, RangeSource};
 use lodlets::{
     Image, Material, Mesh, ModelConfig, ModelFile, ModelPlan, Placement, SourceModel, Surface,
     Vertex, Wrap, file_identity,
 };
 use std::{
     collections::{BTreeMap, HashMap},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -58,18 +60,43 @@ const SIDE: usize = 16;
 pub struct Library {
     folder: PathBuf,
     trees: PathBuf,
-    resident: bool,
+    access: Access,
+}
+
+/// Controls when baked model data is read and decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Read additional detail from disk as the camera needs it.
+    Disk,
+    /// Read the entire file into memory first, then decode detail on demand.
+    Memory,
+    /// Decode the entire model before drawing and keep all detail loaded.
+    Resident,
+}
+
+/// Serves requested byte ranges from a model file already in memory.
+struct Bytes(Vec<u8>);
+
+impl RangeSource for Bytes {
+    fn read(&self, range: Range<u64>) -> RangeFuture<'_> {
+        Box::pin(async move {
+            let bytes = self.0.get(range.start as usize..range.end as usize);
+            bytes
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
+        })
+    }
 }
 
 impl Library {
     /// Reads trees from `assets/local/rami` in the folder `root`, and saves models in
     /// `bakes/ridge`.
-    pub fn new(root: &Path, resident: bool) -> Result<Self> {
+    pub fn new(root: &Path, access: Access) -> Result<Self> {
         let folder = root.join("bakes/ridge");
         std::fs::create_dir_all(&folder)?;
         Ok(Self {
             folder,
-            resident,
+            access,
             trees: root.join("assets/local/rami"),
         })
     }
@@ -221,7 +248,7 @@ impl Library {
         let path = self.folder.join(name).with_extension("lodlets");
         let fingerprint = config.fingerprint(identity)?;
         if path.exists() {
-            match open(&path, self.resident) {
+            match open(&path, self.access) {
                 Ok(file) if file.fingerprint() == fingerprint => return Ok(file.into()),
                 Ok(_) => println!("{} is out of date", path.display()),
                 Err(error) => println!("Can't use {}: {error:#}", path.display()),
@@ -236,16 +263,17 @@ impl Library {
             .bake(&model, &plan, config, fingerprint)?
             .save(&path)?;
         println!("Baked in {:.1} s", start.elapsed().as_secs_f32());
-        Ok(open(&path, self.resident)?.into())
+        Ok(open(&path, self.access)?.into())
     }
 }
 
 /// Open the startup tables and coarse detail, or decode the complete file for comparison.
-fn open(path: &Path, resident: bool) -> Result<ModelFile> {
-    if resident {
-        return ModelFile::read(path);
-    }
-    let file = Arc::new(lodlets::ranges::FileRanges::open(path)?);
+fn open(path: &Path, access: Access) -> Result<ModelFile> {
+    let file: Arc<dyn RangeSource> = match access {
+        Access::Resident => return ModelFile::read(path),
+        Access::Memory => Arc::new(Bytes(std::fs::read(path)?)),
+        Access::Disk => Arc::new(FileRanges::open(path)?),
+    };
     bevy::tasks::block_on(ModelFile::open(file))
 }
 
