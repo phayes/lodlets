@@ -2,23 +2,33 @@ use super::*;
 use bevy::core_pipeline::prepass::{
     DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
 };
+use std::time::Duration;
 
-/// Times each step of drawing on the GPU. Insert it in the render world. For benchmarks only.
+/// Times each step of loading and drawing. Insert it in the render world. For benchmarks only.
 #[doc(hidden)]
 #[derive(Resource, Clone)]
 pub struct StepTimes {
-    /// Timestamps. The device needs `TIMESTAMP_QUERY_INSIDE_ENCODERS`.
-    pub queries: w::QuerySet,
+    /// Timestamps. Pass `None` if the device lacks `TIMESTAMP_QUERY_INSIDE_ENCODERS`, to time
+    /// only the CPU.
+    pub queries: Option<w::QuerySet>,
     /// The step that ended at each timestamp of this frame. Empty it after every frame.
     pub steps: Arc<Mutex<Vec<&'static str>>>,
+    /// CPU time of each step in this frame. A step can occur several times. Empty it after
+    /// every frame.
+    pub cpu: Arc<Mutex<Vec<(&'static str, Duration)>>>,
 }
 
-impl StepTimes {
-    pub(super) fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
+impl draw::Watch for StepTimes {
+    fn cpu(&self, step: &'static str, time: Duration) {
+        self.cpu.lock().unwrap().push((step, time));
+    }
+
+    fn gpu(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
+        let Some(queries) = &self.queries else { return };
         let mut steps = self.steps.lock().unwrap();
         let row = steps.len() as u32;
-        if row < self.queries.count() {
-            encoder.write_timestamp(&self.queries, row);
+        if row < queries.count() {
+            encoder.write_timestamp(queries, row);
             steps.push(done);
         }
     }

@@ -39,7 +39,7 @@ pub struct Timer {
     mark: w::ComputePipeline,
     shared: w::Buffer,
     capture: Option<(w::ComputePipeline, w::Buffer, w::Buffer)>,
-    /// Times single steps, where the device can.
+    /// Times single steps on the CPU, and on the GPU where the device can.
     steps: Option<Steps>,
 }
 #[derive(Clone)]
@@ -50,24 +50,25 @@ struct Steps {
 }
 const MOST_STEPS: u32 = 64;
 impl Steps {
-    fn new(d: &w::Device) -> Option<Self> {
+    fn new(d: &w::Device) -> Self {
         let needed = w::Features::TIMESTAMP_QUERY | w::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        if !d.features().contains(needed) {
-            return None;
-        }
+        let queries = d.features().contains(needed).then(|| {
+            d.create_query_set(&w::QuerySetDescriptor {
+                label: Some("steps"),
+                ty: w::QueryType::Timestamp,
+                count: MOST_STEPS,
+            })
+        });
         let bytes = 8 * u64::from(MOST_STEPS);
-        Some(Self {
+        Self {
             times: StepTimes {
-                queries: d.create_query_set(&w::QuerySetDescriptor {
-                    label: Some("steps"),
-                    ty: w::QueryType::Timestamp,
-                    count: MOST_STEPS,
-                }),
+                queries,
                 steps: default(),
+                cpu: default(),
             },
             resolve: buffer(d, bytes, U::QUERY_RESOLVE | U::COPY_SRC),
             read: buffer(d, bytes, U::COPY_DST | U::MAP_READ),
-        })
+        }
     }
 }
 fn buffer(d: &w::Device, size: u64, usage: U) -> w::Buffer {
@@ -158,7 +159,7 @@ impl Timer {
             mark: pipeline(d, "boundary"),
             shared: buffer(d, 4, U::STORAGE),
             capture: None,
-            steps: Steps::new(d).filter(|_| timed),
+            steps: timed.then(|| Steps::new(d)),
         };
         if let Some(steps) = &timer.steps {
             let render = app.sub_app_mut(RenderApp);
@@ -192,8 +193,20 @@ impl Timer {
     /// Call this before a frame if [`Self::steps`] wasn't called after the last one.
     pub fn forget_steps(&self) {
         if let Some(own) = &self.steps {
+            // The next frame starts from nothing.
             own.times.steps.lock().unwrap().clear();
+            own.times.cpu.lock().unwrap().clear();
         }
+    }
+    /// How long each step of loading and preparing the models took on the CPU in the last frame,
+    /// in milliseconds. Call this before [`Self::steps`], which forgets them.
+    #[allow(dead_code)]
+    pub fn cpu_steps(&self) -> Vec<(&'static str, f64)> {
+        let Some(own) = &self.steps else {
+            return vec![];
+        };
+        let all = std::mem::take(&mut *own.times.cpu.lock().unwrap());
+        sums(all.iter().map(|&(name, t)| (name, t.as_secs_f64() * 1e3)))
     }
     /// How long each step of drawing the models took in the last frame, in milliseconds. Call this
     /// after every frame. Empty if the device can't tell.
@@ -201,26 +214,20 @@ impl Timer {
         let Some(own) = &self.steps else {
             return Ok(vec![]);
         };
+        own.times.cpu.lock().unwrap().clear();
         let names = std::mem::take(&mut *own.times.steps.lock().unwrap());
         if names.is_empty() {
             return Ok(vec![]);
         }
         let bytes = read(d, &own.read)?;
         let stamps: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
-        // Several shadow maps can have a step of the same name. Add those up.
-        let mut steps: Vec<(&'static str, f64)> = vec![];
-        for (pair, &name) in stamps.windows(2).zip(&names[1..]) {
-            // Every camera has a start of its own.
-            if name == "start" {
-                continue;
-            }
+        // Every camera and every model that loads has a start of its own.
+        let steps = stamps.windows(2).zip(&names[1..]);
+        let steps = steps.filter(|&(_, &name)| name != "start");
+        Ok(sums(steps.map(|(pair, &name)| {
             let time = pair[1].saturating_sub(pair[0]) as f64 * f64::from(period) * 1e-6;
-            match steps.iter_mut().find(|(other, _)| *other == name) {
-                Some((_, sum)) => *sum += time,
-                None => steps.push((name, time)),
-            }
-        }
-        Ok(steps)
+            (name, time)
+        })))
     }
     /// Draws one more frame and saves it as a PNG image. Pass the size of the camera's picture.
     pub fn capture(&self, app: &mut App, d: &w::Device, size: UVec2, path: &Path) -> Result<()> {
@@ -243,6 +250,17 @@ impl Timer {
         png.write_header()?.write_image_data(&pixels)?;
         Ok(())
     }
+}
+/// Adds up the times of steps with the same name, in the order in which they first occur.
+fn sums(times: impl Iterator<Item = (&'static str, f64)>) -> Vec<(&'static str, f64)> {
+    let mut steps: Vec<(&'static str, f64)> = vec![];
+    for (name, time) in times {
+        match steps.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, sum)) => *sum += time,
+            None => steps.push((name, time)),
+        }
+    }
+    steps
 }
 fn dispatch(
     d: &w::Device,
@@ -320,10 +338,12 @@ fn finish(
         e.resolve_query_set(q, 0..4, &timer.resolve, 0);
         e.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 32);
     }
-    if let Some(own) = &timer.steps {
+    if let Some(own) = &timer.steps
+        && let Some(queries) = &own.times.queries
+    {
         let count = own.times.steps.lock().unwrap().len() as u32;
         if count > 0 {
-            e.resolve_query_set(&own.times.queries, 0..count, &own.resolve, 0);
+            e.resolve_query_set(queries, 0..count, &own.resolve, 0);
             e.copy_buffer_to_buffer(&own.resolve, 0, &own.read, 0, own.read.size());
         }
     }

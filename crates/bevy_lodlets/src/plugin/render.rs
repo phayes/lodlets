@@ -117,7 +117,7 @@ impl Canvas for Screen<'_> {
 
     fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
         if let Some(times) = self.times {
-            times.mark(encoder, done);
+            times.gpu(encoder, done);
         }
     }
 }
@@ -287,6 +287,11 @@ pub(super) fn draw_models(
         }
     };
     models.too_large.remove(&id);
+    if let Some(times) = &times {
+        for &(step, time) in frame.stages() {
+            times.cpu(step, time);
+        }
+    }
     let counts = frame.counts();
     stats.draws += counts.draws;
     stats.material_draws += counts.material_draws;

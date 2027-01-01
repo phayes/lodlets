@@ -57,6 +57,36 @@ impl Replay {
     }
 }
 
+/// Writes one line per frame, with a column for every step that occurred in any frame. Steps that
+/// didn't occur in a frame took no time.
+fn save(path: &Path, rows: &[(String, Vec<(String, f64)>)]) -> Result<()> {
+    let mut names: Vec<&str> = vec![];
+    for (name, _) in rows.iter().flat_map(|(_, steps)| steps) {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let mut file = std::io::BufWriter::new(File::create(path)?);
+    write!(
+        file,
+        "frame,update_ms,gpu_ms,loaded,loaded_bytes,moved_bytes,grown,shrunk,packed,\
+         buffer_bytes,triangle_bytes,model_bytes,total_bytes,missing,coarse,jobs,cached_shadows"
+    )?;
+    for name in &names {
+        write!(file, ",{name} ms")?;
+    }
+    writeln!(file)?;
+    for (row, steps) in rows {
+        write!(file, "{row}")?;
+        for name in &names {
+            let time = steps.iter().find(|(own, _)| own == name);
+            write!(file, ",{:.4}", time.map_or(0., |own| own.1))?;
+        }
+        writeln!(file)?;
+    }
+    Ok(file.flush()?)
+}
+
 /// Let the initial view finish loading before calling this. Runs the selected camera path,
 /// replaces `path` with a CSV file containing one row per frame and prints summary statistics.
 /// Returns an error if timing or file output fails or a frame reports missing or failed
@@ -69,12 +99,7 @@ pub fn run(
     path: &Path,
 ) -> Result<()> {
     let stats = |app: &App| *app.sub_app(RenderApp).world().resource::<LodModelStats>();
-    let mut file = std::io::BufWriter::new(File::create(path)?);
-    writeln!(
-        file,
-        "frame,update_ms,gpu_ms,loaded,loaded_bytes,moved_bytes,grown,shrunk,packed,\
-         buffer_bytes,triangle_bytes,model_bytes,total_bytes,missing,coarse,jobs,cached_shadows"
-    )?;
+    let mut rows = vec![];
     let mut last = stats(app).streaming;
     let (mut updates, mut gpu) = (vec![], vec![]);
     let (mut most_moved, mut most_loaded, mut peak, mut buffers) = (0, 0, 0, 0);
@@ -88,6 +113,11 @@ pub fn run(
         app.update();
         let update = start.elapsed().as_secs_f64() * 1e3;
         let whole = timer.time(device, period)?;
+        let cpu = timer.cpu_steps().into_iter();
+        let cpu = cpu.map(|(name, time)| (format!("cpu {name}"), time));
+        let steps = timer.steps(device, period)?.into_iter();
+        let steps = steps.map(|(name, time)| (format!("gpu {name}"), time));
+        let steps: Vec<_> = cpu.chain(steps).collect();
         updates.push(update);
         gpu.push(whole);
 
@@ -105,8 +135,7 @@ pub fn run(
             now.buffers_packed - last.buffers_packed,
         ];
         let [grown, shrunk, packed] = reasons;
-        writeln!(
-            file,
+        let row = format!(
             "{frame},{update:.4},{whole:.4},{},{loaded},{moved},{grown},{shrunk},{packed},\
              {},{},{},{},{},{},{},{}",
             now.loaded - last.loaded,
@@ -118,7 +147,8 @@ pub fn run(
             now.coarse_parts,
             now.jobs,
             all.cached_shadow_views,
-        )?;
+        );
+        rows.push((row, steps));
         most_moved = most_moved.max(moved);
         most_loaded = most_loaded.max(loaded);
         buffers = buffers.max(now.triangle_buffer_bytes);
@@ -128,7 +158,7 @@ pub fn run(
         }
         last = now;
     }
-    file.flush()?;
+    save(path, &rows)?;
 
     println!(
         "{replay:?}: most bytes in a frame {most_loaded} loaded, {most_moved} moved, \

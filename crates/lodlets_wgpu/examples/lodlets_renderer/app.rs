@@ -78,6 +78,11 @@ pub struct App {
     /// Another camera to prepare in every frame, and whether it comes first. Its image is never
     /// drawn, so this only tests that cameras don't disturb each other.
     pub other: Option<(Camera, bool)>,
+    /// Number of the camera to draw, which is zero by default. Change it between calls to
+    /// [`Self::draw`] to draw several cameras. Each one keeps its own stored shadows.
+    pub camera: u64,
+    /// Skips loading before the next draw. Set this for all cameras after the first in a frame.
+    pub hold: bool,
     pub model: Arc<DrawModel>,
     /// The leaf shader, and for each of the model's meshes whether it's a leaf.
     leaf: Arc<Shader>,
@@ -177,6 +182,8 @@ impl App {
             counts: Counts::default(),
             stored: false,
             other: None,
+            camera: 0,
+            hold: false,
             model,
             views: uniform(2 * u64::from(VIEW)),
             previous: uniform(size_of::<PreviousUniform>() as u64),
@@ -203,8 +210,10 @@ impl App {
     ) -> Result<(Option<Totals>, FarTotals)> {
         let (device, queue) = (&self.device, &self.queue);
         // Load the voxels that earlier frames wanted. Until they arrive, coarser ones are drawn.
-        let wants = &mut self.renderer.wants;
-        self.streamed = self.loader.update(device, wants, &self.streaming);
+        if !self.hold {
+            let wants = &mut self.renderer.wants;
+            self.streamed = self.loader.update(device, wants, &self.streaming);
+        }
         let pipelines = self.loader.pipelines().context("no model is loaded")?;
         let camera = &scene.camera;
         let area = (scene.shadow_center, scene.shadow_reach);
@@ -311,11 +320,11 @@ impl App {
             )
         };
         if let Some((other, true)) = self.other {
-            prepare(1, other)?;
+            prepare(self.camera + 1, other)?;
         }
-        let mut frame = prepare(0, *camera)?;
+        let mut frame = prepare(self.camera, *camera)?;
         if let Some((other, false)) = self.other {
-            prepare(1, other)?;
+            prepare(self.camera + 1, other)?;
         }
         self.counts = frame.counts();
         self.stored = frame.layers().any(|(_, layer)| layer.ready);

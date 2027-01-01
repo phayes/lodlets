@@ -102,12 +102,8 @@ impl Bed {
 
     fn update(&mut self) -> Stats {
         let wants = &mut self.app.renderer.wants;
-        self.streamer.update(
-            &self.device,
-            &self.app.pipelines.voxels,
-            wants,
-            &self.limits,
-        )
+        let gpu = (&self.device, &self.app.pipelines.voxels);
+        self.streamer.update(gpu, wants, &self.limits, None)
     }
 
     /// Draws the model, which must show something.
@@ -655,8 +651,12 @@ fn the_closest_view_decides() {
                 Some(level) => wants.replace(near, want(level)),
                 None => wants.retain(|view| view == far),
             }
-            bed.streamer
-                .update(&bed.device, &bed.app.pipelines.voxels, &mut wants, &limits);
+            bed.streamer.update(
+                (&bed.device, &bed.app.pipelines.voxels),
+                &mut wants,
+                &limits,
+                None,
+            );
         }
         model.current().loaded_level(part)
     };

@@ -247,20 +247,41 @@ mod tests {
 
     #[test]
     fn a_page_that_fits_no_gap_moves_only_the_cheapest_neighbours() {
-        // Removing alternate pages leaves 8-byte gaps. Moving one page should make room for 12
-        // bytes.
-        let mut space = Space::new(4, 164);
-        for page in 0..20 {
-            space.place(page, 8).unwrap();
-        }
-        for page in (0..20).step_by(2) {
-            space.remove(4 + 8 * page);
-        }
-        assert_eq!(space.place(20, 12), None);
+        // Removing alternate pages leaves five 8-byte gaps around pages of 24, 16, 4 and 12 bytes.
+        let gaps = || {
+            let mut space = Space::new(4, 100);
+            let sizes = [8, 24, 8, 16, 8, 4, 8, 12, 8];
+            let places = sizes.iter().zip(0..);
+            let places = places.map(|(&bytes, page)| space.place(page, bytes).unwrap());
+            let places: Vec<_> = places.collect();
+            for &at in places.iter().step_by(2) {
+                space.remove(at);
+            }
+            check(&space);
+            space
+        };
+        let moved = |page, from, to, bytes| Move {
+            page,
+            from,
+            to,
+            bytes,
+        };
+
+        // Any page joins two gaps, so the smallest one should move.
+        let mut space = gaps();
+        assert_eq!(space.place(9, 12), None);
         let moves = space.slide(Goal::Gap(12), |_| true);
-        assert_eq!(moves.len(), 1);
+        assert_eq!(moves, [moved(5, 68, 60, 4)]);
         check(&space);
-        assert_eq!(space.place(20, 12), Some(moves[0].to + 8));
+        assert_eq!(space.place(9, 12), Some(64));
+        check(&space);
+
+        // Two neighbours join three gaps. The last two pages are smaller than any other pair.
+        let mut space = gaps();
+        let moves = space.slide(Goal::Gap(20), |_| true);
+        assert_eq!(moves, [moved(5, 68, 60, 4), moved(7, 80, 64, 12)]);
+        check(&space);
+        assert_eq!(space.place(9, 20), Some(76));
         check(&space);
     }
 

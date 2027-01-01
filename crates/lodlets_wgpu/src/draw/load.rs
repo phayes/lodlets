@@ -2,7 +2,7 @@
 use super::{
     gpu::Formats,
     model::{DrawModel, Pipelines, Programs},
-    streamer::{Residency, Settings, Spawn, Stats, Streamer, Wants},
+    streamer::{Residency, Settings, Spawn, Stats, Streamer, Wants, Watch},
     voxels::Voxels,
 };
 use crate::{GpuModel, Importer, ModelLayout, ModelUpload};
@@ -169,11 +169,25 @@ impl Loader {
     /// after [`Renderer::collect`](super::Renderer::collect) and before preparing any camera.
     /// Pass the renderer's [`wants`](super::Renderer::wants).
     pub fn update(&self, device: &w::Device, wants: &mut Wants, settings: &Settings) -> Stats {
+        self.update_timed(device, wants, settings, None)
+    }
+
+    /// Does the same as [`Self::update`], and reports how long each step takes. For benchmarks
+    /// only.
+    #[doc(hidden)]
+    pub fn update_timed(
+        &self,
+        device: &w::Device,
+        wants: &mut Wants,
+        settings: &Settings,
+        watch: Option<&dyn Watch>,
+    ) -> Stats {
         // Without pipelines there are no models.
         let pipelines = self.pipelines.get();
         pipelines.map_or_else(Stats::default, |pipelines| {
             let pipelines = &pipelines.voxels;
-            self.streamer.update(device, pipelines, wants, settings)
+            let gpu = (device, pipelines);
+            self.streamer.update(gpu, wants, settings, watch)
         })
     }
 }

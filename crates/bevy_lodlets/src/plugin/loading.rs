@@ -91,6 +91,7 @@ pub(super) fn load(
     mut stats: ResMut<LodModelStats>,
     views: CameraViews,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
+    times: Option<Res<StepTimes>>,
 ) {
     let models = &mut *models;
     models.timed_views.clear();
@@ -234,7 +235,8 @@ pub(super) fn load(
         streaming.memory_bytes = next.memory.for_models(limit);
     }
     let (loader, wants) = (&models.shared.loader, &mut models.renderer.wants);
-    next.streaming = loader.update(device.wgpu_device(), wants, &streaming);
+    let watch = times.as_deref().map(|times| times as &dyn Watch);
+    next.streaming = loader.update_timed(device.wgpu_device(), wants, &streaming, watch);
     next.resident_bytes = loader.resident_bytes();
     next.update_memory(&models.renderer);
     models.kept.update(&mut scene);
@@ -262,7 +264,9 @@ pub(super) fn load(
             }
         }
         let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
-            limit.saturating_sub(next.memory.total().saturating_sub(stats.chunks.bytes))
+            // Temporary buffers are gone again soon, so don't drop finished chunks for them.
+            let own = stats.chunks.bytes + next.streaming.temporary_bytes;
+            limit.saturating_sub(next.memory.total().saturating_sub(own))
         });
         if let Some(ms) = timing.target_ms {
             let avg = stats.chunks.build_ms / stats.chunks.builds.max(1) as f32;

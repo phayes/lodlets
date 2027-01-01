@@ -899,7 +899,7 @@ fn capture(
         timer.capture(&mut app, device, size, &path)?;
     }
     for &replay in replays {
-        let path = folder.join(format!("{replay:?}.csv").to_lowercase());
+        let path = folder.join(format!("replay-{replay:?}.csv").to_lowercase());
         replay::run(&mut app, &timer, (device, period), replay, &path)?;
     }
     if let Some(frames) = flight {

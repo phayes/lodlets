@@ -83,7 +83,12 @@ struct Bed {
     trees: Vec<Mat4>,
     shadow_reach: f32,
     store_shadows: bool,
+    /// Distance of a second camera that looks at the tree from behind, if there is one.
+    second: Option<f64>,
 }
+
+/// Everything that an image depends on: colours, normals, the lit picture and shadow depth.
+type Picture = [Vec<[u8; 4]>; 4];
 
 impl Bed {
     /// Opens the tree and doesn't draw it yet. `voxels` is false to leave out the voxels
@@ -134,6 +139,7 @@ impl Bed {
             trees: vec![Mat4::IDENTITY],
             shadow_reach: 5.5,
             store_shadows: false,
+            second: None,
         };
         own.app
             .loader
@@ -141,9 +147,44 @@ impl Bed {
         (own, file)
     }
 
+    /// Draws both cameras after a single update of the streamer. Returns the pictures of the
+    /// first and the second one. Panics if either lacks geometry.
+    fn pictures(&mut self) -> [Picture; 2] {
+        let second = self.second.take();
+        assert_eq!(self.frame().meshlets.missed, 0);
+        let first = self.picture();
+        self.second = second;
+        assert_eq!(self.draw_second().meshlets.missed, 0);
+        [first, self.picture()]
+    }
+
+    fn picture(&self) -> Picture {
+        let screen = &self.app.screen;
+        let [color, normal, _] = &screen.colors;
+        let textures = [color, normal, &screen.image, &screen.shadow];
+        textures.map(|texture| read(&self.device, &self.queue, texture))
+    }
+
+    /// Draws one frame of all cameras. Returns what the first one drew.
     fn frame(&mut self) -> Totals {
+        let totals = self.draw(self.distance * DVec3::new(0.3, 0.2, 0.9).normalize());
+        if self.second.is_some() {
+            self.draw_second();
+        }
+        totals
+    }
+
+    fn draw_second(&mut self) -> Totals {
+        let distance = self.second.expect("there is a second camera");
+        (self.app.camera, self.app.hold) = (1, true);
+        let totals = self.draw(distance * DVec3::new(-0.7, 0.4, -0.6).normalize());
+        (self.app.camera, self.app.hold) = (0, false);
+        totals
+    }
+
+    fn draw(&mut self, from: DVec3) -> Totals {
         let target = DVec3::new(0., 2.6, 0.);
-        let eye = target + self.distance * DVec3::new(0.3, 0.2, 0.9).normalize();
+        let eye = target + from;
         let shape = SIZE.x as f32 / SIZE.y as f32;
         let lens = perspective_infinite_reverse(0.8, shape, 0.1);
         let scene = Scene {
@@ -174,7 +215,8 @@ impl Bed {
         loop {
             self.frame();
             let stats = self.app.streamed;
-            if stats.jobs == 0 && stats.coarse_parts == 0 && stats.pending == 0 {
+            let loaded = stats.jobs == 0 && stats.coarse_parts == 0 && stats.pending == 0;
+            if loaded && stats.temporary_bytes == 0 {
                 return stats;
             }
             assert!(Instant::now() < end, "timed out: {stats:?}");
@@ -735,15 +777,27 @@ fn triangle_pages_have_a_fallback_and_share_one_allocation() {
     assert!(bed.image() == expected);
 }
 
-/// Moving triangle pages across several frames must preserve the rendered image, including
-/// shadows.
+/// Moving triangle pages across several frames must preserve the images and shadow maps of all
+/// cameras that see the model.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn moving_triangle_pages_never_changes_the_image() {
+    moving_pages_keep_all_pictures(false);
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn moving_triangle_pages_never_changes_stored_shadows() {
+    moving_pages_keep_all_pictures(true);
+}
+
+fn moving_pages_keep_all_pictures(store_shadows: bool) {
     let mut bytes = vec![];
     page_tree().write_with_page_bytes(&mut bytes, 8192).unwrap();
     let (mut bed, _) = Bed::with(open(), bytes, true);
     bed.mode = HandoffMode::Mesh;
+    bed.store_shadows = store_shadows;
+    bed.second = Some(FAR);
     let most = 16384;
 
     // Save reference images after the near and far views have finished loading.
@@ -754,9 +808,20 @@ fn moving_triangle_pages_never_changes_the_image() {
         for _ in 0..FORGOTTEN {
             bed.frame();
         }
-        bed.image()
+        let pictures = bed.pictures();
+        assert_eq!(bed.app.stored, store_shadows);
+        pictures
     });
-    assert!(settled[0] != settled[1]);
+    assert!(settled[0][0] != settled[1][0]);
+    assert!(settled[0][0] != settled[0][1]);
+
+    // Wait for a smaller buffer, so that the next view needs a larger one again.
+    let mut frames = 0;
+    while bed.app.streamed.buffers_shrunk == 0 {
+        bed.frame();
+        frames += 1;
+        assert!(frames < 1000, "the buffer never shrinks");
+    }
 
     // Pause new loads as the camera moves closer. The coarse image should stay identical
     // throughout the resize.
@@ -766,21 +831,21 @@ fn moving_triangle_pages_never_changes_the_image() {
     bed.app.streaming.paused = true;
     bed.frame();
     bed.frame();
-    let coarse = bed.image();
+    let coarse = bed.pictures();
     let mut last = bed.app.streamed;
     let mut frames = 0;
     while bed.app.streamed.buffers_grown == grown {
-        assert_eq!(bed.frame().meshlets.missed, 0);
+        let pictures = bed.pictures();
         let now = bed.app.streamed;
         assert!(now.moved_bytes - last.moved_bytes <= most);
         assert_eq!(now.loaded, last.loaded);
-        assert!(bed.image() == coarse, "the image changed in frame {frames}");
+        assert!(pictures == coarse, "an image changed in frame {frames}");
         last = now;
         frames += 1;
         assert!(frames < 1000, "the buffer never grows: {now:?}");
     }
     bed.frame();
-    assert!(bed.image() == coarse);
+    assert!(bed.pictures() == coarse);
     assert!(frames > 2, "the buffer grew at once");
 
     // Alternate between near and far views while streaming resumes. The tree must remain
@@ -788,21 +853,22 @@ fn moving_triangle_pages_never_changes_the_image() {
     bed.app.streaming.paused = false;
     for i in 0..60 {
         bed.distance = distances[i / 7 % 2];
-        assert_eq!(bed.frame().meshlets.missed, 0);
+        for [color, normal, ..] in bed.pictures() {
+            assert!(leaves(&[color, normal]) > 0);
+        }
         let now = bed.app.streamed;
         assert!(now.moved_bytes - last.moved_bytes <= most);
-        assert!(leaves(&bed.image()) > 0);
         last = now;
     }
 
-    // Once streaming settles, both views must match their original images pixel for pixel.
+    // Once streaming settles, all views must match their original images pixel for pixel.
     for (distance, expected) in distances.into_iter().zip(&settled) {
         bed.distance = distance;
         bed.settle();
         for _ in 0..FORGOTTEN {
             bed.frame();
         }
-        assert!(bed.image() == *expected, "wrong image at {distance}");
+        assert!(bed.pictures() == *expected, "wrong image at {distance}");
     }
 }
 
