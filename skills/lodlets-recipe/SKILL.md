@@ -15,7 +15,7 @@ the installed version, read its own `docs/` instead of these links.
   [which rule wins](https://github.com/phayes/lodlets/blob/master/docs/models.md#1-name-the-parts) when several names match
 - Examples: [a tree](https://github.com/phayes/lodlets/blob/master/docs/recipes/tree.yml) and [a yard](https://github.com/phayes/lodlets/blob/master/docs/recipes/yard.yml)
 
-If `lodlets` isn't installed, see [how to bake](https://github.com/phayes/lodlets/blob/master/docs/models.md#4-bake-it).
+If `lodlets` is missing, [install it](https://github.com/phayes/lodlets/blob/master/docs/models.md#install-the-command). The version without a GPU has no Studio.
 
 ## Steps
 
@@ -30,7 +30,7 @@ If `lodlets` isn't installed, see [how to bake](https://github.com/phayes/lodlet
 
 2. **Ask what you can't see,** all at once: what unclear names are, how near and far the model is
    seen, and whether many copies are drawn. One glTF unit should be a metre, so ask about the scale
-   only if the size looks wrong. If nobody can answer, choose something safe, such as `solid` for an
+   only if the size looks wrong. If nobody can answer, choose something safe, such as `preset: solid` for an
    unknown part and a model seen both near and far, and list your guesses at the end.
 
 3. **Give each kind of thing a rule with a preset.** Things with gaps, such as leaves, grass and
@@ -48,8 +48,8 @@ If `lodlets` isn't installed, see [how to bake](https://github.com/phayes/lodlet
    for the whole folder. Write only settings that differ from the defaults and the preset, with a
    short comment on why.
 
-6. **Check it with `--dry-run` again.** Every name should have the rule you meant. A
-   "part without a rule" uses `defaults`, which is fine only if you meant it.
+6. **Check it with `--dry-run` again.** Each line of names ends with its rule and why. "No rule, so
+   defaults" is fine only if you meant it. Fix rules that "apply to nothing".
 
 7. **Bake,** then report the file's size, your guesses, and the distance where each part turns into
    voxels, with the resolution, field of view and quality that you assumed. A bake without errors says nothing about how the model looks. Say that nobody has

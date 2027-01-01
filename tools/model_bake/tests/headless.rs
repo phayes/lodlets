@@ -101,6 +101,39 @@ fn batch_without_a_graphics_device() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn dry_run_lists_names_even_if_the_recipe_fails() {
+    let root = std::env::temp_dir().join(format!("lodlets-dry-run-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("card.glb");
+    fs::write(&path, cards()).unwrap();
+    let recipe = path.with_extension("lodrecipe.yml");
+    let run = |text: &str| {
+        fs::write(&recipe, text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_lodlets"))
+            .args(["bake", "--dry-run"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let [stdout, stderr] = [out.stdout, out.stderr].map(|s| String::from_utf8(s).unwrap());
+        (out.status.success(), stdout, stderr)
+    };
+
+    // Both runs should list names, even though the second recipe omits the required voxel size.
+    for (text, works) in [
+        ("parts: { Leaf: {} }", true),
+        ("parts: { Leaf: {} }\ndefaults: { lod: [voxlets] }", false),
+    ] {
+        let (success, stdout, stderr) = run(text);
+        assert_eq!(success, works, "{stderr}");
+        assert!(stdout.contains("2 placements"), "{stdout}");
+        assert!(stdout.contains("nothing: \"Leaf\""), "{stdout}");
+        assert_eq!(stdout.contains("output: "), works, "{stdout}");
+        assert!(!path.with_extension("lodlets").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(feature = "gpu")]
 #[test]
 #[ignore = "needs a GPU"]

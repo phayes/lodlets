@@ -50,6 +50,18 @@ To see a far mesh, draw many copies:
 cargo run --release --example model -- --grow --copies 16 --far 0.3
 ```
 
+## Install the command
+
+The `lodlets` command bakes models and opens Studio. Install it with Rust's `cargo`, from any folder:
+
+```sh
+cargo install --locked --git https://github.com/phayes/lodlets lodlets_cli
+```
+
+To leave out Studio and everything that needs a GPU, add `--no-default-features`. The command can then
+only bake. To use the same version as your project, add `--rev` with that commit. In a checkout of
+this repository, use `cargo install --locked --path tools/model_bake` instead.
+
 ## LODlets Studio
 
 Open a single `.glb`, `.gltf` or `.lodlets` with **Open**, drag it into the window or
@@ -60,9 +72,7 @@ cargo run --release --example model -- --save target/sample
 cargo run --locked -p lodlets_cli -- studio target/sample/bush.glb
 ```
 
-To install the command, use `cargo install --locked --path tools/model_bake`.
-For the batch baker alone, add `--no-default-features`. Studio bakes on a CPU
-worker and uses the GPU for the preview.
+Studio bakes on a CPU worker and uses the GPU for the preview.
 
 1. **Inspect the original.** The left panel opens with **Parts** grouped **By Material**.
    You can also group by object, mesh, explicit part name or rule.
@@ -385,6 +395,18 @@ about 1,300 times that size, divided by the part's `switch_scale`. These distanc
 | 5 cm | 65 m |
 | 10 cm | 130 m |
 
+For another image height, field of view or quality, work it out like this:
+
+```text
+halfway = finest × (image height ÷ 2) ÷ tan(vertical field of view ÷ 2) ÷ (switch_scale × voxel_switch)
+```
+
+- `voxel_switch` comes from the [quality](#choose-a-quality). It's 1 for `MAX` and 2 for the other presets.
+- For a [shared set](#draw-whole-trees-as-voxels), use the set's own `finest` and `switch_scale`.
+- If the app draws the model larger or smaller, multiply the result by that scale.
+- The distance is to the nearest point of the box around the part, not to its middle.
+- The change is gradual. It starts at about 0.8 times this distance and ends at about 1.3 times.
+
 Many small triangles are slow to draw at a middle distance. If a model is slow there, add a
 finer size. Drawing one pine at three times its height took 5.6 ms with voxels from 2.5 cm
 and 20 ms with voxels from 5 cm, on an M1 Max at 1920×1080. Each finer size needs roughly
@@ -395,19 +417,24 @@ largest voxels.
 
 ### 4. Bake it
 
-First list the model's size and names, and check that every part has the rule you expect:
+[Install the command](#install-the-command), then list the model's size and names:
 
 ```sh
-cargo run --release -p lodlets_cli -- bake pine.glb --dry-run
+lodlets bake pine.glb --dry-run
 ```
 
-Objects, meshes and materials whose names differ only in the number at the end share a line, with a
-pattern such as `Leaf.*` that you can use as a key.
+Each line ends with the rule that the names on it get, and the name or property that chose it. Check
+that every rule is the one you expect. Rules that apply to nothing are listed at the end. The size
+"across" is the longest side of the box around the largest placement on the line.
+
+Copies of one mesh share a line if they get the same rule. If their object names differ only in the
+number at the end, the line can show a pattern such as `Leaf.*`. You can use it as a key, because it
+matches nothing on the other lines. Without a safe pattern, the line lists the names, or the first few.
 
 Then bake one model, or a folder of them:
 
 ```sh
-cargo run --release -p lodlets_cli -- bake models/
+lodlets bake models/
 ```
 
 This writes `pine.lodlets` beside `pine.glb`. Models that haven't changed are skipped.

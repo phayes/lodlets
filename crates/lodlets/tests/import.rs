@@ -629,6 +629,19 @@ fn maps_that_disagree_are_rejected() {
 }
 
 #[test]
+fn unused_scenes_are_reported() {
+    let bytes = square(|scene| {
+        scene["scene"] = json!(1);
+        scene["scenes"] = json!([{"nodes": []}, {"name": "Shown\n", "nodes": [0]}, {"nodes": []}]);
+    });
+    let model = import(&bytes).unwrap();
+    assert_eq!(model.scene.placements.len(), 2);
+    let expected = r#"using only scene "Shown\n" (1) and ignoring 2 more in the file"#;
+    assert_eq!(model.warnings, [expected]);
+    assert!(import(&square(|_| {})).unwrap().warnings.is_empty());
+}
+
+#[test]
 fn ignored_features_are_listed() {
     let bytes = square(|scene| {
         let red = json!({"specularColorFactor": [1, 0, 0]});

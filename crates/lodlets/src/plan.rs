@@ -1,4 +1,6 @@
 //! Matches parts to settings and divides a model into parts.
+mod listing;
+
 use crate::voxels::bake::Source;
 use crate::{
     Material, ModelConfig, ModelScene, Policy, SourceModel, Use, VoxelMaterial, model::label,
@@ -94,7 +96,7 @@ impl ModelPlan {
             let matched = rules.resolve(scene, id);
             if let Assignment::Missing { value, origin } = matched {
                 anyhow::bail!(
-                    "{} specifies bake_part \"{value}\" ({origin}), which isn't in the settings",
+                    "{} specifies bake_part {value:?} ({origin}), which isn't in the settings",
                     label("object", placement.node, placement.node_name.as_deref())
                 );
             }
@@ -293,8 +295,8 @@ fn approximations(material: &Material, far: bool) -> Vec<&'static str> {
 impl Part {
     pub(crate) fn label(&self) -> String {
         match (&self.set, &self.part_name) {
-            (Some(set), _) => format!("shared voxels \"{set}\""),
-            (None, Some(part_name)) => format!("part \"{part_name}\""),
+            (Some(set), _) => format!("shared voxels {set:?}"),
+            (None, Some(part_name)) => format!("part {part_name:?}"),
             (None, None) => "part without a rule".into(),
         }
     }

@@ -11,17 +11,19 @@ const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const DOCS: &str = "https://github.com/phayes/lodlets/blob/master/";
 /// Custom properties you can set on a glTF model and mention in a skill.
 const PROPERTIES: [&str; 2] = ["bake_part", "bake_color"];
+/// Sample filenames allowed in skills. Recipe filenames are checked separately.
+const EXAMPLES: [&str; 3] = ["pine.glb", "pine.tuning.md", "tries/00.lodlets"];
 
 /// Lists the problems found in the Markdown text of one skill.
 fn problems(text: &str) -> Vec<String> {
     let mut found = vec![];
     let mut prose = String::new();
 
-    // Write each YAML example as a complete recipe and each shell command on its own line.
+    // Check each YAML block as a complete recipe and each nonblank shell line as one command.
     let mut blocks = text.split("```");
     prose += blocks.next().unwrap();
     while let Some(block) = blocks.next() {
-        let (language, body) = block.split_once('\n').unwrap();
+        let (language, body) = block.split_once('\n').unwrap_or((block, ""));
         match language.trim() {
             "yaml" => {
                 if let Err(error) = ModelConfig::from_yaml(body) {
@@ -34,22 +36,28 @@ fn problems(text: &str) -> Vec<String> {
             }
             other => found.push(format!("a block in an unchecked language, \"{other}\"")),
         }
-        prose += blocks.next().expect("a block never ends");
+        match blocks.next() {
+            Some(text) => prose += text,
+            None => found.push("a block never ends".into()),
+        }
     }
 
-    // Backticks mark names to check. Look for underscores and long options
-    // in the remaining text to catch names the author forgot to mark.
-    for (i, span) in prose.split('`').enumerate() {
-        if i % 2 == 1 {
-            found.extend(name(span).err());
-            continue;
+    // Look for context only in the same paragraph or table row as the name.
+    let rows = prose.replace("\n|", "\n\n|");
+    for paragraph in rows.split("\n\n") {
+        // Check names inside backticks. Flag unquoted names like `keep_area` and `--dry-run`.
+        for (i, span) in paragraph.split('`').enumerate() {
+            if i % 2 == 1 {
+                found.extend(name(span, paragraph).err());
+                continue;
+            }
+            let links = span.split("](").skip(1);
+            found.extend(links.filter_map(|l| link(l.split(')').next().unwrap()).err()));
+            let words = span.split(|c: char| c.is_whitespace() || "()[]|,".contains(c));
+            let words = words.filter(|w| !w.contains("://") && !w.trim_matches('-').is_empty());
+            let bare = words.filter(|w| w.contains('_') || w.starts_with("--"));
+            found.extend(bare.map(|w| format!("{w} needs backticks")));
         }
-        let links = span.split("](").skip(1);
-        found.extend(links.filter_map(|l| link(l.split(')').next().unwrap()).err()));
-        let words = span.split(|c: char| c.is_whitespace() || "()[]|,".contains(c));
-        let words = words.filter(|w| !w.contains("://") && !w.trim_matches('-').is_empty());
-        let bare = words.filter(|w| w.contains('_') || w.starts_with("--"));
-        found.extend(bare.map(|w| format!("{w} needs backticks")));
     }
     found
 }
@@ -63,8 +71,10 @@ fn command(line: &str) -> Result<(), String> {
     }
 }
 
-/// Checks inline code such as `--dry-run`, `keep_area` or `opaque: false`.
-fn name(span: &str) -> Result<(), String> {
+/// Checks the text between backticks against known commands, settings and names.
+/// Pass the surrounding paragraph or table row so the check can recognize words
+/// such as `preset` in “the `solid` preset”.
+fn name(span: &str, paragraph: &str) -> Result<(), String> {
     let known = if let Some(option) = span.strip_prefix("--") {
         let command = Command::command();
         command
@@ -78,17 +88,20 @@ fn name(span: &str) -> Result<(), String> {
             ModelConfig::from_yaml(&format!("{before}{{ {span} }}{after}")).is_ok()
         })
     } else {
-        let quality = format!("{:?}", ViewQuality::MAX);
+        let quality = format!("{:?}", ViewQuality::MAX).contains(&format!(" {span}:"));
+        let preset = ModelConfig::from_yaml(&format!("defaults: {{ preset: {span} }}")).is_ok();
         let folder = Path::new(ROOT).join("skills").join(span);
-        let file = [".yml", ".md", ".glb", ".gltf", ".lodlets"]
-            .iter()
-            .any(|end| span.ends_with(end));
+        let recipe = span == "lodrecipe.yml"
+            || span
+                .strip_suffix(".lodrecipe.yml")
+                .is_some_and(|model| !model.is_empty());
         span == "lodlets"
             || PROPERTIES.contains(&span)
+            || EXAMPLES.contains(&span)
             || settings().contains(span)
-            || ModelConfig::from_yaml(&format!("defaults: {{ preset: {span} }}")).is_ok()
-            || quality.contains(&format!(" {span}:"))
-            || file
+            || (preset && paragraph.contains("preset"))
+            || (quality && paragraph.contains("quality"))
+            || recipe
             || folder.join("SKILL.md").is_file()
             || (span.ends_with('/') && Path::new(ROOT).join(span).is_dir())
     };
@@ -110,13 +123,20 @@ fn sections() -> impl Iterator<Item = (&'static str, &'static str)> {
     .into_iter()
 }
 
-/// Collects setting names from the reference recipe, including `preset` and `split`
-/// from commented examples.
+/// Lists setting names from the reference recipe, including the commented examples
+/// for `preset` and `split`.
 fn settings() -> BTreeSet<String> {
     fn collect(value: &Value, keys: &mut BTreeSet<String>) {
         for (key, value) in value.as_mapping().into_iter().flatten() {
-            keys.extend(key.as_str().map(str::to_owned));
-            collect(value, keys);
+            let key = key.as_str().unwrap();
+            keys.insert(key.into());
+            if ["parts", "materials", "shared_voxlets"].contains(&key) {
+                // Skip user-defined names and collect the settings inside each rule.
+                let named = value.as_mapping().into_iter().flatten();
+                named.for_each(|(_, rule)| collect(rule, keys));
+            } else {
+                collect(value, keys);
+            }
         }
     }
     let text = include_str!("../../../docs/recipes/reference.yml");
@@ -151,8 +171,12 @@ fn link(url: &str) -> Result<(), String> {
 fn skills_name_only_what_exists() {
     let folders = fs::read_dir(Path::new(ROOT).join("skills")).unwrap();
     let mut count = 0;
-    for folder in folders {
-        let path = folder.unwrap().path().join("SKILL.md");
+    for folder in folders.map(|entry| entry.unwrap().path()) {
+        // Only folders under `skills/` need a `SKILL.md` file.
+        if !folder.is_dir() {
+            continue;
+        }
+        let path = folder.join("SKILL.md");
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(problems(&text), [""; 0], "{}", path.display());
         count += 1;
@@ -164,7 +188,9 @@ fn skills_name_only_what_exists() {
 fn invented_names_are_found() {
     for good in [
         "Raise `keep_area` or set `opaque: false`.",
-        "Use `solid`, `voxel_switch` and `--dry-run`.",
+        "Use the `solid` preset and `--dry-run`.",
+        "| Slow | The app's quality, such as `voxel_switch` |",
+        "Save `lodrecipe.yml` or `oak.lodrecipe.yml` beside `pine.glb`.",
         "```yaml\ndefaults: { preset: solid }\n```",
     ] {
         assert_eq!(problems(good), [""; 0], "{good}");
@@ -175,6 +201,20 @@ fn invented_names_are_found() {
         "Set `keep_leaves: 1`.",
         "Set `density: fluffy`.",
         "Use the `shrub` preset.",
+        // Example names such as `Window_Glow` are specific to the reference recipe.
+        "Raise `whole`.",
+        "Raise `Everything_*`.",
+        "Raise `Window_Glow`.",
+        // Identify presets and quality settings in the same paragraph or table row.
+        "Raise `foliage` for the leaves.",
+        "Raise `voxel_switch` for the leaves.",
+        "| Slow | The app's quality |\n| Bare | Raise `voxel_switch` |",
+        "Set `voxel_switch: 2`.",
+        // These filenames fit neither the recipe naming rules nor the list of sample files.
+        "Write `recipe.yml`.",
+        "Write `pine.recipe.yml`.",
+        "Read `notes.md`.",
+        "```yaml\ndefaults: { preset: solid }\n",
         "Use `--quick`.",
         "Pass --dry-run.",
         "Run `lodlets polish pine.glb`.",

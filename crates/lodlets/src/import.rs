@@ -250,6 +250,14 @@ impl SourceModel {
         let materials = model.read_materials(materials, folder, &buffers, config, visit)?;
         model.read_surfaces(&buffers, &objects, &meshes, &materials)?;
         model.note_ignored(&raw);
+        let others = document.scenes().count() - 1;
+        if others > 0 {
+            let used = used_scene(&document)?;
+            let used = label("scene", used.index(), used.name());
+            model.warnings.push(format!(
+                "using only {used} and ignoring {others} more in the file"
+            ));
+        }
         ensure!(
             !model.scene.placements.is_empty(),
             "the scene has no triangles"
@@ -495,6 +503,7 @@ impl SourceModel {
             .iter()
             .filter(|n| !known.contains(&n.as_str()))
         {
+            let name = name.escape_debug();
             self.warnings.push(format!("ignoring the {name} extension"));
         }
     }
@@ -762,13 +771,19 @@ pub(crate) fn used_images(document: &Document, bytes: &[u8]) -> Result<BTreeSet<
     Ok(images.collect())
 }
 
-/// Visits the default scene (or the first) with parents before children and siblings
-/// in file order. Rejects repeated nodes and unsupported mesh transforms.
-fn objects(document: &Document, raw: &Raw) -> Result<Vec<Object>> {
-    let scene = document
+/// Selects the default scene, falling back to the first scene in the file.
+/// Returns an error if the file contains no scenes.
+fn used_scene(document: &Document) -> Result<gltf::Scene<'_>> {
+    document
         .default_scene()
         .or_else(|| document.scenes().next())
-        .context("the file has no scene")?;
+        .context("the file has no scene")
+}
+
+/// Collects mesh objects in the selected scene, including transforms inherited from parents.
+/// Rejects repeated nodes, skinning, shape keys and invalid or flattened transforms.
+fn objects(document: &Document, raw: &Raw) -> Result<Vec<Object>> {
+    let scene = used_scene(document)?;
     let mut found = vec![];
     let mut seen = vec![false; raw.nodes.len()];
     let mut stack: Vec<_> = scene.nodes().map(|n| (n, DAffine3::IDENTITY)).collect();

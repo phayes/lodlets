@@ -1,7 +1,6 @@
 //! A model in memory, independent of where it came from.
 use crate::voxels::bake::{Mesh, Wrap};
-use glam::{BVec3, Mat4, Vec3, Vec4};
-use indexmap::IndexMap;
+use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 /// Decoded pixels, four bytes each, from the top row down.
@@ -154,7 +153,8 @@ impl Material {
 
     /// Returns an error if a number is out of range.
     pub fn check(&self) -> anyhow::Result<()> {
-        let name = self.name.as_deref().unwrap_or("without a name");
+        let name = self.name.as_ref();
+        let name = name.map_or("without a name".into(), |name| format!("{name:?}"));
         let color = Vec4::ZERO.cmple(self.color) & self.color.cmple(Vec4::ONE);
         anyhow::ensure!(
             color.all() && self.normal_scale.is_finite(),
@@ -237,128 +237,6 @@ pub struct ModelScene {
     pub placements: Vec<Placement>,
 }
 
-impl ModelScene {
-    /// Shows the model's dimensions and the object, mesh and material names you can
-    /// use in a recipe to apply settings to specific parts of the model.
-    ///
-    /// The summary groups numbered objects and meshes with the same material and
-    /// part assignment. For example, `Leaf.001` and `Leaf.002` may appear as `Leaf.*`.
-    /// In a recipe, `*` matches any ending, including letters.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a placement refers to a missing surface or that surface refers to
-    /// a missing material.
-    pub fn describe(&self) -> String {
-        let mut groups = IndexMap::<_, Group>::new();
-        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for placement in &self.placements {
-            let surface = &self.surfaces[placement.surface];
-            let material = &self.materials[surface.material];
-            let explicit = placement.node_part.as_ref().or(surface.part_name.as_ref());
-            let explicit = explicit.or(surface.mesh_part.as_ref());
-            let explicit = explicit.or(material.part_name.as_ref());
-
-            // After rotation, any corner of the box could set its outer limits
-            // along an axis, so measure all eight in scene coordinates.
-            let (mut from, mut to) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for corner in 0..8 {
-                let upper = BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
-                let point = Vec3::select(upper, surface.bounds.1, surface.bounds.0);
-                let point = placement.transform.transform_point3(point);
-                (from, to) = (from.min(point), to.max(point));
-            }
-            (low, high) = (low.min(from), high.max(to));
-
-            let object = placement.node_name.as_deref();
-            let mesh = surface.name.as_deref();
-            let key = (stem(object), stem(mesh), surface.material, explicit);
-            let group = groups.entry(key).or_insert_with(|| Group {
-                object: Names::new(object),
-                mesh: Names::new(mesh),
-                placements: 0,
-                triangles: 0,
-                largest: 0.,
-            });
-            group.object.add(object);
-            group.mesh.add(mesh);
-            group.placements += 1;
-            group.triangles += u64::from(surface.triangles);
-            group.largest = group.largest.max((to - from).max_element());
-        }
-        if groups.is_empty() {
-            return "  no triangles\n".into();
-        }
-
-        let size = high - low;
-        let mut text = format!("  size: {:.3} x {:.3} x {:.3}\n", size.x, size.y, size.z);
-        for ((_, _, material, explicit), group) in groups {
-            let material = &self.materials[material];
-            let sides = if material.double_sided { "two" } else { "one" };
-            let holes = material.cutoff.map_or("", |_| ", with cutouts");
-            let explicit = explicit.map_or(String::new(), |p| format!("  bake_part \"{p}\""));
-            text += &format!(
-                "  object {}  mesh {}  material {} ({sides}-sided{holes}){explicit}  \
-                 {} placements up to {:.3} wide  {} triangles\n",
-                group.object,
-                group.mesh,
-                Names::new(material.name.as_deref()),
-                group.placements,
-                group.largest,
-                group.triangles,
-            );
-        }
-        text
-    }
-}
-
-/// Names, counts and size for one row of the model summary.
-struct Group<'a> {
-    object: Names<'a>,
-    mesh: Names<'a>,
-    placements: usize,
-    triangles: u64,
-    /// Greatest width, height or depth of any single copy in the group.
-    largest: f32,
-}
-
-/// Tracks whether to show the original name or a pattern for numbered copies.
-struct Names<'a> {
-    first: Option<&'a str>,
-    several: bool,
-}
-
-impl<'a> Names<'a> {
-    fn new(first: Option<&'a str>) -> Self {
-        Self {
-            first,
-            several: false,
-        }
-    }
-
-    fn add(&mut self, name: Option<&str>) {
-        self.several |= name != self.first;
-    }
-}
-
-impl std::fmt::Display for Names<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.first {
-            None => f.write_str("without a name"),
-            Some(_) if self.several => {
-                let stem = glob::Pattern::escape(stem(self.first).unwrap());
-                write!(f, "\"{stem}*\"")
-            }
-            Some(name) => write!(f, "\"{name}\""),
-        }
-    }
-}
-
-/// Drops trailing digits for grouping, so `Leaf.001` and `Leaf.002` both yield `Leaf.`.
-fn stem(name: Option<&str>) -> Option<&str> {
-    name.map(|name| name.trim_end_matches(|c: char| c.is_ascii_digit()))
-}
-
 /// A model with its triangles and images in ordinary memory.
 #[derive(Default)]
 pub struct SourceModel {
@@ -382,10 +260,11 @@ pub fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {
     )
 }
 
-/// Describes part of a file for messages, such as `object "Pine" (3)`.
+/// Formats a file entry for messages, such as `object "Pine" (3)`.
+/// Pass `None` for an unnamed entry to get `object 3`. Special characters in names are escaped.
 pub fn label(kind: &str, index: usize, name: Option<&str>) -> String {
     match name {
-        Some(name) => format!("{kind} \"{name}\" ({index})"),
+        Some(name) => format!("{kind} {name:?} ({index})"),
         None => format!("{kind} {index}"),
     }
 }
@@ -396,50 +275,4 @@ impl Image {
         let opacity = self.rgba.iter_mut().skip(3).step_by(4);
         opacity.for_each(|a| *a = 255);
     }
-}
-
-#[test]
-fn descriptions_list_names_and_size() {
-    let surface = |name: &str, material| Surface {
-        name: Some(name.into()),
-        part_name: None,
-        mesh_part: None,
-        material,
-        vertex_colors: false,
-        triangles: 2,
-        bounds: (Vec3::ZERO, Vec3::new(1., 2., 0.)),
-    };
-    let placement = |surface, x, name: Option<&str>| Placement {
-        surface,
-        transform: Mat4::from_translation(Vec3::X * x),
-        color: None,
-        node: 0,
-        node_name: name.map(str::to_owned),
-        node_part: None,
-    };
-    let leaves = Material {
-        name: Some("Green".into()),
-        part_name: Some("Crown".into()),
-        double_sided: true,
-        cutoff: Some(0.5),
-        ..Default::default()
-    };
-    let scene = ModelScene {
-        materials: vec![leaves, Material::default()],
-        surfaces: vec![surface("Leaf", 0), surface("Trunk", 1)],
-        placements: vec![
-            placement(0, 0., Some("Leaf.001")),
-            placement(1, 1., None),
-            placement(0, 4., Some("Leaf.002")),
-        ],
-    };
-    assert_eq!(
-        scene.describe(),
-        "  size: 5.000 x 2.000 x 0.000
-  object \"Leaf.*\"  mesh \"Leaf\"  material \"Green\" (two-sided, with cutouts)  \
-         bake_part \"Crown\"  2 placements up to 2.000 wide  4 triangles
-  object without a name  mesh \"Trunk\"  material without a name (one-sided)  \
-         1 placements up to 2.000 wide  2 triangles\n"
-    );
-    assert_eq!(ModelScene::default().describe(), "  no triangles\n");
 }

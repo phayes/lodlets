@@ -75,8 +75,8 @@ struct Bake {
     /// Override per-model settings with one YAML file for all inputs.
     #[arg(short, long)]
     config: Option<PathBuf>,
-    /// Show the model's size and the names of its objects, meshes and materials.
-    /// Preview each part's rules and the output path without baking or writing files.
+    /// Show the model's size and which rules match its object, mesh and material names.
+    /// Preview the parts and output path without baking or writing files.
     #[arg(long)]
     dry_run: bool,
     /// Rebuild even up-to-date models.
@@ -226,12 +226,16 @@ fn bake(args: &Bake, job: &Job, shared: Option<&ModelConfig>, _batch: &mut Batch
 
     let model = SourceModel::load(&job.model, &config)?;
     if args.dry_run {
-        print!("{}", model.scene.describe());
+        print!("{}", config.rules().describe(&model.scene));
     }
+    let warn = |warnings: &[String]| {
+        for warning in warnings {
+            eprintln!("  warning: {warning}");
+        }
+    };
+    warn(&model.warnings);
     let plan = ModelPlan::new(&model.scene, &config)?;
-    for warning in model.warnings.iter().chain(&plan.warnings(&model.scene)) {
-        eprintln!("  warning: {warning}");
-    }
+    warn(&plan.warnings(&model.scene));
     if args.dry_run {
         print!("{}", plan.describe(&model.scene));
         let state = if current { ", which is up to date" } else { "" };
