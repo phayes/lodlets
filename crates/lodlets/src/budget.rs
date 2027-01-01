@@ -411,6 +411,13 @@ impl Memory {
         limit.saturating_sub(others.saturating_sub(self.lighting.unused))
     }
 
+    /// Returns the bytes left in `limit` after reserving space for active lighting effects and
+    /// the `pinned` bytes of model data that must stay loaded. Draw lists, stored shadows, distant
+    /// meshes and extra model detail share the remainder.
+    pub fn working(self, limit: u64, pinned: u64) -> u64 {
+        limit.saturating_sub(pinned.saturating_add(self.lighting.needed()))
+    }
+
     /// Bytes above `limit`, or zero if the total fits.
     pub fn over(self, limit: u64) -> u64 {
         self.total().saturating_sub(limit)
@@ -910,6 +917,8 @@ mod tests {
         assert_eq!([m.for_models(155), m.over(155)], [100, 0]);
         // With 50 bytes of lighting and a 40-byte limit, no room remains for models.
         assert_eq!([m.for_models(40), m.over(40)], [0, 115]);
+        // Reserve 50 bytes for lighting and 20 for models. A budget below 70 leaves nothing.
+        assert_eq!([m.working(155, 20), m.working(60, 20)], [85, 0]);
 
         // The total stays the same, but models can reclaim 32 bytes from lighting.
         let m = Memory {
@@ -920,6 +929,6 @@ mod tests {
             ..m
         };
         assert_eq!((m.total(), m.lighting.needed()), (155, 18));
-        assert_eq!(m.for_models(155), 132);
+        assert_eq!([m.for_models(155), m.working(155, 20)], [132, 117]);
     }
 }

@@ -186,8 +186,8 @@ pub(super) fn load(
     // Update far groups only after checking which members finished loading.
     next.pinned_bytes = models.shared.loader.pinned_bytes();
     next.memory.lighting = lights.memory();
-    let fixed = next.pinned_bytes + next.memory.lighting.needed();
-    let available = budget.memory_bytes.map(|n| n.saturating_sub(fixed));
+    let working = |limit| next.memory.working(limit, next.pinned_bytes);
+    let available = budget.memory_bytes.map(working);
     models.renderer.set_working_memory(available);
     if let Some(pipelines) = models.shared.loader.pipelines() {
         let mut update = Update {
@@ -288,7 +288,9 @@ pub(super) fn load(
         models.chunks = None;
     }
 
-    // Keep lighting data for quick reuse unless the total exceeds the budget.
+    // Keep unused lighting data for reuse while it fits. If draw lists grow later in this frame,
+    // the extra memory counts only in the next frame. The total can exceed the budget for one
+    // frame.
     let unused = next.memory.lighting.unused > 0;
     if unused && budget.memory_bytes.is_some_and(|n| next.memory.over(n) > 0) {
         lights.release_unused();

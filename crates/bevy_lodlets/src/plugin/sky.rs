@@ -1,6 +1,6 @@
 //! Camera-local visibility for deferred sky, point and directional lighting.
 use super::*;
-use bevy::pbr::deferred::deferred_lighting;
+use bevy::pbr::deferred::{SkipDeferredLighting, deferred_lighting};
 use lodlets_wgpu::{
     buffer::whole,
     lighting::{LIGHT_GRID, LightGrid, LightScene},
@@ -192,6 +192,7 @@ type LitCamera<'a> = (
     Option<&'a MainPassResolutionOverride>,
     Has<bevy::core_pipeline::prepass::DepthPrepass>,
     Has<bevy::core_pipeline::prepass::DeferredPrepass>,
+    Has<SkipDeferredLighting>,
 );
 
 /// Updates lighting for active cameras and frees data for cameras that no longer use it.
@@ -205,12 +206,16 @@ fn prepare(mut views: ResMut<Views>, cameras: Query<LitCamera>, device: Res<Rend
     all.warnings.retain(|id, _| live.contains(id));
     all.failed.retain(|id| live.contains(id));
 
-    for (view, lighting, msaa, resolution, depth, deferred) in &cameras {
-        let needs = if *msaa == Msaa::Off && depth && deferred {
+    for (view, lighting, msaa, resolution, depth, deferred, custom) in &cameras {
+        let mut needs = if *msaa == Msaa::Off && depth && deferred {
             Needs::new(view, lighting, view.main_pass_viewport(resolution))
         } else {
             default()
         };
+        if custom {
+            // Sun shadows darken the result of Bevy's lighting pass, which this camera skips.
+            needs.sun = None;
+        }
         let id = view.retained_view_entity;
         if let Err(error) = all.fit(device.wgpu_device(), id, lighting, needs) {
             if all.failed.insert(id) {

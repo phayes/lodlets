@@ -20,7 +20,8 @@ use bevy::{
 /// Ray shadows for a deferred HDR camera's first directional light. Set
 /// `direction` toward the light and `near` to its last cascade's far bound.
 /// Both distances are positive view depths. Keep `near` below 92% of
-/// `far` and `far` within the grid.
+/// `far` and `far` within the grid. Cameras with `SkipDeferredLighting` skip Bevy's deferred
+/// lighting pass, so `LodSun` has no effect on them.
 #[derive(Debug, Clone, Copy)]
 pub struct LodSun {
     pub direction: Vec3,

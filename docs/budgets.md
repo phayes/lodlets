@@ -16,6 +16,8 @@ The readout shows the measured GPU work and quality step when timing is active,
 and the estimated working set in MiB. **Lighting** is the part for
 [sky occlusion and voxel shadows](#lighting). **Room for detail** is the most that
 streamed models can use. If the working set can't fit, **over budget** says by how much.
+**Selection rounds** go up when a small memory budget shortens the draw lists. Many
+rounds make a frame slower.
 
 ## How does detail recover?
 
@@ -168,11 +170,13 @@ Keep enough room for full lists if speed matters.
 A list's payload counts visible entries and indices across selection rounds
 for the last camera. It excludes intermediate candidates. The same storage
 can be used for many rounds, so payload can exceed capacity. With a small
-allowance, shortening the lists increases the number of rounds. The index list
-never gets less than 4 MiB and the selection lists 2 MiB each, even if that
-exceeds the target, because the GPU can stop responding with too many rounds. Index
-storage can run out, in which case the renderer draws directly. A single
-placement still has to fit. Occupied voxel boxes keep their full allocation.
+allowance, shortening the lists increases the number of rounds. This costs speed,
+and with too many rounds the GPU can stop responding. To lower that risk, the
+smallest sizes that LODlets picks from a memory target are 4 MiB for the index
+list and 2 MiB for a selection list, even if they exceed the target. This doesn't
+rule the problem out: the sizes were only tried on an M1 Max, and an app can
+still set `list_bytes` lower. Index storage can run out, in which case the
+renderer draws directly. A single placement still has to fit. Occupied voxel boxes keep their full allocation.
 The check example compares the rendered result even with a one-byte target.
 
 The memory counter covers model buffers including streamed triangles,
@@ -199,8 +203,12 @@ detail to load. Each camera with `LodLighting` has its own copy of everything be
 
 - **Turning an effect off keeps its memory while there is room,** so that comparing
   images doesn't allocate it again and again. `unused` says how much that is. Models can
-  use that space: once the total exceeds the budget, all unused lighting is freed. Without
-  a budget it stays until the camera or its `LodLighting` goes away.
+  use that space: all unused lighting is freed if the total exceeds the budget when a frame
+  loads its models. Draw lists can grow after that, so the total can stay over the budget
+  until the next frame. Without a budget, unused lighting stays until the camera or its
+  `LodLighting` goes away.
+- **Sun shadows need Bevy's deferred lighting pass.** A camera with `SkipDeferredLighting`
+  doesn't draw them or set memory aside for them.
 - **Images of another size are freed** when the viewport changes, even if they are unused.
 - **Lighting is never turned off to save memory.** If lighting, draw lists and the base
   levels of models need more than the budget, the scene is still drawn, with less detail.

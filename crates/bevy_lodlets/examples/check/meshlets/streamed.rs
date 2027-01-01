@@ -14,12 +14,12 @@ mod file;
 const POSE: [Transform; 1] = [Transform::IDENTITY];
 
 /// Saves a model and opens the file again, without its finer voxels.
-fn save(baker: &ModelBaker, model: &GpuModel) -> Result<Arc<File>> {
+pub(super) fn save(baker: &ModelBaker, model: &GpuModel) -> Result<Arc<File>> {
     let bytes = baker.read(model, [7; 16])?.to_bytes()?;
     Ok(File::new(bytes))
 }
 
-fn add(check: &mut Check, file: &Arc<File>) -> Result<Handle<LodModelAsset>> {
+pub(super) fn add(check: &mut Check, file: &Arc<File>) -> Result<Handle<LodModelAsset>> {
     let model = ModelFile::open(file.clone());
     Ok(check.add(bevy::tasks::block_on(model)?))
 }
@@ -40,7 +40,7 @@ fn covered(image: &Pixels) -> usize {
 }
 
 /// Spawns a model that stays in place.
-fn spawn(check: &mut Check, asset: &Handle<LodModelAsset>, mode: HandoffMode) -> Entity {
+pub(super) fn spawn(check: &mut Check, asset: &Handle<LodModelAsset>, mode: HandoffMode) -> Entity {
     let mut model = LodModel::new(asset.clone());
     (model.seed, model.mode) = (Some(5), mode);
     check.app.world_mut().spawn(model).id()

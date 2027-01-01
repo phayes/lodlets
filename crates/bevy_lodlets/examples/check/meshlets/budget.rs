@@ -1,7 +1,8 @@
 //! Checks how lighting and models share the GPU memory budget and verifies that
 //! freeing unused lighting data leaves the test image unchanged.
 use super::*;
-use bevy_lodlets::{LodBudget, LodLightMemory, LodLighting, LodPointLight, LodSun};
+use bevy::{pbr::deferred::SkipDeferredLighting, render::sync_world::RenderEntity};
+use bevy_lodlets::{LodBudget, LodLightMemory, LodLightStats, LodLighting, LodPointLight, LodSun};
 use lodlets::{
     lighting::{Field, LightCopy, Sample},
     voxels::Grid,
@@ -143,10 +144,6 @@ fn expect(check: &Check, title: &str, expected: LodLightMemory) -> Result<()> {
     let stats = check.stats();
     let own = stats.memory.lighting;
     ensure!(own == expected, "{title}: {own:?}, not {expected:?}");
-    if let Some(limit) = stats.memory_limit {
-        let over = stats.memory.total().saturating_sub(limit);
-        ensure!(stats.memory.over(limit) == over, "{title}: wrong shortfall");
-    }
     Ok(())
 }
 
@@ -277,6 +274,131 @@ fn changes(check: &mut Check, scene: &Arc<LightScene>) -> Result<()> {
     Ok(())
 }
 
+/// Checks that skipping Bevy's deferred lighting disables sun shadows while sky lighting and point
+/// lights still work.
+fn custom_lighting(check: &mut Check, scene: &Arc<LightScene>) -> Result<()> {
+    limit(check, None);
+    let size = UVec2::new(641, 361);
+    let view = camera(check, size);
+    let skip = |check: &mut Check, skip: bool| {
+        let camera = check.app.world().get::<RenderEntity>(view).unwrap().id();
+        let render = check.app.sub_app_mut(RenderApp).world_mut();
+        let mut camera = render.entity_mut(camera);
+        if skip {
+            camera.insert(SkipDeferredLighting);
+        } else {
+            camera.remove::<SkipDeferredLighting>();
+        }
+    };
+    // Report which effects ran last frame, in order of sky lighting, point lights and sun shadows.
+    let passes = |check: &Check| {
+        let render = check.app.sub_app(RenderApp).world();
+        let stats = render.resource::<LodLightStats>();
+        [stats.gathering, stats.point_ready, stats.sun_ready]
+    };
+    let mut all = BOTH.lighting(scene);
+    all.points.push(LodPointLight {
+        position: Vec3::Z * 3.,
+        power: Vec3::ONE,
+        radius: 6.,
+    });
+    light(check, &[view], &all);
+    run(check, 3)?;
+    expect(check, "Bevy's lighting", BOTH.bytes(size))?;
+    ensure!(passes(check) == [true; 3], "{:?}", passes(check));
+
+    // Keep the unused shadow image for reuse while it fits in the budget.
+    skip(check, true);
+    run(check, 3)?;
+    let mut idle = BOTH.bytes(size);
+    idle.unused = idle.shadows;
+    expect(check, "custom lighting", idle)?;
+    ensure!(passes(check) == [true, true, false], "{:?}", passes(check));
+
+    // Tighten the budget to check that only active effects keep their data.
+    limit(check, Some(1));
+    run(check, 2)?;
+    expect(check, "custom lighting, no room", SKY.bytes(size))?;
+    all.sky = 0.;
+    light(check, &[view], &all);
+    run(check, 2)?;
+    let mut points = SKY.bytes(size);
+    (points.probes, points.scratch) = (0, 0);
+    expect(check, "custom lighting, point lights", points)?;
+    ensure!(passes(check) == [false, true, false], "{:?}", passes(check));
+    light(check, &[view], &SUN.lighting(scene));
+    run(check, 2)?;
+    expect(check, "custom lighting, only the sun", default())?;
+
+    // Restoring Bevy's lighting pass should bring back sun shadows.
+    skip(check, false);
+    run(check, 3)?;
+    expect(check, "Bevy's lighting again", SUN.bytes(size))?;
+    ensure!(passes(check) == [false, false, true], "{:?}", passes(check));
+    check.app.world_mut().despawn(view);
+    run(check, 2)
+}
+
+/// Checks that a streamed model loses detail to make room for sky lighting and regains it when sky
+/// lighting turns off.
+fn detail(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Result<()> {
+    limit(check, None);
+    let model = rock(12, false).bake_with(baker, &joined::settings("voxlets"))?;
+    let asset = streamed::add(check, &streamed::save(baker, &model)?)?;
+    drop(model);
+    check.look(&joined::away(shots().remove(1), 1.3));
+    let entity = streamed::spawn(check, &asset, HandoffMode::Voxels);
+
+    // Measure memory use at full detail with lighting off. Use a generous budget so draw lists are
+    // still subject to a limit.
+    limit(check, Some(64 * MIB));
+    check.wait()?;
+    check.stream()?;
+    let stats = check.stats();
+    let (fine, pinned) = (stats.resident_bytes, stats.pinned_bytes);
+    let others = stats.memory.total() - fine;
+    let lighting = SKY.bytes(UVec2::splat(SIDE));
+    ensure!(
+        fine > pinned && lighting.total() > fine - pinned,
+        "the model needs detail that is smaller than lighting: {stats:?}"
+    );
+
+    // Allow room for all extra detail with lighting off and half its bytes with lighting on.
+    let budget = others + pinned + lighting.total() + (fine - pinned) / 2;
+    limit(check, Some(budget));
+    let view = check.camera;
+    for effects in [NEITHER, SKY, NEITHER, SKY, NEITHER] {
+        light(check, &[view], &effects.lighting(scene));
+        if effects == NEITHER {
+            check.stream()?;
+        } else {
+            run(check, 30)?;
+        }
+        let stats = check.stats();
+        let (used, total) = (stats.resident_bytes, stats.memory.total());
+        ensure!(total <= budget, "{effects:?}: {total} of {budget} bytes");
+        if effects == NEITHER {
+            ensure!(used == fine, "detail is missing: {used} of {fine} bytes");
+            expect(check, "no lighting", default())?;
+        } else {
+            ensure!(
+                used < fine && stats.streaming.coarse_parts > 0,
+                "lighting took nothing from the model: {stats:?}"
+            );
+            expect(check, "lighting", lighting)?;
+        }
+    }
+    println!(
+        "  {} of {fine} model bytes are detail, next to {} for lighting",
+        fine - pinned,
+        lighting.total()
+    );
+    let world = check.app.world_mut();
+    world.entity_mut(view).remove::<LodLighting>();
+    world.despawn(entity);
+    Ok(())
+}
+
 /// Compares each combination of effects with its reference image under two budgets.
 fn images(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Result<()> {
     limit(check, None);
@@ -347,6 +469,8 @@ pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let scene = slab()?;
     totals(check, &scene)?;
     changes(check, &scene)?;
+    custom_lighting(check, &scene)?;
+    detail(check, baker, &scene)?;
     images(check, baker, &scene)?;
     limit(check, None);
     run(check, 2)?;

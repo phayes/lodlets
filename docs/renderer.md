@@ -441,9 +441,9 @@ camera motion. Pass `None` for the scene to use a fixed reverse depth of 0.01.
 `Timing::sharpen_step` gives the fractional step used by `Timing::quality`.
 Use `Timing::pressure()` for a continuous value from zero to one.
 
-For memory, subtract pinned model bytes and the lighting in use from the target
-with saturating arithmetic and call `Renderer::set_working_memory` before preparing
-views. Give far groups a share of that space. Subtract caches, lists, auxiliary
+For memory, `lodlets::budget::Memory::working` subtracts pinned model bytes and the
+lighting in use from the target. Pass the result to `Renderer::set_working_memory`
+before preparing views. Give far groups a share of that space. Subtract caches, lists, auxiliary
 buffers, far meshes and lighting from the original target before calling the
 loader's update. `lodlets::budget::Memory::for_models` does this arithmetic.
 Create lighting for the frame first, so that its bytes are known.
