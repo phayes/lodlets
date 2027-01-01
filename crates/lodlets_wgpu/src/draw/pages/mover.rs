@@ -29,6 +29,24 @@ impl PageBuffer {
     }
 }
 
+/// Temporary space for pages on their way to another place in the same buffer.
+struct Scratch {
+    buffer: PageBuffer,
+    /// Counts the buffer as temporary memory.
+    moving: Reserved,
+    /// The queue that runs all copies from and to this buffer.
+    queue: w::Queue,
+}
+
+impl Scratch {
+    /// Gives up the buffer, but keeps counting it until the GPU has finished all work submitted so
+    /// far.
+    fn retire(self) {
+        let counts = (self.buffer.held, self.moving);
+        self.queue.on_submitted_work_done(move || drop(counts));
+    }
+}
+
 /// Schedules page moves for all models that share a memory budget.
 pub(crate) struct Mover {
     /// Total bytes in page buffers, including spare space and temporary buffers.
@@ -38,7 +56,7 @@ pub(crate) struct Mover {
     /// Bytes in replacements being filled and old buffers still in use by the GPU.
     replacing: Memory,
     /// Shared workspace for moving pages within a buffer.
-    scratch: Option<(PageBuffer, Reserved)>,
+    scratch: Option<Scratch>,
     /// First model in line for a larger buffer.
     claim: Option<u64>,
     /// Start the next update at or above this model ID, wrapping to the lowest ID if needed.
@@ -98,15 +116,10 @@ impl Mover {
             watch.cpu("load: copy pages", work.copying);
             watch.cpu("load: publish pages", work.publishing);
         }
-        let packed = work.packed;
-
-        // Keep counting scratch space while earlier GPU commands may still use it.
-        if !packed && let Some((buffer, reserved)) = self.scratch.take() {
-            let counts = (buffer.held, reserved);
-            match models.first() {
-                Some((model, _)) => model.queue().on_submitted_work_done(move || drop(counts)),
-                None => drop(counts),
-            }
+        if !work.packed
+            && let Some(scratch) = self.scratch.take()
+        {
+            scratch.retire();
         }
         used
     }
@@ -266,17 +279,17 @@ impl<'a> Work<'a> {
     /// next model can reuse it.
     pub fn scratch(&mut self, device: &w::Device, queue: &w::Queue, bytes: u64) -> w::Buffer {
         self.packed = true;
-        let old = self.mover.scratch.take_if(|(b, _)| b.raw.size() < bytes);
-        if let Some((buffer, reserved)) = old {
-            let used = (buffer.held, reserved);
-            queue.on_submitted_work_done(move || drop(used));
+        let current = &mut self.mover.scratch;
+        if let Some(small) = current.take_if(|own| own.buffer.raw.size() < bytes) {
+            small.retire();
         }
-        if self.mover.scratch.is_none() {
-            let buffer = PageBuffer::new(device, bytes, &self.mover.allocated);
-            self.peak = self.peak.max(self.mover.allocated.bytes());
-            self.mover.scratch = Some((buffer, self.mover.moving.reserve(bytes)));
-        }
-        let (buffer, _) = self.mover.scratch.as_ref().expect("allocated above");
-        buffer.raw.clone()
+        let scratch = current.get_or_insert_with(|| Scratch {
+            buffer: PageBuffer::new(device, bytes, &self.mover.allocated),
+            moving: self.mover.moving.reserve(bytes),
+            queue: queue.clone(),
+        });
+        let raw = scratch.buffer.raw.clone();
+        self.peak = self.peak.max(self.mover.allocated.bytes());
+        raw
     }
 }

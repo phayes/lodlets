@@ -5,7 +5,7 @@ use crate::{
     bake::GpuBaker,
     draw::{
         DrawModel, Loader, Residency, Source, StreamStats, Streaming, ViewId, Wants,
-        pages::{self, Geometry, Mover},
+        pages::{self, Geometry, Mover, Used},
     },
     voxels::draw::{Memory, Want},
 };
@@ -254,24 +254,47 @@ impl Bed {
 
     fn flush_with(&mut self, most: u64) -> u64 {
         let before = self.stats.moved_bytes;
-        let allocated = self.loader.streamer.page_buffers();
-        let start = allocated.bytes();
-        let models = self.models.iter().zip(&self.expected);
-        let models = models.map(|(m, &bytes)| (m.geometry.clone().unwrap(), bytes));
-        let mut models: Vec<_> = models.collect();
-        let used = self
-            .mover
-            .update(&mut self.stats, (most, self.room), &mut models, None);
+        let used = self.update(most);
         assert!(used.done <= most, "too much work in one update");
         let moved = self.stats.moved_bytes - before;
         assert!(moved <= most);
 
         // After the GPU finishes, only current and temporary buffers should remain.
-        assert!(used.peak >= start.max(allocated.bytes()));
-        self.device.poll(w::PollType::wait_indefinitely()).unwrap();
-        let sizes: u64 = models.iter().map(|(g, _)| g.size()).sum();
-        assert_eq!(allocated.bytes(), sizes + self.moving.bytes());
+        self.wait();
+        let sizes = (0..self.models.len()).map(|i| self.geometry_of(i).size());
+        let allocated = self.loader.streamer.page_buffers().bytes();
+        assert_eq!(allocated, sizes.sum::<u64>() + self.moving.bytes());
         moved
+    }
+
+    /// Runs one update without waiting for the GPU. Memory that the GPU may still use stays counted
+    /// until the next call to [`Self::wait`].
+    fn update(&mut self, most: u64) -> Used {
+        let allocated = self.loader.streamer.page_buffers();
+        let start = allocated.bytes();
+        let models = self.models.iter().zip(&self.expected);
+        let models = models.map(|(m, &bytes)| (m.geometry.clone().unwrap(), bytes));
+        let mut models: Vec<_> = models.collect();
+        let limits = (most, self.room);
+        let used = self
+            .mover
+            .update(&mut self.stats, limits, &mut models, None);
+        assert!(used.peak >= start.max(allocated.bytes()));
+        used
+    }
+
+    /// Waits until the GPU has finished everything so far.
+    fn wait(&self) {
+        self.device.poll(w::PollType::wait_indefinitely()).unwrap();
+    }
+
+    /// Removes a model that nothing else uses.
+    fn remove(&mut self, model: usize) {
+        self.expected.remove(model);
+        let model = Arc::into_inner(self.models.remove(model)).expect("the last reference");
+        let geometry = model.geometry.as_ref().map(Arc::downgrade).unwrap();
+        drop(model);
+        assert_eq!(geometry.strong_count(), 0);
     }
 
     /// Waits for any resize to finish, then checks the page data and temporary memory count.
@@ -657,6 +680,146 @@ fn replacement_buffers_wait_for_each_other() {
     assert_eq!(bed.stats.buffers_grown, 3);
 }
 
+/// Small buffers can grow together, as long as all replacements fit 8 MiB and the free memory.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn small_replacement_buffers_can_overlap() {
+    const TOGETHER: u64 = 8 << 20;
+    let full = Bed::new(None).full();
+    let most = (TOGETHER / full) as usize;
+    assert!(most > 2);
+    let mut bed = Bed::with(None, most + 2);
+    for (room, allowed) in [(0, 1), (2 * full, 2), (u64::MAX, most)] {
+        // Ask for everything at once, and copy slowly enough to let all of them start.
+        bed.room = room;
+        let low = bed.expected[0];
+        bed.expected.fill(full);
+        let mut together = 0;
+        for _ in 0..2 * bed.models.len() {
+            bed.flush_with(1024);
+            together = together.max(bed.resizing());
+            assert!(bed.moving.bytes() <= (allowed as u64 * full).max(full));
+        }
+        assert_eq!(together, allowed, "with {room} free bytes");
+
+        // Without demand, all of them stop.
+        bed.expected.fill(low);
+        for _ in 0..20 {
+            bed.flush();
+        }
+        assert_eq!((bed.resizing(), bed.moving.bytes()), (0, 0));
+    }
+    assert_eq!(bed.stats.buffers_grown, 0);
+}
+
+/// Pages that are larger than the limit for one update still move, one at a time.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn a_page_larger_than_the_limit_moves_alone() {
+    const SMALL: u64 = 64;
+    let limit = (Bed::new(None).full() / 2).next_multiple_of(256);
+    let mut bed = Bed::new(Some(limit));
+    let pages = bed.pages();
+    assert!(pages.iter().all(|&page| bed.bytes(page) > SMALL));
+
+    // Fill the buffer, then remove every third page to scatter the free space.
+    let mut loaded = vec![];
+    for &page in &pages {
+        if bed.expected() + bed.bytes(page) <= limit {
+            bed.load(page);
+            loaded.push(page);
+        }
+    }
+    bed.finish();
+    for &page in loaded.iter().step_by(3) {
+        bed.evict(page);
+    }
+
+    // Load others until one has to wait for a larger gap.
+    let other = pages.iter().filter(|page| !loaded.contains(page));
+    let waiting = other.copied().find(|&page| {
+        bed.expected[0] += bed.bytes(page);
+        assert!(bed.expected() <= limit, "every page found a gap");
+        !bed.try_load(page)
+    });
+    let waiting = waiting.expect("a page has to wait");
+
+    // Nothing moves without a budget.
+    assert_eq!(bed.flush_with(0), 0);
+    assert!(!bed.try_load(waiting));
+
+    let mut moves = 0;
+    while !bed.try_load(waiting) {
+        let before = bed.stats.moved_bytes;
+        let done = bed.update(SMALL).done;
+        bed.wait();
+        bed.check();
+        assert_eq!(bed.stats.moved_bytes - before, done);
+        assert!(
+            pages.iter().any(|&page| bed.bytes(page) == done),
+            "{done} bytes aren't a single page"
+        );
+        moves += 1;
+        assert!(moves <= pages.len());
+    }
+    bed.flush();
+    bed.check();
+    assert!(moves > 0);
+}
+
+/// Removing a model during a resize must not hide its buffers while the GPU may still use them.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn a_removed_model_counts_until_the_gpu_is_done() {
+    let mut bed = Bed::with(None, 2);
+    let full = bed.full();
+    bed.room = 0;
+    bed.expected[0] = full;
+    bed.update(MOST);
+    assert_eq!(bed.geometry().growing(), Some(true));
+    bed.remove(0);
+    assert_eq!(bed.moving.bytes(), full);
+
+    // The other model has to wait for its own replacement until then.
+    bed.expected[0] = full;
+    bed.update(MOST);
+    assert_eq!(bed.geometry().growing(), None);
+    bed.wait();
+    assert_eq!(bed.moving.bytes(), 0);
+    bed.flush();
+    assert_eq!(bed.geometry().growing(), Some(true));
+}
+
+/// The workspace for packing must stay counted too, even if no model is left.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn packing_space_counts_until_the_gpu_is_done() {
+    let mut bed = Bed::new(None);
+    bed.load_all();
+    for (i, page) in bed.pages().into_iter().enumerate() {
+        if i % 8 != 7 {
+            bed.evict(page);
+        }
+    }
+
+    // After a long pause, the remaining pages move together before the buffer shrinks.
+    let mut updates = 0;
+    while bed.moving.bytes() == 0 {
+        bed.wait();
+        bed.update(MOST / 4);
+        updates += 1;
+        assert!(updates < LONG, "no page ever moves");
+    }
+    assert_eq!(bed.geometry().growing(), None);
+    let scratch = bed.moving.bytes();
+    bed.remove(0);
+    bed.update(MOST);
+    assert_eq!(bed.moving.bytes(), scratch);
+    bed.wait();
+    assert_eq!(bed.moving.bytes(), 0);
+    assert_eq!(bed.loader.streamer.page_buffers().bytes(), 0);
+}
+
 /// Rapid changes in demand should cancel unnecessary growth and keep at most one replacement active
 /// when there is no spare memory.
 #[test]
@@ -919,5 +1082,93 @@ fn waiting_pages_do_not_stop_other_models_from_reading() {
         update(all().chain([want(1, page, 2)]).collect());
         updates += 1;
         assert!(updates < 20 * LONG, "the first model never finishes");
+    }
+}
+
+/// Pages that are ready before a coarser page has room must leave read slots available to other
+/// models too.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn pages_that_wait_for_a_coarser_page_leave_read_slots_to_others() {
+    let bed = Bed::with(None, 2);
+    let pages = &bed.geometry().pages;
+
+    // Find a page that at least two others need, with no other page missing for them.
+    let children = |page: usize| -> Vec<usize> {
+        let all = bed.pages().into_iter();
+        all.filter(|&i| pages[i].parents.iter().all(|&own| own <= page))
+            .filter(|&i| pages[i].parents.contains(&page))
+            .collect()
+    };
+    let coarse = bed.pages().into_iter().find(|&i| children(i).len() > 1);
+    let coarse = coarse.expect("a page that two others need");
+    let finer = children(coarse);
+    let before: Vec<_> = bed.pages().into_iter().filter(|&i| i < coarse).collect();
+
+    let settings = Streaming {
+        jobs: finer.len(),
+        // Fill the larger buffer very slowly, so that the coarser page has to wait for long.
+        upload_bytes: 256,
+        ..Default::default()
+    };
+    let want = |model: usize, page: usize, rank: usize| Want {
+        model: bed.models[model].coarse.id(),
+        part: bed.geometry_of(model).feedback.first + page,
+        level: rank,
+    };
+    let mut wants = Wants::default();
+    let mut update = |list: Vec<Want>| {
+        wants.replace(ViewId([1, 0, 0]), list);
+        let stats = bed.loader.update(&bed.device, &mut wants, &settings);
+        bed.wait();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        stats
+    };
+    let loaded = |model: usize, page: usize| bed.geometry_of(model).loaded()[page];
+
+    // Load everything that the coarser page needs itself.
+    let mut updates = 0;
+    while !before.iter().all(|&page| loaded(0, page)) || bed.geometry().growing().is_some() {
+        update(before.iter().map(|&page| want(0, page, 1)).collect());
+        updates += 1;
+        assert!(updates < LONG, "the first pages never arrive");
+    }
+
+    // Read the finer pages while the coarser one waits for a larger buffer.
+    let all = || {
+        let pages = before.iter().chain([&coarse]).chain(&finer);
+        pages.map(|&page| want(0, page, 1))
+    };
+    let mut updates = 0;
+    loop {
+        let stats = update(all().collect());
+        if stats.jobs >= settings.jobs && stats.compressed_bytes == 0 {
+            break;
+        }
+        updates += 1;
+        assert!(updates < LONG, "the finer pages are never read");
+    }
+    update(all().collect());
+    assert!(!loaded(0, coarse));
+    assert_eq!(bed.geometry().growing(), Some(true));
+
+    // Another model's page has to arrive before that buffer is ready.
+    let page = bed.pages()[0];
+    while !loaded(1, page) {
+        update(all().chain([want(1, page, 2)]).collect());
+        assert_eq!(
+            bed.geometry().growing(),
+            Some(true),
+            "waiting pages took all read slots"
+        );
+    }
+    assert!(!loaded(0, coarse));
+
+    // The waiting pages arrive in the end.
+    let mut updates = 0;
+    while !finer.iter().all(|&page| loaded(0, page)) {
+        update(all().chain([want(1, page, 2)]).collect());
+        updates += 1;
+        assert!(updates < 10 * LONG, "the finer pages never arrive");
     }
 }

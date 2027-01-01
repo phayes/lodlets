@@ -16,6 +16,8 @@ use lodlets::file::{
     meshlets::{Meshlet, MeshletGroup},
 };
 pub(crate) use mover::Mover;
+#[cfg(test)]
+pub(crate) use mover::Used;
 use mover::{PageBuffer, Temporary, Work};
 use space::{Goal, Move, Space};
 use std::sync::{
@@ -349,9 +351,6 @@ impl Geometry {
         result.flush(&mut Work::new(&mut mover, &mut stats, (0, 0)), pinned);
         Ok(result)
     }
-    fn queue(&self) -> &w::Queue {
-        &self.appearance.queue
-    }
     pub(super) fn version(&self) -> u64 {
         self.version.load(Ordering::Relaxed)
     }
@@ -587,7 +586,8 @@ impl Geometry {
     }
 
     /// Uses the remaining budget to copy data and clear unused space in the replacement buffer.
-    /// Returns `true` only on the update that switches to it.
+    /// Returns `true` only on the update that switches to it. Call this only while the budget is
+    /// [open](Work::open).
     fn fill(&self, arena: &mut Arena, work: &mut Work, encoder: &mut w::CommandEncoder) -> bool {
         let Some(next) = &mut arena.next else {
             return false;
@@ -596,7 +596,6 @@ impl Geometry {
         let (from, to) = (&arena.buffer.raw, &next.buffer.raw);
 
         // First refresh any ranges overwritten by new arrivals.
-        let repeats = !next.stale.is_empty();
         let mut left = vec![];
         for (start, end) in join(std::mem::take(&mut next.stale)) {
             let bytes = work.take_some(end - start);
@@ -625,10 +624,11 @@ impl Geometry {
         }
         next.ready = end;
         // Pause arrivals if refreshing earlier bytes left no budget to advance.
-        next.late = repeats && end == start && start < size;
-        if end < size || !next.stale.is_empty() {
+        next.late = end == start;
+        if end < size {
             return false;
         }
+        debug_assert!(next.stale.is_empty(), "refreshed before the last new byte");
 
         // Keep counting the old buffer while earlier frames may still read it.
         let next = arena.next.take().expect("checked above");
@@ -761,6 +761,19 @@ impl Geometry {
                 let q = &self.appearance.queue;
                 list.own().update_meshlets(q, first, &data);
             }
+        }
+    }
+}
+
+impl Drop for Geometry {
+    fn drop(&mut self) {
+        // Keep counting an unfinished replacement while the GPU may still copy into it.
+        let arena = self.current.get_mut();
+        let next = arena.unwrap_or_else(PoisonError::into_inner).next.take();
+        if let Some(next) = next {
+            let counts = (next.buffer.held, next.temporary);
+            let queue = &self.appearance.queue;
+            queue.on_submitted_work_done(move || drop(counts));
         }
     }
 }

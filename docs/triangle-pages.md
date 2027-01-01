@@ -30,7 +30,8 @@ and fast camera jumps. Models whose geometry fits one page load it inline.
 In-memory bakes and complete file reads also keep their triangle buffers.
 A streamed model uses one buffer plus a block directory. Moving
 pages updates meshlet offsets and the directory without rounding positions
-again. Incoming data uses the smallest free gap that fits. The per-model buffer
+again. A new page uses the smallest free gap that fits. One that comes back
+[can get its old place again](#how-pages-move). The per-model buffer
 must fit one storage binding. If the entire model exceeds the binding limit,
 the streamer normally leaves one eighth of the available space for turnover.
 Such a model cannot reach full residency on that device. See
@@ -63,7 +64,9 @@ can't hold up the others. Waiting pages don't use up
 `LodStreaming::jobs`, so other models can go on reading.
 
 A page that was dropped and comes back gets its old place again if that is
-still free. Pages can then leave and return in any order without moves.
+still free. Pages can then leave and return in any order without moves. Once
+pages have moved within a buffer, its old places are forgotten, and pages that
+come back use the smallest gap that fits.
 
 - **Growing:** Once the wanted pages would fill more than seven eighths of the
   buffer, a new one is filled in the background. It has 50% to spare, up to

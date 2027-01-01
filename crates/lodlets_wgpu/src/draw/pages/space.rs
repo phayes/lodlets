@@ -377,18 +377,42 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (state >> 33) % most
         };
+        // Together, these pages need about twice the space, so they come and go many times.
+        let sizes = [(); 64].map(|_| 4 * (1 + random(60)));
         let mut space = Space::new(16, 4096);
         let mut places = BTreeMap::new();
-        for page in 0..20_000 {
-            let bytes = 4 * (1 + random(60));
-            if random(2) == 0 && !places.is_empty() {
-                let index = random(places.len() as u64) as usize;
-                let (&old, &(at, _)) = places.iter().nth(index).unwrap();
-                places.remove(&old);
+        let mut homes = BTreeMap::new();
+        let (mut returned, mut moved, mut resized) = (0, 0, 0);
+        for _ in 0..20_000 {
+            if random(20) == 0 {
+                let size = (2048 + 4 * random(1024)).max(space.end());
+                space.resize(size);
+                resized += 1;
+                check(&space);
+            }
+            let page = random(64) as usize;
+            let bytes = sizes[page];
+            if let Some((at, _)) = places.remove(&page) {
                 space.remove(at);
-            } else if let Some(at) = space.place(page, bytes) {
+                homes.insert(page, at);
+                check(&space);
+                continue;
+            }
+
+            // A page that comes back must get its old place if nothing is in the way.
+            let home = homes.remove(&page).filter(|&home| {
+                let mut others = places.values();
+                home + bytes <= space.size()
+                    && others.all(|&(at, other)| at + other <= home || home + bytes <= at)
+            });
+            if let Some(at) = space.place(page, bytes) {
+                if let Some(home) = home {
+                    assert_eq!(at, home);
+                    returned += 1;
+                }
                 places.insert(page, (at, bytes));
             } else if space.size() - space.used() >= bytes {
+                assert_eq!(home, None);
                 // Even moving one page per step must eventually join enough gaps for this page.
                 let mut tries = 0;
                 let at = loop {
@@ -397,6 +421,9 @@ mod tests {
                     for own in space.slide(Goal::Gap(bytes), one) {
                         let old = places.insert(own.page, (own.to, own.bytes));
                         assert_eq!(old, Some((own.from, own.bytes)));
+                        // Moves make the space forget all old places.
+                        homes.clear();
+                        moved += 1;
                     }
                     if let Some(at) = space.place(page, bytes) {
                         break at;
@@ -413,5 +440,9 @@ mod tests {
                 .map(|(&at, &(page, bytes))| (page, (at, bytes)));
             assert_eq!(listed.collect::<BTreeMap<_, _>>(), places);
         }
+        assert!(
+            returned > 500 && moved > 500 && resized > 500,
+            "{returned} returned, {moved} moved, {resized} resized"
+        );
     }
 }
