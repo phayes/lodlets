@@ -85,7 +85,7 @@ fn baked() -> Vec<u8> {
     BYTES.get_or_init(bake).clone()
 }
 
-/// One or more copies of a model that share the limits for moving pages.
+/// Test models that share one budget for moving triangle pages.
 struct Bed {
     device: w::Device,
     models: Vec<Arc<DrawModel>>,
@@ -95,18 +95,18 @@ struct Bed {
     mover: Mover,
     moving: Memory,
     held: Memory,
-    /// For each model, the bytes needed for the directory and all loaded or requested pages,
-    /// including pinned pages.
+    /// Bytes each model needs for its directory and all loaded or requested pages, including pinned
+    /// pages.
     expected: Vec<u64>,
-    /// The model that the methods below use.
+    /// Index of the model selected for single-model operations.
     at: usize,
     /// Free bytes in the memory budget.
     room: u64,
 }
 
 impl Bed {
-    /// Creates a bed with one model. Set `most` to cap the size in bytes of a single storage
-    /// buffer binding. Pass `None` to use the normal device limit.
+    /// Loads one test model. Set `most` to request a storage buffer binding limit in bytes, or pass
+    /// `None` for the default.
     fn new(most: Option<u64>) -> Self {
         Self::with(most, 1)
     }
@@ -115,7 +115,7 @@ impl Bed {
         Self::open(baked(), most, count)
     }
 
-    /// Opens this model file `count` times.
+    /// Loads `count` independent models from the same file.
     fn open(bytes: Vec<u8>, most: Option<u64>, count: usize) -> Self {
         let options = w::InstanceDescriptor::new_without_display_handle_from_env();
         let instance = w::Instance::new(options);
@@ -181,13 +181,13 @@ impl Bed {
         self.expected[self.at]
     }
 
-    /// How many models have a replacement buffer that isn't in use yet.
+    /// Number of models currently growing or shrinking their buffers.
     fn resizing(&self) -> usize {
         let models = (0..self.models.len()).map(|i| self.geometry_of(i).growing());
         models.flatten().count()
     }
 
-    /// Bytes of the whole model with its directory.
+    /// Combined size of all pages and the directory in bytes.
     fn full(&self) -> u64 {
         let pages = self.pages().into_iter().map(|page| self.bytes(page));
         self.geometry().pinned + pages.sum::<u64>()
@@ -266,7 +266,7 @@ impl Bed {
         let moved = self.stats.moved_bytes - before;
         assert!(moved <= most);
 
-        // Every buffer counts once, whichever role it has.
+        // After the GPU finishes, only current and temporary buffers should remain.
         assert!(used.peak >= start.max(allocated.bytes()));
         self.device.poll(w::PollType::wait_indefinitely()).unwrap();
         let sizes: u64 = models.iter().map(|(g, _)| g.size()).sum();
@@ -506,7 +506,7 @@ fn pages_can_change_while_the_buffer_grows() {
     bed.flush();
     bed.check();
     assert_eq!(bed.geometry().growing(), Some(true));
-    // No buffer needs to be larger than the whole model.
+    // The replacement should hold exactly the full model, with no extra space.
     assert_eq!(bed.expected(), bed.full());
     assert_eq!(bed.moving.bytes(), bed.full());
 
@@ -544,7 +544,7 @@ fn pages_can_change_while_the_buffer_grows() {
     assert_eq!(bed.stats.buffers_grown, grown + 1);
 }
 
-/// Returns a repeatable source of random numbers below the given limit.
+/// Generates a repeatable sequence of random integers below the supplied limit.
 fn random() -> impl FnMut(usize) -> usize {
     let mut state = 11u64;
     move |most| {
@@ -555,8 +555,7 @@ fn random() -> impl FnMut(usize) -> usize {
     }
 }
 
-/// A model that keeps moving pages for a long time must leave part of every few updates to the
-/// others.
+/// While one model grows its buffer, the others must still get turns to move pages.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn a_busy_model_does_not_hold_up_the_others() {
@@ -565,8 +564,7 @@ fn a_busy_model_does_not_hold_up_the_others() {
     let pages = bed.pages();
     let capacity = bed.geometry().capacity + bed.geometry().pinned;
 
-    // Fill the buffers of two models up to the device's limit, with hardly any free space. Then
-    // most new pages fit no gap.
+    // Fill two buffers close to the device limit so new pages often need a larger gap.
     let most = limit - 1024;
     for at in 1..3 {
         bed.at = at;
@@ -578,8 +576,7 @@ fn a_busy_model_does_not_hold_up_the_others() {
         bed.finish();
     }
 
-    // The first model starts to fill a much larger buffer. Meanwhile, the others replace random
-    // pages and often have to move some to make room.
+    // Grow the first buffer while the other models swap random pages in and out.
     bed.at = 0;
     bed.expected[0] = capacity;
     let before = bed.stats;
@@ -628,7 +625,7 @@ fn a_busy_model_does_not_hold_up_the_others() {
     }
 }
 
-/// Large replacement buffers are filled one after another, and every model gets one in the end.
+/// With no spare memory, models must take turns growing their buffers and all must finish.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn replacement_buffers_wait_for_each_other() {
@@ -660,8 +657,8 @@ fn replacement_buffers_wait_for_each_other() {
     assert_eq!(bed.stats.buffers_grown, 3);
 }
 
-/// Requests that come and go quickly must not add up to more temporary memory, or keep a
-/// buffer growing that nobody needs anymore.
+/// Rapid changes in demand should cancel unnecessary growth and keep at most one replacement active
+/// when there is no spare memory.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn quick_changes_of_demand_keep_temporary_memory_small() {
@@ -669,7 +666,7 @@ fn quick_changes_of_demand_keep_temporary_memory_small() {
     let (full, low) = (bed.full(), bed.expected());
     bed.room = 0;
 
-    // Stop a larger buffer that is no longer needed.
+    // Dropping demand should pause copying immediately and eventually cancel growth.
     bed.expected[0] = full;
     bed.flush();
     assert_eq!(bed.geometry().growing(), Some(true));
@@ -682,7 +679,7 @@ fn quick_changes_of_demand_keep_temporary_memory_small() {
     assert_eq!(bed.stats.moved_bytes, moved);
     assert_eq!((bed.stats.buffers_grown, bed.moving.bytes()), (0, 0));
 
-    // Change the demand of a random model in almost every update.
+    // Vary demand and the copy budget to exercise repeated resize requests.
     let mut random = random();
     for _ in 0..600 {
         let at = random(4);
@@ -694,7 +691,7 @@ fn quick_changes_of_demand_keep_temporary_memory_small() {
         assert!(bed.moving.bytes() <= full);
     }
 
-    // All models still get what they need once demand is steady.
+    // Once demand settles, every model should be able to load all its pages.
     for at in 0..3 {
         bed.at = at;
         bed.expected[at] = low;
@@ -712,8 +709,8 @@ fn quick_changes_of_demand_keep_temporary_memory_small() {
     }
 }
 
-/// Pages that arrive where a replacement buffer was already filled count towards the limit,
-/// and can't keep that buffer from being finished.
+/// Copying updated pages again must count against the move budget without preventing the resize
+/// from finishing.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn arrivals_do_not_hold_up_a_replacement_buffer() {
@@ -727,7 +724,7 @@ fn arrivals_do_not_hold_up_a_replacement_buffer() {
     let before = bed.stats;
     bed.expected[0] = bed.full();
 
-    // Reload more bytes in every update than the limit allows to copy.
+    // Try to reload more data per update than the move budget can cover.
     let most = MOST / 2;
     let mut refused = 0;
     for updates in 0.. {
@@ -757,8 +754,7 @@ fn arrivals_do_not_hold_up_a_replacement_buffer() {
     bed.finish();
 }
 
-/// Demand that outgrows the smaller buffer stops the shrink, even if the old buffer would stay
-/// more than half empty. The next attempt waits for another long pause.
+/// If demand outgrows the planned replacement, cancel the shrink and restart the waiting period.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn a_shrink_stops_when_the_smaller_buffer_would_be_too_small() {
@@ -791,7 +787,7 @@ fn a_shrink_stops_when_the_smaller_buffer_would_be_too_small() {
     assert_eq!(bed.geometry().growing(), None);
     assert_eq!(bed.stats.buffers_shrunk, 0);
 
-    // The same demand can still use a smaller buffer, but not at once.
+    // The new demand still allows a smaller buffer after another waiting period.
     assert!(wait(&mut bed) > 100);
     bed.finish();
     assert_eq!(bed.stats.buffers_shrunk, 1);
@@ -805,9 +801,8 @@ fn a_shrink_stops_when_the_smaller_buffer_would_be_too_small() {
     );
 }
 
-/// Reports the CPU time of an update in which one small page arrives or leaves, for a small
-/// model and for the `.lodlets` file named by `LODLETS_PAGE_MODEL`, if that is set. Run this
-/// in release mode on a quiet machine.
+/// Measures CPU time for a single page arrival, an eviction and an idle update. Run in release mode
+/// on a quiet machine. Set `LODLETS_PAGE_MODEL` to benchmark an additional `.lodlets` file.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn report_the_cost_of_one_small_arrival() {
@@ -824,7 +819,7 @@ fn report_the_cost_of_one_small_arrival() {
         bed.flush_with(MUCH);
         bed.check();
 
-        // No other page needs this one, so it can come and go by itself.
+        // Choose a page with no dependants so only one page changes.
         let all = &bed.geometry().pages;
         let needed = |i| all.iter().any(|page| page.parents.contains(&i));
         let pages = bed.pages().into_iter().filter(|&i| !needed(i));
@@ -865,14 +860,14 @@ fn report_the_cost_of_one_small_arrival() {
     }
 }
 
-/// Pages that wait for a larger buffer must leave room for the reads of other models.
+/// A model waiting for a larger buffer must leave read slots available to other models.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn waiting_pages_do_not_stop_other_models_from_reading() {
     let bed = Bed::with(None, 2);
     let settings = Streaming {
         jobs: 2,
-        // Fill the larger buffer slowly, so that there is time for other reads meanwhile.
+        // Keep the resize in progress long enough to test reads for another model.
         upload_bytes: 2 << 10,
         ..Default::default()
     };
@@ -889,7 +884,7 @@ fn waiting_pages_do_not_stop_other_models_from_reading() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     };
 
-    // Let the first model want everything until its pages wait for a larger buffer.
+    // Request every page of the first model until loading stalls during growth.
     let all = || bed.pages().into_iter().map(|page| want(0, page, 1));
     let loaded = |model: usize| {
         let flags = bed.geometry_of(model).loaded();
@@ -905,7 +900,8 @@ fn waiting_pages_do_not_stop_other_models_from_reading() {
     }
     assert_eq!(bed.geometry_of(0).growing(), Some(true));
 
-    // One page of the second model is less urgent than all of them, and still arrives.
+    // The second model's lower-priority page should arrive before the first buffer finishes
+    // growing.
     let pages = &bed.geometry_of(1).pages;
     let alone = |&page: &usize| pages[page].parents.iter().all(|&i| pages[i].pinned);
     let page = bed.pages().into_iter().filter(alone);
@@ -918,7 +914,7 @@ fn waiting_pages_do_not_stop_other_models_from_reading() {
     }
     eprintln!("arrived after {updates} updates");
 
-    // In the end, both models have everything that they want.
+    // Keep requesting both models until the first finishes loading.
     while loaded(0) < bed.geometry_of(0).pages.len() {
         update(all().chain([want(1, page, 2)]).collect());
         updates += 1;

@@ -1,4 +1,4 @@
-//! Shares the cost of moving triangle pages fairly between all models.
+//! Models take turns moving triangle pages within a shared budget each update.
 use super::{Geometry, page_buffer};
 use crate::voxels::{
     draw::{Memory, Reserved},
@@ -10,13 +10,13 @@ use std::{
 };
 use wgpu as w;
 
-/// Most bytes of replacement buffers that can exist together. A larger one has to be alone.
+/// Combined byte limit for overlapping replacements. Larger replacements run one at a time.
 const TOGETHER: u64 = 8 << 20;
 
-/// A buffer for triangle pages that counts towards the total of all page buffers.
+/// A triangle page buffer and its memory reservation.
 pub(super) struct PageBuffer {
     pub raw: w::Buffer,
-    /// Keep this until the GPU no longer uses the buffer.
+    /// Keep counting these bytes until the GPU finishes using the buffer.
     pub held: Reserved,
 }
 
@@ -29,25 +29,24 @@ impl PageBuffer {
     }
 }
 
-/// Moves the triangle pages of any number of models. Keep one for all models that share a
-/// memory budget.
+/// Schedules page moves for all models that share a memory budget.
 pub(crate) struct Mover {
-    /// Bytes of all triangle page buffers, including temporary ones.
+    /// Total bytes in page buffers, including spare space and temporary buffers.
     allocated: Memory,
-    /// Bytes of temporary buffers.
+    /// Bytes used by temporary buffers for packing and resizing.
     moving: Memory,
-    /// Bytes of buffers that are being filled, and of replaced ones that the GPU still uses.
+    /// Bytes in replacements being filled and old buffers still in use by the GPU.
     replacing: Memory,
-    /// Holds pages on their way to another place in the same buffer.
+    /// Shared workspace for moving pages within a buffer.
     scratch: Option<(PageBuffer, Reserved)>,
-    /// The model that gets the next replacement buffer, if one had to wait.
+    /// First model in line for a larger buffer.
     claim: Option<u64>,
-    /// The first model with at least this ID goes first in the next update.
+    /// Start the next update at or above this model ID, wrapping to the lowest ID if needed.
     turn: u64,
 }
 
 impl Mover {
-    /// Pass where to count all triangle page buffers and the temporary ones among them.
+    /// Tracks all page buffers in `allocated` and the temporary subset in `moving`.
     pub fn new(allocated: Memory, moving: Memory) -> Self {
         Self {
             allocated,
@@ -59,14 +58,12 @@ impl Mover {
         }
     }
 
-    /// Publishes the arrivals and evictions of all models and continues their moves. Call this
-    /// once per update, before preparing any camera. Pass all models, each with the bytes of
-    /// its directory and of all pages that are loaded or requested.
+    /// Applies uploads and evictions and advances page moves before any camera is prepared. Call
+    /// once per update with every model and its expected size in bytes, including the directory and
+    /// all loaded or requested pages.
     ///
-    /// `most` limits the bytes to move and clear. Zero stops all moves. `room` is the number of
-    /// free bytes in the memory budget.
-    ///
-    /// Adds moved bytes and changes of buffers to `stats`.
+    /// `most` limits bytes moved or cleared across all models. Zero pauses both. `room` is the
+    /// remaining memory budget in bytes. Records bytes moved and buffer changes in `stats`.
     pub fn update(
         &mut self,
         stats: &mut Stats,
@@ -74,7 +71,7 @@ impl Mover {
         models: &mut [(Arc<Geometry>, u64)],
         watch: Option<&dyn Watch>,
     ) -> Used {
-        // Take turns, so that one busy model can't use up the budget in every update.
+        // Rotate the starting model so a busy model cannot use the entire budget every time.
         let id = |model: &(Arc<Geometry>, u64)| model.0.feedback.id;
         models.sort_unstable_by_key(id);
         let first = models.partition_point(|model| id(model) < self.turn);
@@ -103,7 +100,7 @@ impl Mover {
         }
         let packed = work.packed;
 
-        // The GPU can still use the scratch buffer for everything that was submitted so far.
+        // Keep counting scratch space while earlier GPU commands may still use it.
         if !packed && let Some((buffer, reserved)) = self.scratch.take() {
             let counts = (buffer.held, reserved);
             match models.first() {
@@ -115,45 +112,47 @@ impl Mover {
     }
 }
 
-/// What one update of a [`Mover`] needed.
+/// Page buffer memory and work recorded for one update.
 pub(crate) struct Used {
-    /// Most bytes of triangle page buffers that existed at any time.
+    /// Peak bytes allocated to triangle page buffers during this update.
     pub peak: u64,
-    /// Bytes moved and cleared. Stays within the limit, except for a single larger page.
+    /// Bytes moved or cleared. A single page can exceed a nonzero limit.
     #[cfg_attr(not(test), expect(dead_code))]
     pub done: u64,
 }
 
-/// What is left of the limits for one update.
+/// Tracks the shared budget, memory use and timings for one update.
 pub(super) struct Work<'a> {
     mover: &'a mut Mover,
     pub stats: &'a mut Stats,
     /// Free bytes in the memory budget.
     pub room: u64,
-    /// Most bytes to move and clear. Zero stops both.
+    /// Byte limit for moves and clears. Zero pauses both.
     most: u64,
     /// Bytes moved and cleared so far.
     done: u64,
-    /// Most bytes of page buffers so far.
+    /// Peak page buffer allocation in bytes so far.
     peak: u64,
-    /// Whether any model used the scratch buffer.
+    /// Whether any model used scratch space this update.
     packed: bool,
     pub watch: Option<&'a dyn Watch>,
-    /// CPU time for recording and submitting copies, and for telling shaders about them.
+    /// CPU time spent on copies and on updating drawing data, tracked separately.
     copying: Duration,
     publishing: Duration,
-    /// When the last of these steps ended.
+    /// Start of the current timing interval.
     last: Instant,
 }
 
-/// Memory counts for a buffer that isn't the one being drawn, until the GPU is done with it.
+/// Counts a replacement or retired buffer against both temporary memory and the replacement limit
+/// until dropped.
 pub(super) struct Temporary {
     _moving: Reserved,
     _replacing: Reserved,
 }
 
 impl<'a> Work<'a> {
-    /// Pass the most bytes to move and the free bytes in the memory budget.
+    /// Starts an update with a byte limit for moves and clears (`most`) and available memory in
+    /// bytes (`room`).
     pub fn new(mover: &'a mut Mover, stats: &'a mut Stats, (most, room): (u64, u64)) -> Self {
         Self {
             peak: mover.allocated.bytes(),
@@ -170,13 +169,13 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Counts the CPU time since the last step as copying.
+    /// Adds the elapsed CPU time to the cost of preparing and submitting copies.
     pub fn copied(&mut self) {
         let time = self.lap();
         self.copying += time;
     }
 
-    /// Counts the CPU time since the last step as publishing.
+    /// Adds the elapsed CPU time to the cost of updating the data used for drawing.
     pub fn published(&mut self) {
         let time = self.lap();
         self.publishing += time;
@@ -187,15 +186,15 @@ impl<'a> Work<'a> {
         now - std::mem::replace(&mut self.last, now)
     }
 
-    /// Tells a benchmark that the commands of a step are complete.
+    /// Lets the benchmark record a GPU timestamp at this point in the command sequence.
     pub fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
         if let Some(watch) = self.watch {
             watch.gpu(encoder, done);
         }
     }
 
-    /// Charges a whole page and returns `true` if the move can proceed. With a nonzero budget,
-    /// the first move may exceed the limit so even a large page can make progress.
+    /// Reserves the full page size if the move can proceed. A nonzero budget allows one oversized
+    /// page as the first move so it never has to wait for a higher limit.
     pub fn take(&mut self, bytes: u64) -> bool {
         let fits = self.most > 0 && (self.done == 0 || self.done + bytes <= self.most);
         if fits {
@@ -204,8 +203,8 @@ impl<'a> Work<'a> {
         fits
     }
 
-    /// Pass a multiple of four bytes. Returns and charges the portion that fits, rounded down
-    /// to a whole number of 32-bit words.
+    /// Reserves and returns as many of the requested bytes as fit in the remaining budget. Request
+    /// a multiple of four bytes.
     pub fn take_some(&mut self, bytes: u64) -> u64 {
         let left = self.most.saturating_sub(self.done) / 4 * 4;
         let taken = bytes.min(left);
@@ -218,8 +217,8 @@ impl<'a> Work<'a> {
         self.most.saturating_sub(self.done) >= 4
     }
 
-    /// Returns a larger buffer for this model, or `None` if it has to wait for those of other
-    /// models. Ask again in every update until it succeeds, or call [`Self::give_up`].
+    /// Requests a larger buffer. On `None`, retry each update or call [`Self::give_up`] to let
+    /// other models proceed.
     pub fn grow(
         &mut self,
         model: u64,
@@ -237,12 +236,13 @@ impl<'a> Work<'a> {
         None
     }
 
-    /// Lets other models go first if this one no longer wants a larger buffer.
+    /// Releases this model's place in line for a larger buffer.
     pub fn give_up(&mut self, model: u64) {
         self.mover.claim.take_if(|claim| *claim == model);
     }
 
-    /// Returns a smaller buffer if nobody needs the memory for a larger one.
+    /// Starts a shrink only if budget remains, no replacement is in use and no model is waiting to
+    /// grow.
     pub fn shrink(&mut self, device: &w::Device, size: u64) -> Option<(PageBuffer, Temporary)> {
         let free = self.mover.replacing.bytes() == 0 && self.mover.claim.is_none();
         (free && self.open()).then(|| self.replacement(device, size))
@@ -254,7 +254,7 @@ impl<'a> Work<'a> {
         (buffer, self.temporary(size))
     }
 
-    /// Counts a buffer of this size as temporary until the result is dropped.
+    /// Counts `size` bytes as temporary replacement memory until the returned value is dropped.
     pub fn temporary(&self, size: u64) -> Temporary {
         Temporary {
             _moving: self.mover.moving.reserve(size),
@@ -262,8 +262,8 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Returns a buffer with room for this many bytes. All models share it, so use it only
-    /// within the current submission.
+    /// Returns at least `bytes` of scratch space. Finish using it in this submission because the
+    /// next model can reuse it.
     pub fn scratch(&mut self, device: &w::Device, queue: &w::Queue, bytes: u64) -> w::Buffer {
         self.packed = true;
         let old = self.mover.scratch.take_if(|(b, _)| b.raw.size() < bytes);

@@ -34,7 +34,7 @@ pub(super) struct Space {
     pages: BTreeMap<u64, (usize, u64)>,
     /// Free ranges sorted by length, then by starting offset.
     gaps: BTreeSet<(u64, u64)>,
-    /// Starting offsets that pages had when they were removed. Empty after any page moves.
+    /// Previous byte offsets of removed pages. Moving pages clears this history.
     homes: HashMap<usize, u64>,
 }
 
@@ -82,12 +82,9 @@ impl Space {
         self.open(end, size);
     }
 
-    /// Reserves room for a nonempty page and returns its byte offset. A page that was removed
-    /// gets its old place back if that is still free, so pages can come back in any order
-    /// without splitting the free space. Otherwise, this uses the smallest gap that fits.
-    /// Returns `None` if no single gap is large enough.
+    /// Reserves a nonempty page and returns its byte offset. Reuses the previous location if free,
+    /// otherwise picks the smallest gap that fits. Returns `None` if no gap is large enough.
     pub fn place(&mut self, page: usize, bytes: u64) -> Option<u64> {
-        // Look for the old place first.
         let home = self.homes.remove(&page).and_then(|at| {
             let (start, end) = self.around(at);
             (start <= at && at + bytes <= end).then_some((start, end, at))
@@ -98,7 +95,7 @@ impl Space {
         };
         let (start, end, at) = home.or_else(smallest)?;
 
-        // Keep what is left of the gap on both sides.
+        // A returning page can leave free space on both sides.
         self.gaps.remove(&(end - start, start));
         self.open(start, at);
         self.open(at + bytes, end);
@@ -120,8 +117,8 @@ impl Space {
         self.open(start, end);
     }
 
-    /// Returns the end of the last page before offset `at` and the start of the first page at or
-    /// after it. The first can be greater than `at` if a page covers that offset.
+    /// Returns the previous page's end and the next page's start around byte offset `at`. A page
+    /// starting at `at` counts as the next page. The previous page may extend past `at`.
     fn around(&self, at: u64) -> (u64, u64) {
         let before = self.pages.range(..at).next_back();
         let after = self.pages.range(at..).next();
@@ -181,7 +178,7 @@ impl Space {
         for own in &moves {
             self.occupy(own);
         }
-        // Old places would split the free space that these moves joined.
+        // Reusing old offsets could split the gap just created.
         if !moves.is_empty() {
             self.homes.clear();
         }
@@ -272,7 +269,7 @@ mod tests {
         check(&space);
     }
 
-    /// Even a full buffer takes the same pages back in any order without moving one.
+    /// Removed pages can return in any order without moving other pages, even at full capacity.
     #[test]
     fn pages_that_come_back_get_their_old_places() {
         let mut space = Space::new(4, 60);
@@ -289,7 +286,7 @@ mod tests {
             }
         }
 
-        // Another page can take the place. The old one then goes where it fits.
+        // If another page takes the old location, use a different gap.
         space.remove(places[0]);
         space.remove(places[1]);
         assert_eq!(space.place(4, 10), Some(4));
@@ -320,7 +317,7 @@ mod tests {
             bytes,
         };
 
-        // Any page joins two gaps, so the smallest one should move.
+        // Moving the 4-byte page is the cheapest way to join two gaps for a 12-byte page.
         let mut space = gaps();
         assert_eq!(space.place(9, 12), None);
         let moves = space.slide(Goal::Gap(12), |_| true);
@@ -329,7 +326,7 @@ mod tests {
         assert_eq!(space.place(9, 12), Some(64));
         check(&space);
 
-        // Two neighbours join three gaps. The last two pages are smaller than any other pair.
+        // A 20-byte page needs three gaps. Moving the 4-byte and 12-byte pages costs the least.
         let mut space = gaps();
         let moves = space.slide(Goal::Gap(20), |_| true);
         assert_eq!(moves, [moved(5, 68, 60, 4), moved(7, 80, 64, 12)]);

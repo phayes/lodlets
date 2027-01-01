@@ -4,17 +4,16 @@ use bevy::core_pipeline::prepass::{
 };
 use std::time::Duration;
 
-/// Times each step of loading and drawing. Insert it in the render world. For benchmarks only.
+/// Insert this resource in the render world to benchmark individual loading and drawing steps.
 #[doc(hidden)]
 #[derive(Resource, Clone)]
 pub struct StepTimes {
-    /// Timestamps. Pass `None` if the device lacks `TIMESTAMP_QUERY_INSIDE_ENCODERS`, to time
-    /// only the CPU.
+    /// GPU timestamp queries. Use `None` for CPU timing alone if the device lacks
+    /// `TIMESTAMP_QUERY_INSIDE_ENCODERS`.
     pub queries: Option<w::QuerySet>,
     /// The step that ended at each timestamp of this frame. Empty it after every frame.
     pub steps: Arc<Mutex<Vec<&'static str>>>,
-    /// CPU time of each step in this frame. A step can occur several times. Empty it after
-    /// every frame.
+    /// CPU duration of each step in this frame, including repeated steps. Clear after each frame.
     pub cpu: Arc<Mutex<Vec<(&'static str, Duration)>>>,
 }
 

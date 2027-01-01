@@ -78,13 +78,13 @@ pub struct App {
     /// Another camera to prepare in every frame, and whether it comes first. Its image is never
     /// drawn, so this only tests that cameras don't disturb each other.
     pub other: Option<(Camera, bool)>,
-    /// How many cameras to draw in each frame, one by default. Call [`Self::draw`] once for
-    /// each of them. Each camera keeps its own stored shadows.
+    /// Number of cameras per frame. Defaults to one. Call [`Self::draw`] once per camera in index
+    /// order. Each camera keeps its own cached shadows.
     pub cameras: u64,
-    /// The camera to draw next, counted from zero. Set this before each call to [`Self::draw`].
-    /// The first one loads what earlier frames wanted, and the last one ends the frame.
+    /// Zero-based camera index. Set it before each call to [`Self::draw`]. Camera zero updates
+    /// streaming for all views. The last camera ends the frame.
     pub camera: u64,
-    /// What the GPU reported about each camera when the last frame ended.
+    /// GPU reports collected at the end of the last completed frame.
     pub reports: Vec<Totals>,
     pub model: Arc<DrawModel>,
     /// The leaf shader, and for each of the model's meshes whether it's a leaf.
@@ -201,8 +201,8 @@ impl App {
     /// Draws one frame. Returns how much was drawn and how many far meshes are ready. It takes
     /// several frames to make one.
     ///
-    /// The first number is missing until the last of several [cameras](Self::cameras). While far
-    /// meshes are being made, it can be missing or arrive a frame late.
+    /// Only the last [camera](Self::cameras) can return drawing totals. While far meshes are being
+    /// built, the totals may be unavailable or one frame late.
     pub fn draw(&mut self, scene: &Scene) -> Result<(Option<Totals>, FarTotals)> {
         self.draw_with(scene, None)
     }

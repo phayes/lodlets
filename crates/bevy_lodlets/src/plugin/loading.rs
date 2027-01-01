@@ -264,7 +264,7 @@ pub(super) fn load(
             }
         }
         let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
-            // Temporary buffers are gone again soon, so don't drop finished chunks for them.
+            // Keep finished chunks while page moves temporarily use extra memory.
             let own = stats.chunks.bytes + next.streaming.temporary_bytes;
             limit.saturating_sub(next.memory.total().saturating_sub(own))
         });

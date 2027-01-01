@@ -172,8 +172,7 @@ impl Loader {
         self.update_timed(device, wants, settings, None)
     }
 
-    /// Does the same as [`Self::update`], and reports how long each step takes. For benchmarks
-    /// only.
+    /// Benchmark version of [`Self::update`] with optional CPU timings and GPU markers.
     #[doc(hidden)]
     pub fn update_timed(
         &self,

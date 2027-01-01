@@ -39,7 +39,7 @@ pub struct Timer {
     mark: w::ComputePipeline,
     shared: w::Buffer,
     capture: Option<(w::ComputePipeline, w::Buffer, w::Buffer)>,
-    /// Times single steps on the CPU, and on the GPU where the device can.
+    /// Per-step CPU timings and, where supported, GPU timings.
     steps: Option<Steps>,
 }
 #[derive(Clone)]
@@ -193,13 +193,12 @@ impl Timer {
     /// Call this before a frame if [`Self::steps`] wasn't called after the last one.
     pub fn forget_steps(&self) {
         if let Some(own) = &self.steps {
-            // The next frame starts from nothing.
             own.times.steps.lock().unwrap().clear();
             own.times.cpu.lock().unwrap().clear();
         }
     }
-    /// How long each step of loading and preparing the models took on the CPU in the last frame,
-    /// in milliseconds. Call this before [`Self::steps`], which forgets them.
+    /// Returns and clears the last frame's CPU timings in milliseconds, summed by step. Call before
+    /// [`Self::steps`], which clears these timings too.
     #[allow(dead_code)]
     pub fn cpu_steps(&self) -> Vec<(&'static str, f64)> {
         let Some(own) = &self.steps else {
@@ -221,7 +220,8 @@ impl Timer {
         }
         let bytes = read(d, &own.read)?;
         let stamps: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
-        // Every camera and every model that loads has a start of its own.
+        // Skip the interval before each `start` marker so gaps between models or cameras do not
+        // count as work.
         let steps = stamps.windows(2).zip(&names[1..]);
         let steps = steps.filter(|&(_, &name)| name != "start");
         Ok(sums(steps.map(|(pair, &name)| {
@@ -251,7 +251,7 @@ impl Timer {
         Ok(())
     }
 }
-/// Adds up the times of steps with the same name, in the order in which they first occur.
+/// Totals durations by step name, preserving the order of first appearance.
 fn sums(times: impl Iterator<Item = (&'static str, f64)>) -> Vec<(&'static str, f64)> {
     let mut steps: Vec<(&'static str, f64)> = vec![];
     for (name, time) in times {

@@ -83,11 +83,11 @@ struct Bed {
     trees: Vec<Mat4>,
     shadow_reach: f32,
     store_shadows: bool,
-    /// Distance of a second camera that looks at the tree from behind, if there is one.
+    /// Distance from the tree for the optional second camera, which looks from behind.
     second: Option<f64>,
 }
 
-/// Everything that an image depends on: colours, normals, the lit picture and shadow depth.
+/// Colour, surface normals, lit image and shadow depth for one camera, in that order.
 type Picture = [Vec<[u8; 4]>; 4];
 
 impl Bed {
@@ -147,8 +147,8 @@ impl Bed {
         (own, file)
     }
 
-    /// Draws one frame of both cameras and returns the pictures of the first and the second one.
-    /// Panics if there is only one camera, or if either lacks geometry.
+    /// Draws both cameras and returns their images in camera order. Requires two reports with no
+    /// missed meshlets.
     fn pictures(&mut self) -> [Picture; 2] {
         let pictures = [0, 1].map(|camera| {
             self.draw(camera);
@@ -168,7 +168,7 @@ impl Bed {
         textures.map(|texture| read(&self.device, &self.queue, texture))
     }
 
-    /// Draws one frame of all cameras. Returns what the first one drew.
+    /// Draws all cameras for one frame and returns the first camera's totals.
     fn frame(&mut self) -> Totals {
         self.draw(0);
         if self.second.is_some() {
@@ -177,8 +177,7 @@ impl Bed {
         *self.app.reports.first().expect("a report")
     }
 
-    /// Draws the first (0) or the second camera (1). Each frame has to draw all of them, in this
-    /// order.
+    /// Draws one camera. Call with index 0 first, then 1 if the second camera is enabled.
     fn draw(&mut self, camera: u64) {
         let (distance, direction) = if camera == 0 {
             (self.distance, DVec3::new(0.3, 0.2, 0.9))
@@ -783,8 +782,8 @@ fn triangle_pages_have_a_fallback_and_share_one_allocation() {
     assert!(bed.image() == expected);
 }
 
-/// Moving triangle pages across several frames must preserve the images and shadow maps of all
-/// cameras that see the model.
+/// With loads paused, resizing over several frames must leave both cameras' images and shadow maps
+/// unchanged.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn moving_triangle_pages_never_changes_the_image() {
@@ -805,7 +804,7 @@ fn moving_pages_keep_all_pictures(store_shadows: bool) {
     bed.store_shadows = store_shadows;
     let most = 16384;
 
-    // From far away, with a coarse shadow map, the tree needs less than half of its pages.
+    // Use a distant view and a coarse shadow map to reduce the number of requested pages.
     const AWAY: f64 = 120.;
     bed.second = Some(AWAY);
     bed.shadow_reach = 60.;
@@ -825,7 +824,7 @@ fn moving_pages_keep_all_pictures(store_shadows: bool) {
     assert!(settled[0][0] != settled[1][0]);
     assert!(settled[0][0] != settled[0][1]);
 
-    // Wait for a smaller buffer, so that the next view needs a larger one again.
+    // Let the buffer shrink so moving closer triggers growth.
     let mut frames = 0;
     while bed.app.streamed.buffers_shrunk == 0 {
         bed.frame();
@@ -875,7 +874,7 @@ fn moving_pages_keep_all_pictures(store_shadows: bool) {
         last = now;
     }
 
-    // Once streaming settles, all views must match their original images pixel for pixel.
+    // After loading settles, compare both cameras and their shadows with the reference images.
     for (distance, expected) in distances.into_iter().zip(&settled) {
         bed.distance = distance;
         bed.settle();

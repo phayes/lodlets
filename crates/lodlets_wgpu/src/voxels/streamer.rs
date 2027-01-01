@@ -61,19 +61,20 @@ pub struct Settings {
     /// The coarsest geometry, voxels and textures of each model always stay loaded, even if they need more than this.
     /// So do models that were baked on the GPU.
     ///
-    /// This budget excludes unused space in shared GPU buffers. Growing a buffer typically
-    /// leaves about 25% extra space. Small allocations and unloading voxels can leave more.
+    /// This budget excludes unused space in shared GPU buffers. A new buffer for
+    /// triangles has 25 to 50% extra space, but is never larger than the whole model. Small
+    /// allocations and unloading can leave more.
     pub memory_bytes: u64,
     /// Per-frame upload budget in bytes. Defaults to 16 MiB. The first level can exceed the
     /// budget because each level uploads in full.
     ///
     /// Moving triangle pages and clearing replacement buffers share a separate budget of the
-    /// same size. The first whole page moved can exceed that budget. New detail may have to
+    /// same size, but at least four bytes. The first whole page moved can exceed that budget. New detail may have to
     /// wait for space. Set this to zero to stop both uploads and moves.
     pub upload_bytes: u64,
-    /// How many levels to load at the same time, at least one. The default is 32. Triangles that
-    /// are ready but wait for room in their model's buffer, or for coarser triangles, don't
-    /// count. A model stops reading more triangles while it has this many of them.
+    /// Concurrent load limit across all models. Defaults to 32 and treats zero as one. Ready
+    /// triangle pages waiting for space or coarser pages count toward `Stats::jobs` but release
+    /// their load slots. A model with this many waiting pages pauses new triangle reads.
     pub jobs: usize,
     /// Memory for levels on their way to the GPU, in bytes. Levels that need more than this are
     /// never loaded. The default is 128 MiB.
@@ -119,9 +120,9 @@ pub struct Stats {
     /// Most GPU bytes allocated to triangle page buffers during this update, including unused
     /// space and temporary buffers.
     pub triangle_buffer_bytes: u64,
-    /// GPU bytes of temporary buffers for moving triangle pages at the end of this update.
-    /// These go away on their own within a few frames, so don't drop anything to make up for
-    /// them.
+    /// GPU bytes used by temporary triangle buffers at the end of this update. Memory use can
+    /// exceed the budget while pages move. New loads can wait for this space so existing detail
+    /// stays visible.
     pub temporary_bytes: u64,
     /// Total bytes copied to rearrange or resize triangle buffers. Counts each page move once
     /// and excludes uploads and clears.
@@ -157,14 +158,14 @@ pub struct Stats {
     pub damaged: u64,
 }
 
-/// Receives how long each step of an update takes. For benchmarks only.
+/// Receives CPU timings and GPU timing markers for streaming benchmarks.
 #[doc(hidden)]
 pub trait Watch {
-    /// Called with the CPU time of a step. A step can occur more than once in an update.
+    /// Reports CPU time for one occurrence of a step. A step may repeat in an update.
     fn cpu(&self, step: &'static str, time: Duration);
 
-    /// Called when the commands of a step are complete, so that you can add a timestamp. The
-    /// step named `start` only marks where the next one begins.
+    /// Record a timestamp after the commands for `done`. The `start` marker begins a new sequence
+    /// of measurements.
     fn gpu(&self, encoder: &mut w::CommandEncoder, done: &'static str);
 }
 
@@ -307,7 +308,7 @@ pub struct Streamer {
     streamed: Memory,
     /// Tracks temporary GPU allocations while triangle pages move or buffers change size.
     moving: Memory,
-    /// Tracks all buffers for triangle pages, including the temporary ones and unused space.
+    /// Total GPU memory for triangle page buffers, including unused space and temporary buffers.
     page_buffers: Memory,
 }
 
@@ -320,7 +321,7 @@ struct State {
     done: Receiver<Done>,
     reply: Sender<Done>,
     stats: Stats,
-    /// Makes room for triangle pages in the buffers of all models.
+    /// Shares the page movement budget across models.
     mover: Mover,
 }
 
@@ -405,8 +406,7 @@ struct Running {
     cancel: Arc<Cancel>,
     /// The loaded voxels, still mapped, and when they arrived.
     ready: Option<(w::Buffer, u64)>,
-    /// Whether this is a page that is ready but waits for room in the model's buffer, or for a
-    /// coarser page that has to be loaded first.
+    /// The page is ready but needs buffer space or a coarser page before it can be drawn.
     waits: bool,
 }
 
@@ -454,7 +454,7 @@ impl Streamer {
         }
     }
 
-    /// Where to count every buffer for triangle pages.
+    /// Returns the shared memory counter for all triangle page buffers.
     pub(crate) fn page_buffers(&self) -> &Memory {
         &self.page_buffers
     }
@@ -609,8 +609,8 @@ impl Streamer {
     }
 
     /// Loads and drops voxels and texture levels according to what the views want. Call this once per frame, before
-    /// drawing anything, and submit work to the GPU afterwards. Pass `None` for `watch`, unless
-    /// you want to know how long each step takes.
+    /// drawing anything, and submit work to the GPU afterwards. This also updates triangle pages.
+    /// Pass `None` for `watch` unless benchmarking individual steps.
     pub fn update(
         &self,
         (device, pipelines): (&w::Device, &Pipelines),
@@ -660,7 +660,7 @@ impl Streamer {
         lap("load: start reads");
 
         // All models share one budget for moving pages, separate from the upload budget.
-        // Buffers are copied in whole 32-bit words.
+        // A nonzero copy budget must allow at least one 32-bit word.
         let most = match settings.upload_bytes {
             0 => 0,
             most => most.max(4),
@@ -752,7 +752,7 @@ impl Streamer {
         let now = Instant::now();
         let most_jobs = settings.jobs.max(1);
 
-        // Pages that wait for room take no job slots, so that other models can go on reading.
+        // Count waiting pages per model so other models can use the available slots.
         let (mut jobs, mut waiting) = (0, HashMap::<_, usize>::new());
         for (model, _, part) in state.parts() {
             match &part.job {
@@ -773,7 +773,7 @@ impl Streamer {
             if part.loaded <= level || part.job.is_some() || waits {
                 continue;
             }
-            // Read no further ahead for a model that has many pages waiting already.
+            // Pause triangle reads for this model once its waiting pages reach the job limit.
             let held = waiting.get(&model).copied().unwrap_or(0);
             if matches!(part.stored, Stored::Page(_)) && held >= most_jobs {
                 continue;
@@ -1056,7 +1056,7 @@ impl State {
                         .as_ref()
                         .is_some_and(|p| p.loaded != 0)
                 }) {
-                    // The coarser page may wait for room itself, so don't take up a job slot.
+                    // Free the read slot while the coarser page waits to load.
                     if let Some(job) = &mut self.part(model, p).job {
                         job.waits = true;
                     }

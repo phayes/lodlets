@@ -57,8 +57,8 @@ impl Replay {
     }
 }
 
-/// Writes one line per frame, with a column for every step that occurred in any frame. Steps that
-/// didn't occur in a frame took no time.
+/// Writes one CSV row per frame and a timing column for each recorded step. Missing timings appear
+/// as zero milliseconds.
 fn save(path: &Path, rows: &[(String, Vec<(String, f64)>)]) -> Result<()> {
     let mut names: Vec<&str> = vec![];
     for (name, _) in rows.iter().flat_map(|(_, steps)| steps) {
