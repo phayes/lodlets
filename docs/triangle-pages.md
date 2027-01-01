@@ -59,7 +59,11 @@ A single page larger than the limit still moves in one frame. Everything that
 is loaded stays drawable. New pages that don't fit yet wait in memory, and
 their coarser replacements stay visible. Setting `upload_bytes` to zero stops
 moves as well as uploads. Models take turns, so one that keeps moving pages
-can't hold up the others.
+can't hold up the others. Waiting pages don't use up
+`LodStreaming::jobs`, so other models can go on reading.
+
+A page that was dropped and comes back gets its old place again if that is
+still free. Pages can then leave and return in any order without moves.
 
 - **Growing:** Once the wanted pages would fill more than seven eighths of the
   buffer, a new one is filled in the background. It has 50% to spare, up to
@@ -99,24 +103,23 @@ Switching buffers creates new bindings for every mesh of the model.
 These counts are from one run of each [camera path](#replay-a-camera-path) at
 1920 × 1080, with files in memory, on the M1 Max. MB means a million bytes.
 "Before" copied all loaded pages at once. Both versions loaded the same pages
-within 0.3%, and jumps settled in 16 to 26 frames either way.
+within 1.5%. After a jump, all wanted pages were there in 15 to 24 frames
+before, and in 14 to 20 after.
 
 | Path | Frames with moves | Most moved in a frame, MB | Moved in total, MB | Grown / shrunk / packed | Peak page buffers, MB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Jumps | 63 → 4 | 24.0 → 11.2 | 653 → 30 | 60 / 15 / 1 → 3 / 0 / 0 | 85.9 → 102.5 |
-| Turns | 35 → 2 | 25.4 → 16.8 | 275 → 28 | 25 / 10 / 0 → 1 / 0 / 0 | 88.6 → 101.7 |
-| Flight | 29 → 33 | 41.8 → 16.8 | 318 → 272 | 20 / 10 / 1 → 23 / 3 / 0 | 111.5 → 131.4 |
-| Jumps, 192 MiB budget | 62 → 4 | 23.7 → 11.2 | 658 → 30 | 61 / 15 / 0 → 3 / 0 / 0 | 87.7 → 89.5 |
+| Jumps | 64 → 2 | 38.8 → 10.4 | 681 → 11 | 64 / 15 / 0 → 2 / 0 / 0 | 93.3 → 83.8 |
+| Turns | 36 → 0 | 24.8 → 0 | 268 → 0 | 26 / 10 / 0 → 0 / 0 / 0 | 85.3 → 73.7 |
+| Flight | 34 → 19 | 41.7 → 16.8 | 407 → 111 | 22 / 12 / 2 → 8 / 3 / 1 | 112.4 → 125.0 |
+| Jumps, 192 MiB budget | 64 → 2 | 24.0 → 10.4 | 658 → 11 | 62 / 15 / 0 → 2 / 0 / 0 | 84.4 → 83.8 |
 
-These counts come from an earlier version, in which buffers grew in smaller
-steps and several models could replace their buffers at once. They have to be
-taken again.
+The first three paths ran one after another, so turns and the flight start with
+the buffers that the path before them left. That is why the turns move nothing.
 
-The price is memory, because both buffers exist for several frames instead of
-one. Jumps reach their peak in the first five frames, when the buffers first
-grow, and need at most 65.6 MB after that. The flight reaches its peak when
-large replacements exist next to the buffers in use. It also gains the least,
-because the wanted pages increase a little at a time.
+Large buffers can cost more memory than before while they are replaced, because
+both exist for several frames instead of one. In the flight, all memory for
+models peaked at 172 MB instead of 130 MB. Jumps reach their peak in the first
+frames, when the buffers first grow, and then stay at 73.7 MB.
 
 **No frame times have been measured for this change yet.**
 

@@ -78,11 +78,14 @@ pub struct App {
     /// Another camera to prepare in every frame, and whether it comes first. Its image is never
     /// drawn, so this only tests that cameras don't disturb each other.
     pub other: Option<(Camera, bool)>,
-    /// Number of the camera to draw, which is zero by default. Change it between calls to
-    /// [`Self::draw`] to draw several cameras. Each one keeps its own stored shadows.
+    /// How many cameras to draw in each frame, one by default. Call [`Self::draw`] once for
+    /// each of them. Each camera keeps its own stored shadows.
+    pub cameras: u64,
+    /// The camera to draw next, counted from zero. Set this before each call to [`Self::draw`].
+    /// The first one loads what earlier frames wanted, and the last one ends the frame.
     pub camera: u64,
-    /// Skips loading before the next draw. Set this for all cameras after the first in a frame.
-    pub hold: bool,
+    /// What the GPU reported about each camera when the last frame ended.
+    pub reports: Vec<Totals>,
     pub model: Arc<DrawModel>,
     /// The leaf shader, and for each of the model's meshes whether it's a leaf.
     leaf: Arc<Shader>,
@@ -182,8 +185,9 @@ impl App {
             counts: Counts::default(),
             stored: false,
             other: None,
+            cameras: 1,
             camera: 0,
-            hold: false,
+            reports: vec![],
             model,
             views: uniform(2 * u64::from(VIEW)),
             previous: uniform(size_of::<PreviousUniform>() as u64),
@@ -197,7 +201,8 @@ impl App {
     /// Draws one frame. Returns how much was drawn and how many far meshes are ready. It takes
     /// several frames to make one.
     ///
-    /// While far meshes are being made, the first number can be missing or arrive a frame late.
+    /// The first number is missing until the last of several [cameras](Self::cameras). While far
+    /// meshes are being made, it can be missing or arrive a frame late.
     pub fn draw(&mut self, scene: &Scene) -> Result<(Option<Totals>, FarTotals)> {
         self.draw_with(scene, None)
     }
@@ -210,7 +215,7 @@ impl App {
     ) -> Result<(Option<Totals>, FarTotals)> {
         let (device, queue) = (&self.device, &self.queue);
         // Load the voxels that earlier frames wanted. Until they arrive, coarser ones are drawn.
-        if !self.hold {
+        if self.camera == 0 {
             let wants = &mut self.renderer.wants;
             self.streamed = self.loader.update(device, wants, &self.streaming);
         }
@@ -407,7 +412,11 @@ impl App {
 
         // Waiting for every frame is slow. An app would use what earlier frames report.
         device.poll(w::PollType::wait_indefinitely())?;
-        Ok((self.renderer.collect(|_| true).pop(), far))
+        if self.camera + 1 < self.cameras {
+            return Ok((None, far));
+        }
+        self.reports = self.renderer.collect(|_| true);
+        Ok((self.reports.last().copied(), far))
     }
 }
 

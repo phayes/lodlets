@@ -1,6 +1,6 @@
 //! Finds room for triangle pages in a buffer and plans which pages to move when free space is
 //! split across several gaps.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Copy `bytes` bytes of `page` from byte offset `from` to the lower offset `to` in the same
 /// buffer. The ranges may overlap.
@@ -34,6 +34,8 @@ pub(super) struct Space {
     pages: BTreeMap<u64, (usize, u64)>,
     /// Free ranges sorted by length, then by starting offset.
     gaps: BTreeSet<(u64, u64)>,
+    /// Starting offsets that pages had when they were removed. Empty after any page moves.
+    homes: HashMap<usize, u64>,
 }
 
 impl Space {
@@ -46,6 +48,7 @@ impl Space {
             used: reserved,
             pages: BTreeMap::new(),
             gaps: BTreeSet::new(),
+            homes: HashMap::new(),
         };
         own.open(reserved, size);
         own
@@ -79,12 +82,26 @@ impl Space {
         self.open(end, size);
     }
 
-    /// Reserves the smallest gap that fits a nonempty page and returns its byte offset. Returns
-    /// `None` if no single gap is large enough.
+    /// Reserves room for a nonempty page and returns its byte offset. A page that was removed
+    /// gets its old place back if that is still free, so pages can come back in any order
+    /// without splitting the free space. Otherwise, this uses the smallest gap that fits.
+    /// Returns `None` if no single gap is large enough.
     pub fn place(&mut self, page: usize, bytes: u64) -> Option<u64> {
-        let &(length, at) = self.gaps.range((bytes, 0)..).next()?;
-        self.gaps.remove(&(length, at));
-        self.open(at + bytes, at + length);
+        // Look for the old place first.
+        let home = self.homes.remove(&page).and_then(|at| {
+            let (start, end) = self.around(at);
+            (start <= at && at + bytes <= end).then_some((start, end, at))
+        });
+        let smallest = || {
+            let &(length, at) = self.gaps.range((bytes, 0)..).next()?;
+            Some((at, at + length, at))
+        };
+        let (start, end, at) = home.or_else(smallest)?;
+
+        // Keep what is left of the gap on both sides.
+        self.gaps.remove(&(end - start, start));
+        self.open(start, at);
+        self.open(at + bytes, end);
         self.pages.insert(at, (page, bytes));
         self.used += bytes;
         Some(at)
@@ -92,20 +109,26 @@ impl Space {
 
     /// Frees the page starting at byte offset `at`. Panics if no page starts there.
     pub fn remove(&mut self, at: u64) {
-        let (_, bytes) = self.pages.remove(&at).expect("a page starts here");
+        let (page, bytes) = self.pages.remove(&at).expect("a page starts here");
         self.used -= bytes;
+        self.homes.insert(page, at);
 
         // Combine the freed range with any free space immediately before or after it.
-        let before = self.pages.range(..at).next_back();
-        let start = before.map_or(self.reserved, |(at, (_, bytes))| at + bytes);
-        let end = self
-            .pages
-            .range(at..)
-            .next()
-            .map_or(self.size, |(&at, _)| at);
+        let (start, end) = self.around(at);
         self.gaps.remove(&(at - start, start));
         self.gaps.remove(&(end - at - bytes, at + bytes));
         self.open(start, end);
+    }
+
+    /// Returns the end of the last page before offset `at` and the start of the first page at or
+    /// after it. The first can be greater than `at` if a page covers that offset.
+    fn around(&self, at: u64) -> (u64, u64) {
+        let before = self.pages.range(..at).next_back();
+        let after = self.pages.range(at..).next();
+        (
+            before.map_or(self.reserved, |(at, (_, bytes))| at + bytes),
+            after.map_or(self.size, |(&at, _)| at),
+        )
     }
 
     /// Updates the layout and returns the copies needed to put it into effect. For a requested
@@ -157,6 +180,10 @@ impl Space {
         }
         for own in &moves {
             self.occupy(own);
+        }
+        // Old places would split the free space that these moves joined.
+        if !moves.is_empty() {
+            self.homes.clear();
         }
         moves
     }
@@ -242,6 +269,32 @@ mod tests {
         assert_eq!(space.place(6, 4), Some(24));
         assert_eq!(space.place(7, 4), Some(76));
         assert_eq!(space.used(), space.size());
+        check(&space);
+    }
+
+    /// Even a full buffer takes the same pages back in any order without moving one.
+    #[test]
+    fn pages_that_come_back_get_their_old_places() {
+        let mut space = Space::new(4, 60);
+        let sizes = [8, 24, 4, 20];
+        let places = [0, 1, 2, 3].map(|page| space.place(page, sizes[page]).unwrap());
+        for order in [[3, 2, 1, 0], [2, 0, 3, 1], [0, 2, 1, 3]] {
+            for page in [1, 3, 0, 2] {
+                space.remove(places[page]);
+                check(&space);
+            }
+            for page in order {
+                assert_eq!(space.place(page, sizes[page]), Some(places[page]));
+                check(&space);
+            }
+        }
+
+        // Another page can take the place. The old one then goes where it fits.
+        space.remove(places[0]);
+        space.remove(places[1]);
+        assert_eq!(space.place(4, 10), Some(4));
+        assert_eq!(space.place(0, 8), Some(14));
+        assert_eq!(space.place(1, 24), None);
         check(&space);
     }
 

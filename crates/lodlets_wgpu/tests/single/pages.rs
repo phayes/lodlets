@@ -565,11 +565,13 @@ fn a_busy_model_does_not_hold_up_the_others() {
     let pages = bed.pages();
     let capacity = bed.geometry().capacity + bed.geometry().pinned;
 
-    // Fill the buffers of two models up to the device's limit.
+    // Fill the buffers of two models up to the device's limit, with hardly any free space. Then
+    // most new pages fit no gap.
+    let most = limit - 1024;
     for at in 1..3 {
         bed.at = at;
         for &page in &pages {
-            if bed.expected() + bed.bytes(page) <= capacity {
+            if bed.expected() + bed.bytes(page) <= most {
                 bed.load(page);
             }
         }
@@ -593,7 +595,7 @@ fn a_busy_model_does_not_hold_up_the_others() {
                 (*missing[random(missing.len())], updates)
             });
             if since == updates {
-                while bed.expected() + bed.bytes(page) > capacity {
+                while bed.expected() + bed.bytes(page) > most {
                     let old = pages[random(pages.len())];
                     if bed.geometry().loaded()[old] {
                         bed.evict(old);
@@ -616,6 +618,10 @@ fn a_busy_model_does_not_hold_up_the_others() {
     let packed = bed.stats.buffers_packed - before.buffers_packed;
     eprintln!("{updates} updates, {packed} packed, up to {longest} waiting, {arrived:?} arrived");
     assert!(updates > 20 && packed > 2);
+    assert!(
+        arrived[1] > 0 && arrived[2] > 0,
+        "a model never gets its turn"
+    );
     for at in 0..3 {
         bed.at = at;
         bed.check();
@@ -866,7 +872,8 @@ fn waiting_pages_do_not_stop_other_models_from_reading() {
     let bed = Bed::with(None, 2);
     let settings = Streaming {
         jobs: 2,
-        upload_bytes: 16 << 10,
+        // Fill the larger buffer slowly, so that there is time for other reads meanwhile.
+        upload_bytes: 2 << 10,
         ..Default::default()
     };
     let want = |model: usize, page: usize, rank: usize| Want {

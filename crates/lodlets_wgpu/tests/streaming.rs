@@ -147,15 +147,18 @@ impl Bed {
         (own, file)
     }
 
-    /// Draws both cameras after a single update of the streamer. Returns the pictures of the
-    /// first and the second one. Panics if either lacks geometry.
+    /// Draws one frame of both cameras and returns the pictures of the first and the second one.
+    /// Panics if there is only one camera, or if either lacks geometry.
     fn pictures(&mut self) -> [Picture; 2] {
-        let second = self.second.take();
-        assert_eq!(self.frame().meshlets.missed, 0);
-        let first = self.picture();
-        self.second = second;
-        assert_eq!(self.draw_second().meshlets.missed, 0);
-        [first, self.picture()]
+        let pictures = [0, 1].map(|camera| {
+            self.draw(camera);
+            self.picture()
+        });
+        assert_eq!(self.app.reports.len(), 2);
+        for report in &self.app.reports {
+            assert_eq!(report.meshlets.missed, 0);
+        }
+        pictures
     }
 
     fn picture(&self) -> Picture {
@@ -167,22 +170,25 @@ impl Bed {
 
     /// Draws one frame of all cameras. Returns what the first one drew.
     fn frame(&mut self) -> Totals {
-        let totals = self.draw(self.distance * DVec3::new(0.3, 0.2, 0.9).normalize());
+        self.draw(0);
         if self.second.is_some() {
-            self.draw_second();
+            self.draw(1);
         }
-        totals
+        *self.app.reports.first().expect("a report")
     }
 
-    fn draw_second(&mut self) -> Totals {
-        let distance = self.second.expect("there is a second camera");
-        (self.app.camera, self.app.hold) = (1, true);
-        let totals = self.draw(distance * DVec3::new(-0.7, 0.4, -0.6).normalize());
-        (self.app.camera, self.app.hold) = (0, false);
-        totals
-    }
-
-    fn draw(&mut self, from: DVec3) -> Totals {
+    /// Draws the first (0) or the second camera (1). Each frame has to draw all of them, in this
+    /// order.
+    fn draw(&mut self, camera: u64) {
+        let (distance, direction) = if camera == 0 {
+            (self.distance, DVec3::new(0.3, 0.2, 0.9))
+        } else {
+            let distance = self.second.expect("there is a second camera");
+            (distance, DVec3::new(-0.7, 0.4, -0.6))
+        };
+        self.app.cameras = 1 + u64::from(self.second.is_some());
+        self.app.camera = camera;
+        let from = distance * direction.normalize();
         let target = DVec3::new(0., 2.6, 0.);
         let eye = target + from;
         let shape = SIZE.x as f32 / SIZE.y as f32;
@@ -203,7 +209,7 @@ impl Bed {
             },
             far: None,
         };
-        self.app.draw(&scene).unwrap().0.expect("a report")
+        self.app.draw(&scene).unwrap();
     }
 
     /// Draws until everything that is wanted has been loaded.
@@ -797,11 +803,15 @@ fn moving_pages_keep_all_pictures(store_shadows: bool) {
     let (mut bed, _) = Bed::with(open(), bytes, true);
     bed.mode = HandoffMode::Mesh;
     bed.store_shadows = store_shadows;
-    bed.second = Some(FAR);
     let most = 16384;
 
+    // From far away, with a coarse shadow map, the tree needs less than half of its pages.
+    const AWAY: f64 = 120.;
+    bed.second = Some(AWAY);
+    bed.shadow_reach = 60.;
+
     // Save reference images after the near and far views have finished loading.
-    let distances = [NEAR, FAR];
+    let distances = [NEAR, AWAY];
     let settled = distances.map(|distance| {
         bed.distance = distance;
         bed.settle();
@@ -820,7 +830,11 @@ fn moving_pages_keep_all_pictures(store_shadows: bool) {
     while bed.app.streamed.buffers_shrunk == 0 {
         bed.frame();
         frames += 1;
-        assert!(frames < 1000, "the buffer never shrinks");
+        assert!(
+            frames < 1000,
+            "the buffer never shrinks: {:?}",
+            bed.app.streamed
+        );
     }
 
     // Pause new loads as the camera moves closer. The coarse image should stay identical

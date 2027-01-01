@@ -72,8 +72,8 @@ pub struct Settings {
     /// wait for space. Set this to zero to stop both uploads and moves.
     pub upload_bytes: u64,
     /// How many levels to load at the same time, at least one. The default is 32. Triangles that
-    /// are ready but wait for room in their model's buffer don't count, and a model can have
-    /// only this many of them before it stops reading more.
+    /// are ready but wait for room in their model's buffer, or for coarser triangles, don't
+    /// count. A model stops reading more triangles while it has this many of them.
     pub jobs: usize,
     /// Memory for levels on their way to the GPU, in bytes. Levels that need more than this are
     /// never loaded. The default is 128 MiB.
@@ -405,7 +405,8 @@ struct Running {
     cancel: Arc<Cancel>,
     /// The loaded voxels, still mapped, and when they arrived.
     ready: Option<(w::Buffer, u64)>,
-    /// Whether this is a page that is ready but waits for room in the model's buffer.
+    /// Whether this is a page that is ready but waits for room in the model's buffer, or for a
+    /// coarser page that has to be loaded first.
     waits: bool,
 }
 
@@ -1055,6 +1056,10 @@ impl State {
                         .as_ref()
                         .is_some_and(|p| p.loaded != 0)
                 }) {
+                    // The coarser page may wait for room itself, so don't take up a job slot.
+                    if let Some(job) = &mut self.part(model, p).job {
+                        job.waits = true;
+                    }
                     continue;
                 }
             }
