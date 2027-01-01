@@ -98,6 +98,16 @@ cargo run --release --locked -p lodlets_cli --no-default-features -- bake pine.g
 Then use the same model in [Bevy](docs/implementation.md#add-to-a-bevy-app)
 or [your wgpu renderer](docs/renderer.md#load-a-model).
 
+### Let an agent help
+
+These skills teach a coding agent to work on bake recipes with you. Copy the folders into your
+project's skills folder, such as `.claude/skills/` for Claude Code.
+
+- [`lodlets-recipe`](skills/lodlets-recipe/SKILL.md) writes a first recipe for a model or a folder.
+- [`lodlets-tune`](skills/lodlets-tune/SKILL.md) improves a recipe with you, one change at a time.
+- [`lodlets-diagnose`](skills/lodlets-diagnose/SKILL.md) finds the setting behind something that looks
+  wrong or runs slowly.
+
 ## License
 
 You may use the code in this repository under either the [MIT License](LICENSE-MIT)

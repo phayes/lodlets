@@ -244,7 +244,7 @@ parts:
 | `preset` | Use it for | What happens with distance |
 | --- | --- | --- |
 | `foliage` | Separate leaves and needles | Keeps at least 80% of the area, grows surviving leaves toward 90% and switches to opaque voxels at `switch_scale: 2`. |
-| `twigs` | Thin branches, sprigs and stems | Switches with the leaves and keeps the same 80% area limit. No growth. |
+| `twigs` | Thin branches, sprigs and stems | Switches with the leaves, also at `switch_scale: 2`, and keeps the same 80% area limit. No growth. |
 | `wood` | Trunks, roots and thick branches | Keeps triangles with the 80% area limit. Can join a shared set later. |
 | `grass` | Grass and shrubs placed as whole patches | Each placement switches independently to compact, opaque voxels. Keeps 80% of the area without growth. |
 | `cards` | Flat cutouts such as fences | Switches to voxels with directional coverage and `opaque: false` so the sheet can look thin edge-on. |
@@ -375,8 +375,9 @@ from 1 to 32. Each level doubles the width. For example, `finest: 0.05` with `le
 gives widths of 0.05, 0.10 and 0.20. Leave both out if the model uses only triangles.
 
 **The finest size decides how soon a part can turn into voxels.** In an image 1080 pixels
-high with a 45° view and high [quality](#choose-a-quality), the change is halfway at about
-1,300 times that size:
+high with a 45° view and the default `MAX` [quality](#choose-a-quality), the change is halfway at
+about 1,300 times that size, divided by the part's `switch_scale`. These distances are for 1, but
+[some presets](#part-presets) set 2:
 
 | Finest voxel | Halfway to voxels at |
 | ---: | ---: |
@@ -394,11 +395,14 @@ largest voxels.
 
 ### 4. Bake it
 
-First check that every part has the rule you expect:
+First list the model's size and names, and check that every part has the rule you expect:
 
 ```sh
 cargo run --release -p lodlets_cli -- bake pine.glb --dry-run
 ```
+
+Objects, meshes and materials whose names differ only in the number at the end share a line, with a
+pattern such as `Leaf.*` that you can use as a key.
 
 Then bake one model, or a folder of them:
 
