@@ -2,7 +2,7 @@
 use super::{
     bounds::Shape,
     covers,
-    draw::{self, ENTRIES, Lists, Material},
+    draw::{self, Lists, Material},
     gpu::{Bindings, Canvas, Growing, Targets, binding_limit},
     groups::{Away, Groups, Subject},
     handoff::{self, Fill, FillLimits},
@@ -11,6 +11,7 @@ use super::{
     model::{DrawModel, Pipelines},
     plan::{Fader, Fades, Many, Movement, Object as MeshObject, Plan, Subset},
     report::{Report, Requests, Totals},
+    rounds::Rounds,
     scene::{Entry, Scene},
     shadow::{self, Layer, Shadows},
     streamer::Wants,
@@ -61,7 +62,12 @@ pub struct FrameSettings {
     /// by distance, even for shadow maps. The image should look the same apart from small
     /// rounding differences.
     pub voxel_passes: Option<usize>,
-    /// Target bytes for each list of meshlets. Larger scenes are drawn in several rounds.
+    /// Target size in bytes for each list used to select meshlets to draw. Smaller lists can
+    /// save GPU memory but may require more rounds of selection and drawing.
+    ///
+    /// All cameras share a target of 128 rounds per frame, with at least 8 available to each.
+    /// Lists can exceed both this size and the memory budget to keep a camera within its share
+    /// or to fit a single mesh placement.
     pub list_bytes: u64,
 }
 
@@ -207,6 +213,7 @@ pub struct Renderer {
     /// The levels that cameras want, for [`Loader::update`](super::Loader::update).
     pub wants: Wants,
     lists: Lists,
+    rounds: Rounds,
     uploads: HashMap<ViewId, Uploads>,
     reports: Vec<Report>,
 }
@@ -255,10 +262,8 @@ pub struct Frame {
 /// Caps the index buffer in bytes based on available memory. Each selection list gets half
 /// that cap. Returns `None` when the budget adds no limit.
 fn list_cap(available: u64) -> Option<u64> {
-    // 4 MiB is the smallest index buffer cap LODlets picks from the memory budget. Apps can
-    // still set `FrameSettings::list_bytes` lower. Smaller lists require more rounds of work,
-    // which can make the GPU stop responding. This minimum reduces that risk but cannot
-    // eliminate it. It was tested only on an M1 Max.
+    // Keep the index buffer cap at or above 4 MiB. Triangles that don't fit take a slower
+    // draw path. The selection lists can still grow beyond their share of the budget.
     const LEAST: u64 = 4 << 20;
     // Leave room for four selection lists and the index buffer before
     // reducing their capacities. Round down to avoid reallocating for
@@ -267,15 +272,20 @@ fn list_cap(available: u64) -> Option<u64> {
 }
 
 impl Renderer {
-    /// Set the bytes left after accounting for active lighting and model data that must stay
-    /// loaded. Pass `None` to remove this budget.
-    /// Smaller draw lists can require more rounds to select everything to draw. LODlets limits
-    /// how far it shrinks the lists, so they can exceed a small budget.
+    /// Pass the GPU memory left in bytes after reserving space for active lighting and model
+    /// data that must stay loaded. Pass `None` to remove the budget.
+    ///
+    /// The renderer may exceed a small budget. It keeps the index buffer cap at or above
+    /// 4 MiB and can enlarge meshlet lists to reduce the number of drawing rounds.
     pub fn set_working_memory(&mut self, available: Option<u64>) {
         let cap = available.and_then(list_cap);
+        let per_list = cap.map_or(0, |n| n / 2);
         self.allowance = available;
         self.lists.limit(cap);
-        self.per_list = cap.map_or(0, |n| n / 2);
+        if self.per_list != per_list {
+            self.rounds.forget();
+        }
+        self.per_list = per_list;
     }
 
     /// Scene tables and per-camera buffers other than lists, shadow maps and depth pyramids.
@@ -294,6 +304,11 @@ impl Renderer {
     /// Frees the buffers of cameras for which `exists` is false. Cameras that drew no models
     /// since the last call lose their stored shadows. After 30 such calls, they want no voxels
     /// either.
+    ///
+    /// Wait until you've submitted every camera in the frame before calling this method.
+    /// It resets the [selection round count](FrameSettings::list_bytes) for all cameras.
+    /// If cameras have joined or left, it may also release enlarged lists so the next frame
+    /// can use smaller ones.
     pub fn collect(&mut self, exists: impl Fn(ViewId) -> bool) -> Vec<Totals> {
         let mut totals = vec![];
         let wants = &mut self.wants;
@@ -316,7 +331,11 @@ impl Renderer {
             .iter()
             .for_each(|own| self.lists.learn(&own.meshlets));
         self.tables.trim();
+        let before = self.uploads.len();
         self.uploads.retain(|&view, _| exists(view));
+        if self.rounds.end_frame(self.uploads.len() < before) {
+            self.lists.free();
+        }
         // A report can arrive after its camera has stopped drawing.
         let uploads = &self.uploads;
         wants.retain(|view| uploads.get(&view).is_some_and(|own| own.drawn));
@@ -415,6 +434,7 @@ impl Renderer {
             .map(|(_, uploads)| uploads.shadows.bytes())
             .sum::<u64>()
             + reserved;
+        let most_rounds = self.rounds.share(camera, self.uploads.keys().copied());
         let uploads = self.uploads.entry(camera).or_default();
 
         // Choose the coverage of stored layers before testing which objects they can see.
@@ -468,11 +488,10 @@ impl Renderer {
         let table = self.tables.update((device, queue), own, &far)?;
         let places = table.homes.stamp();
         let key = |own: &Shown| -> Key { (own.id, models[own.look].id) };
-        let most = settings.list_bytes.min(binding_limit(device));
-        let most = if self.per_list == 0 {
-            most
+        let list_bytes = if self.per_list == 0 {
+            settings.list_bytes
         } else {
-            most.min(self.per_list)
+            settings.list_bytes.min(self.per_list)
         };
 
         let last = &mut uploads.meshlets.last;
@@ -1183,7 +1202,6 @@ impl Renderer {
             placed.push(mesh.object(table.first_extra, far_model, ownership(i)));
         }
 
-        let most = ENTRIES.map(|bytes| (most / bytes).max(1));
         // Draw moving triangles directly into the current shadow map every frame.
         // Use the app's camera for that map, even if the stored layer covers a larger area.
         let mut plan_views = vec![];
@@ -1200,7 +1218,14 @@ impl Renderer {
         }
         // Process the camera last so its lists survive until the voxel pass.
         plan_views.push((0, &all[0], Subset::All));
-        let plan = Plan::new(plan_views, &placed, most);
+        // If the camera and its shadows need more than their share of rounds, try larger lists.
+        let lengths = (list_bytes, binding_limit(device));
+        let plan = self.rounds.plan((camera, most_rounds), lengths, |bytes| {
+            let most = pipelines.meshlets.capacity(device, bytes);
+            let plan = Plan::new(plan_views.iter().copied(), &placed, most);
+            let rounds = plan.rounds.len();
+            (plan, rounds)
+        });
         clock.lap("prepare: plan meshlets");
         let meshlets = draw::Frame::new(
             (device, queue),
