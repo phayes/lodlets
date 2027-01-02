@@ -183,55 +183,71 @@ impl App {
         objects: &[Object],
         settings: &Settings,
     ) -> Result<Totals> {
+        let (_, totals) = self.draw_cameras(1, camera, objects, settings)?;
+        totals.last().copied().context("no report")
+    }
+
+    /// Draws the same view onto the same screen with `count` distinct camera IDs in one GPU
+    /// submission. Returns the planned round counts and the GPU's meshlet totals per camera.
+    pub fn draw_cameras(
+        &mut self,
+        count: u64,
+        camera: Camera,
+        objects: &[Object],
+        settings: &Settings,
+    ) -> Result<(Vec<usize>, Vec<Totals>)> {
         let (device, queue) = (&self.device, &self.queue);
         let last = self.last.replace(camera).unwrap_or(camera);
         let (view, previous) = (ViewUniform::new(&camera), PreviousUniform::new(&last));
         queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
         queue.write_buffer(&self.previous, 0, bytemuck::bytes_of(&previous));
 
-        let look = Look {
-            model: self.model.clone(),
-            version: 0,
-            materials: vec![],
-        };
-        let depth = self.screen.depth_copy.create_view(&Default::default());
-        let mut frame = self.renderer.prepare(
-            (device, queue),
-            &self.pipelines,
-            &[FrameView::new(ViewId([0; 3]), camera)],
-            &settings.frame(),
-            (vec![Some(look)], &scene(objects)),
-            Targets {
-                view: &self.view,
-                previous: &self.previous,
-                depth: &depth,
-            },
-        )?;
-
-        // An app would draw its other objects after clearing the screen.
-        assert_eq!(frame.counts().passes, 0);
+        // Clear once so all cameras draw into the same frame.
         let mut encoder = device.create_command_encoder(&Default::default());
         self.screen.clear(&mut encoder);
-        let bindings = Bindings {
-            offsets: [0, 0],
-            lights: &[],
-            materials: None,
-        };
-        let own = (device, &self.pipelines);
-        self.renderer.record(
-            own,
-            &mut encoder,
-            &mut frame,
-            (bindings, true),
-            &self.screen,
-        );
+        let depth = self.screen.depth_copy.create_view(&Default::default());
+        let scene = scene(objects);
+        let mut rounds = vec![];
+        for id in 0..count {
+            let look = Look {
+                model: self.model.clone(),
+                version: 0,
+                materials: vec![],
+            };
+            let mut frame = self.renderer.prepare(
+                (device, queue),
+                &self.pipelines,
+                &[FrameView::new(ViewId([id, 0, 0]), camera)],
+                &settings.frame(),
+                (vec![Some(look)], &scene),
+                Targets {
+                    view: &self.view,
+                    previous: &self.previous,
+                    depth: &depth,
+                },
+            )?;
+            assert_eq!(frame.counts().passes, 0);
+            rounds.push(frame.counts().rounds);
+            let bindings = Bindings {
+                offsets: [0, 0],
+                lights: &[],
+                materials: None,
+            };
+            self.renderer.record(
+                (device, &self.pipelines),
+                &mut encoder,
+                &mut frame,
+                (bindings, true),
+                &self.screen,
+            );
+        }
         queue.submit([encoder.finish()]);
 
-        // Waiting for every frame is slow. An app would use what earlier frames report.
+        // Wait for this submission so the test can check every camera's report immediately.
         device.poll(w::PollType::wait_indefinitely())?;
-        let totals = self.renderer.collect(|_| true).pop().context("no report")?;
-        assert_eq!(totals.voxels, [0, 0]);
-        Ok(totals.meshlets)
+        let totals = self.renderer.collect(|_| true);
+        assert!(totals.iter().all(|own| own.voxels == [0, 0]));
+        Ok((rounds, totals.iter().map(|own| own.meshlets).collect()))
     }
 }
 
