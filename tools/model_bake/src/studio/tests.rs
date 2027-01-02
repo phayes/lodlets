@@ -601,15 +601,18 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
     let fill = |app: &mut App, copies| {
         app.world_mut().resource_mut::<Studio>().view.crowd.copies = copies;
         let start = Instant::now();
-        let mut waited = false;
+        let mut slow = None;
         loop {
             finish_frame(app);
             let progress = app.world().resource::<Progress>();
-            waited |= progress.slow();
+            if progress.slow() {
+                slow = Some(Instant::now());
+            }
             if progress.shown == copies || start.elapsed() > Duration::from_secs(20) {
                 break;
             }
         }
+        let waited = slow.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
         settle(app);
         let (progress, timings) = (
             app.world().resource::<Progress>(),
@@ -621,7 +624,7 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
             timings.recent(&timings.gpu),
             timings.recent(&timings.frame)
         );
-        // Allow fewer copies only if slow frames paused loading.
+        // Allow fewer copies only if frames were still slow in the last second of waiting.
         assert!(progress.shown == copies || waited);
         assert_eq!(timings.scene.shown, progress.shown);
     };

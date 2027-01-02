@@ -14,7 +14,7 @@ use bevy::{
     },
     time::Real,
 };
-use bevy_lodlets::{LodBudget, LodChunks, LodModelSettings, StepReport, StepTimes};
+use bevy_lodlets::{LodBudget, LodChunks, LodModelSettings, LodModelStats, StepReport, StepTimes};
 use lodlets::{HandoffMode, ViewQuality};
 use lodlets_wgpu::draw::{After, Elapsed, GpuTimer};
 use std::{collections::VecDeque, sync::Arc};
@@ -194,6 +194,8 @@ pub struct Timings {
     pub scene: Arc<Scene>,
     /// Preview details for the next frame.
     next: Scene,
+    /// Milliseconds from the start of the previous frame to the start of this one.
+    interval: f32,
     pub remembered: Option<Remembered>,
 }
 
@@ -258,12 +260,24 @@ impl Timings {
         self.now - WINDOW - MOST_WAITING as f64 * f64::from(frame) * 1e-3
     }
 
-    /// Average the last second of `series` for the latest measured scene, ignoring camera
-    /// movement. Returns `None` if the series is empty or out of date.
+    /// Average the last second of `series` for the current scene. If that hasn't been measured,
+    /// such as while the camera moves, use the latest measured scene and ignore the camera.
+    /// Returns `None` if the series is empty or out of date.
     pub fn recent(&self, series: &Series) -> Option<Recent> {
         let last = &series.0.back()?.scene;
+        self.exact(series).or_else(|| {
+            series.average(self.oldest(), |scene| {
+                std::ptr::eq(scene, &**last) || scene.same_but_camera(last)
+            })
+        })
+    }
+
+    /// Average the last second of `series` for the current scene, including the exact camera
+    /// view. Returns `None` if no recent measurements match.
+    fn exact(&self, series: &Series) -> Option<Recent> {
+        let own = &self.scene;
         series.average(self.oldest(), |scene| {
-            std::ptr::eq(scene, &**last) || scene.same_but_camera(last)
+            std::ptr::eq(scene, &**own) || *scene == **own
         })
     }
 
@@ -276,9 +290,7 @@ impl Timings {
     /// Average the last second of GPU or frame times for the current scene, including
     /// the exact camera view. Returns `None` if no recent measurements match.
     pub fn current(&self) -> Option<Recent> {
-        let own = &self.scene;
-        let same = |scene: &Scene| std::ptr::eq(scene, &**own) || *scene == **own;
-        self.main().1.average(self.oldest(), same)
+        self.exact(self.main().1)
     }
 
     /// Save the current scene's averages for comparison. If no recent frames match,
@@ -307,19 +319,18 @@ impl Timings {
     }
 }
 
-/// Record the interval between frames against the scene shown in the earlier frame.
+/// Note when this frame starts and how long the previous one took.
 fn frames(mut timings: ResMut<Timings>, time: Res<Time<Real>>) {
-    if !timings.shown {
-        return;
+    if timings.shown {
+        timings.now = time.elapsed_secs_f64();
+        timings.interval = time.delta_secs() * 1e3;
     }
-    timings.now = time.elapsed_secs_f64();
-    let sample = Sample {
-        at: timings.now,
-        scene: timings.scene.clone(),
-        ms: time.delta_secs() * 1e3,
-        parts: Parts::Missing,
-    };
-    timings.frame.push(sample);
+}
+
+/// Returns whether a frame drew everything that its scene shows. A baked model stays missing
+/// until it is ready, for example after a new bake, and such frames are too fast to compare.
+fn complete(scene: &Scene, stats: &LodModelStats) -> bool {
+    !scene.view.baked || (stats.ready > 0 && stats.waiting == 0 && stats.draws > 0)
 }
 
 /// Record the scene before the controls change the next frame's view.
@@ -390,11 +401,8 @@ fn exchange(
     mut commands: Commands,
     probe: Option<ResMut<Probe>>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
+    stats: Res<LodModelStats>,
 ) {
-    let settings = *main.resource::<LodModelSettings>();
-    let canvas = main.get_resource::<Canvas>();
-    let image = canvas.and_then(|c| main.resource::<Assets<Image>>().get(&c.image));
-    let size = image.map_or(UVec2::ZERO, Image::size);
     let mut timings = main.resource_mut::<Timings>();
     if !timings.shown {
         if probe.is_some() {
@@ -408,17 +416,30 @@ fn exchange(
         }
         return;
     }
+    let settings = *main.resource::<LodModelSettings>();
+    let canvas = main.get_resource::<Canvas>();
+    let image = canvas.and_then(|c| main.resource::<Assets<Image>>().get(&c.image));
+    let size = image.map_or(UVec2::ZERO, Image::size);
 
-    // The CPU measurements belong to the previous frame.
-    let (now, last) = (timings.now, timings.scene.clone());
+    // The interval, the CPU times and the statistics belong to the previous frame.
+    let timings = &mut *main.resource_mut::<Timings>();
+    let now = timings.now;
     if let Some(probe) = &probe {
         let cpu: f64 = probe.steps.take_cpu().iter().map(|(_, ms)| ms).sum();
-        timings.cpu.push(Sample {
-            at: now,
-            scene: last,
-            ms: cpu as f32,
-            parts: Parts::Missing,
-        });
+        let times = [
+            (&mut timings.frame, timings.interval),
+            (&mut timings.cpu, cpu as f32),
+        ];
+        for (series, ms) in times {
+            if complete(&timings.scene, &stats) {
+                series.push(Sample {
+                    at: now,
+                    scene: timings.scene.clone(),
+                    ms,
+                    parts: Parts::Missing,
+                });
+            }
+        }
     }
 
     // Keep the cost of separate measurements out of the GPU time budget.
@@ -491,10 +512,10 @@ fn begin(
 fn finish(
     target: ViewQuery<&ViewTarget>,
     mut probe: ResMut<Probe>,
-    device: Res<RenderDevice>,
+    (device, stats): (Res<RenderDevice>, Res<LodModelStats>),
     mut ctx: RenderContext,
 ) {
-    if probe.waiting.len() >= MOST_WAITING {
+    if probe.waiting.len() >= MOST_WAITING || !complete(&probe.scene, &stats) {
         return;
     }
     let (device, encoder) = (device.wgpu_device(), ctx.command_encoder());
@@ -562,8 +583,16 @@ mod tests {
         draw(&mut timings, 0., &scene, 20., Parts::Missing);
         scene.view.yaw = 1.;
         draw(&mut timings, 0.1, &scene, 10., Parts::Missing);
+
+        // Once the camera stands still, the panel shows what Remember would save.
+        assert_eq!(timings.recent(&timings.gpu).unwrap().mean, 10.);
+        assert_eq!(timings.current(), timings.recent(&timings.gpu));
+
+        // While it moves, the latest views count together and there is nothing to remember.
+        scene.view.yaw = 2.;
+        timings.scene = Arc::new(scene.clone());
         assert_eq!(timings.recent(&timings.gpu).unwrap().mean, 15.);
-        assert_eq!(timings.current().unwrap().mean, 10.);
+        assert!(timings.current().is_none());
 
         // The old average remains available until the first frame at the new quality setting.
         scene.view.quality = ViewQuality::LOW;
@@ -573,6 +602,23 @@ mod tests {
         draw(&mut timings, 0.2, &scene, 4., Parts::Missing);
         assert_eq!(timings.recent(&timings.gpu).unwrap().mean, 4.);
         assert_eq!(timings.current().unwrap().mean, 4.);
+    }
+
+    #[test]
+    fn frames_without_the_whole_baked_model_do_not_count() {
+        let mut scene = Scene::default();
+        let mut stats = LodModelStats::default();
+        assert!(complete(&scene, &stats));
+        scene.view.baked = true;
+        assert!(!complete(&scene, &stats));
+
+        // A ready asset still needs its materials before anything is drawn.
+        stats.ready = 1;
+        assert!(!complete(&scene, &stats));
+        stats.draws = 2;
+        assert!(complete(&scene, &stats));
+        stats.waiting = 1;
+        assert!(!complete(&scene, &stats));
     }
 
     #[test]
@@ -681,6 +727,7 @@ mod tests {
             ("draw camera meshlets", "Triangles"),
             ("draw shadow meshlets", "Shadows"),
             ("draw meshlets that were hidden", "Triangles"),
+            ("clear stored shadows", "Shadows"),
             ("add stored shadows", "Shadows"),
         ] {
             assert_eq!(part(step).map(|i| PARTS[i]), Some(name), "{step}");

@@ -1357,8 +1357,13 @@ impl Renderer {
         if let Some(f) = &mut after {
             f(Stage::Selected, encoder);
         }
+        let mut cleared = None;
         for layer in frame.layers.iter().flatten().filter(|l| !l.ready) {
             drop(layer.begin(encoder, w::LoadOp::Clear(0.)));
+            cleared = Some(&layer.depth);
+        }
+        if cleared.is_some() {
+            canvas.mark(encoder, "clear stored shadows", 0, cleared);
         }
 
         // Shadows that may be stored go to their own layer first.

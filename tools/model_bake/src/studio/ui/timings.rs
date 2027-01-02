@@ -118,7 +118,7 @@ fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, budget: &LodBudget) {
         Checkbox::new(&mut timings.split, "Split"),
     )
     .on_hover_text(
-        "Measure triangles, voxels and shadows separately. \
+        "Estimate the time for triangles, voxels and shadows separately. \
          This can make the whole frame a little slower. \
          On Apple GPUs, time to choose what to draw can count towards the next part.",
     )
@@ -172,14 +172,14 @@ fn compare(ui: &mut Ui, timings: &mut Timings) {
     {
         timings.remember();
     }
-    let Some(old) = &timings.remembered else {
+    if !still {
+        ui.weak("To compare, keep the camera still and wait for the copies.");
+        return;
+    }
+    let (Some(old), Some(new)) = (&timings.remembered, timings.difference()) else {
         return;
     };
     let label = settings(&old.scene);
-    let Some(new) = timings.difference() else {
-        ui.weak(format!("Remembered {label}. Measuring…"));
-        return;
-    };
     ui.strong(format!("{} ({:+.0}%)", change(new.whole), new.percent));
     ui.weak(format!(
         "{} since {label}, which took {}",

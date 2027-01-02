@@ -130,10 +130,9 @@ Nothing is measured while the timings are hidden.
 | Frame | The time from one frame to the next, and the frames per second. It includes waiting for the screen, so it often stays the same when a setting gets cheaper. |
 | LODlets CPU | What LODlets does on the CPU to load detail and prepare the frame. |
 
-**Split** divides the GPU time of the baked model into triangles, voxels, shadows and the rest.
+**Split** estimates how the GPU time divides into triangles, voxels, shadows and the rest.
 On Apple GPUs, measuring the parts makes each one wait for the one before, so the whole frame can
-take a little longer. The time to choose what to draw can also count towards the next part there, so
-take small differences between the parts as estimates.
+take a little longer. The time to choose what to draw can also count towards the next part there.
 
 Studio pauses the split while **Limit GPU time** is on, because the extra work would count towards
 the limit. If a frame has too many steps to time them all, Studio says that the split is incomplete
@@ -141,8 +140,9 @@ and hides its times. The GPU total above it is still right.
 
 To compare two settings, wait a second and choose **Remember**. Then change the setting, for example
 from **Max** to **Low**. Studio shows the difference with its sign, such as “−6.20 ms (−51%)”.
-Both times only count frames of exactly the scene on screen, so **Remember** is greyed out while the
-camera moves or copies arrive.
+Both times only count frames of exactly the scene on screen, so you can't compare while the camera
+or the turntable moves or copies arrive. Frames in which the baked model was still loading don't
+count.
 
 You can change the quality, the thresholds, **LOD bias**, **Meshlets** or **Voxlets**, the budgets
 and the world chunks. Studio says “The scene changed too” if something else is different:
