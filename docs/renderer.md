@@ -165,7 +165,7 @@ pipelines use a separate layout described by `PipelineMaterial`.
 | --- | --- | --- | --- | --- |
 | Triangles | Batch, placements, visible list and objects at 0–3 | Geometry and material at 0–7 | Current and previous views at 0 and 1 | ID 1 enables fading |
 | Far meshes | Same frame inputs | Geometry and coverage at 0–4 | Same views | ID 1 enables fading |
-| Voxels | Views at 0 and 1, instances at 2, depth at 4, lists at 18 and 19 | Field at 0 | Unused | ID 2 selects compact encoding |
+| Voxels | Views at 0 and 1, instances at 2, objects at 3, depth at 4, lists at 18 and 19 | Field at 0 | Unused | ID 2 selects compact encoding |
 
 Call `surface` before discarding to keep texture derivatives valid. Test
 `given_away` in the camera and `casts_no_shadow` in shadow passes. The latter
@@ -179,7 +179,8 @@ Compile a `Program` into a `Shader`, and pass one `Material` for each of the mod
 `Look::materials`. The example uses a custom shader to draw the vein on each leaf.
 
 Bind group 3 is yours. Put your own textures and buffers in `Program::resources`, and read them
-in the shader with `@group(3)`. The example reads the vein brightness from a uniform buffer.
+in the shader with `@group(3)`. The example reads the vein brightness from a uniform buffer. To
+bind something else later, such as a larger buffer, call `set` on your copy of `Resources::group`.
 It gets the amount of transmitted light from the model in all three shaders. Use a uniform buffer for data
 that vertex shaders read, because LODlets already uses all eight storage buffers that wgpu allows
 there by default.
@@ -221,24 +222,32 @@ Shadow maps use `moved_shadow_corner`. Call `clamped` on its result on devices w
 
 `surface`, `camera_hit` and `far_surface` all return a colour that you can change before you store
 it, for example for autumn or snow. Change all three in the same way, or things change colour at
-the switch. Each also gives you the position in the world: `in.world` for triangles and far meshes,
-and `world` in the result of `camera_hit`.
+the switch. Changes that multiply the colour match best. Each also gives you the position in the
+world: `in.world` for triangles and far meshes, and `world` in the result of `camera_hit`.
+
+**To change only some materials,** give their names numbers in `Programs::materials`. All three
+results have a `Surface` with a `material`, which is that number, or 0 for other names. Far meshes
+blend materials, so theirs is always `lodlets::surface::MIXED`.
 
 ### Tell objects apart
 
-Each `Object` has two numbers for your own shaders, `custom`. LODlets passes them on and never
-uses them. They could be an ID, to find out which tree was clicked, or an index into a table of
-yours with more data. You can change them in any frame.
+Each `Object` has four numbers for your own shaders, `custom`. LODlets passes them on and never
+uses them. They could be a tint, an ID to find out which tree was clicked, or an index into a table
+of yours with more data. To store a decimal number, use `f32::to_bits` in Rust and `bitcast<f32>`
+in the shader. You can change them in any frame.
 
 | Shader | Where to read them |
 | --- | --- |
 | Pixel shader for triangles | `object_words(in)` in `lodlets::draw::meshlets`, for cameras |
 | Vertex shader for triangles | `rest(instance, index).custom`, also for shadow maps |
 | Voxels | `object_words(in)` in `lodlets::draw::voxlets` |
-| Far meshes | Not available |
+| Far meshes | `object_words(in)` in `lodlets::draw::far`, for the whole mesh |
 
-- **A far mesh can't tell its members apart,** because it joins many objects. Colour differences
-  that must last at any distance belong in [the baked colours](models.md#vary-the-colours). To find
+- **A far mesh has one set of numbers,** because it joins many objects. Set `Update::combine` to
+  choose them from those of its members. They are zeros otherwise. The function runs again when a
+  member joins, leaves or changes its numbers, and the mesh isn't built again. Pass the same
+  function to `Chunks::update` for [world chunks](world-chunks.md).
+- **A mixed group loses its mix.** Group objects that look alike, or use small groups. To find
   the object that was clicked, compare the position in the world with your own list.
 - **Stored shadows don't notice when the numbers change.** If your shaders use them to change the
   shape of a shadow, change `Look::version` too. This only matters with `store_shadows`.

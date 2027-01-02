@@ -107,11 +107,13 @@ pub fn tree(device: &w::Device, queue: &w::Queue) -> Result<GeneratedModel> {
         // This order must match the shader's material indices, wood first and leaves second.
         materials: vec![
             Material {
+                name: Some("Wood".into()),
                 part_name: Some("Wood".into()),
                 color: Vec4::new(0.16, 0.1, 0.06, 1.),
                 ..default()
             },
             Material {
+                name: Some("Leaf".into()),
                 part_name: Some("Leaf".into()),
                 color_texture: Some(0),
                 cutoff: Some(0.5),

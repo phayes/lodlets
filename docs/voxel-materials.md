@@ -32,7 +32,8 @@ All four cases used one material per voxel part.
 | Ridge linden | 1 | 4,637,576 | 33,148,644 | 33,148,763 |
 | Ridge scenery | 313 | 65,168,980 | 37,082,424 | 37,082,523 |
 
-The camera uploads 32 bytes per palette entry and keeps one default entry. A draw
+The camera uploaded 32 bytes per palette entry in these runs, and keeps one default
+entry. An entry now takes 48 bytes, because it also holds the material's number. A draw
 list uses an extra four bytes per slot for the palette reference. With 4,096 trees
 and four passes, allocated list and instance memory, including the palette buffer,
 went from 4,456,448 to 4,718,848 bytes. Resident voxel data stayed at 255,828 bytes.

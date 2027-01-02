@@ -557,7 +557,9 @@ fn plant(
   `StandardMaterial` does. A material with its own shaders calls one function to do the same.
   See `FadingMaterialPlugin`.
 - **Voxels and far meshes keep their baked colours**, so a very different material will
-  change at the switch. You can [change those colours too](#8-change-the-colours-of-voxels).
+  change at the switch. You can [change those colours too](#8-change-colours).
+- **A material with its own shaders can read each copy's data** with
+  `bevy_lodlets::copy::custom(in)`. See [Change colours](#8-change-colours).
 
 ### 7. Let triangles move
 
@@ -610,46 +612,90 @@ fn plant(
   with `--fresh-shadows` in the [example](#try-it). A lower [quality](#choose-a-quality) makes
   the wind stop closer to the camera, but hardly helps close up.
 
-### 8. Change the colours of voxels
+### 8. Change colours
 
-If your material changes colour, such as for autumn or snow, voxels and far meshes must change
-with it. Write the same change as a WGSL function, and add a plugin with it once:
+One function of yours can change the colours of triangles, voxels and far meshes, for example for
+autumn or snow. Each copy of a model also has four numbers of its own, so a forest of one tree can
+have many colours. This gives every tree a random tint and leaves trunks alone:
 
 ```rust
 use bevy::prelude::*;
-use bevy_lodlets::{LodColorPlugin, LodColorValues, LodletsPlugin};
+use bevy_lodlets::{LodColorPlugin, LodColorTable, LodCombinedData, LodModel, LodletsPlugin};
 
-const SNOW: &str = "
-    fn recolor(
-        color: vec3f, world: vec3f, normal: vec3f, custom: vec2u, values: array<vec4f, 4>,
-    ) -> vec3f {
-        return mix(color, vec3f(0.9), values[0].x * smoothstep(0.4, 0.8, normal.y));
+const AUTUMN: &str = "
+    fn recolor(surface: LodSurface) -> vec3f {
+        // Material 1 is leaves. Far meshes blend all materials.
+        if surface.material != 1u && surface.material != LOD_MIXED { return surface.color; }
+        let tint = bitcast<vec3f>(surface.custom.xyz);
+        return surface.color * mix(vec3f(1.), tint, lod_table[0].x);
     }
 ";
 
-fn snow(time: Res<Time>, mut values: ResMut<LodColorValues>) {
-    values.0[0].x = (time.elapsed_secs() / 60.).min(1.);
+fn plant(mut commands: Commands, assets: Res<AssetServer>) {
+    let oak = assets.load("oak.lodlets");
+    for i in 0..100 {
+        let red = 2. + (i * 7 % 10) as f32 / 5.;
+        let tint = [red, 0.8, 0.5].map(f32::to_bits);
+        commands.spawn((
+            LodModel {
+                custom: [tint[0], tint[1], tint[2], 0],
+                ..LodModel::new(oak.clone())
+            },
+            Transform::from_xyz(8. * (i % 10) as f32, 0., 8. * (i / 10) as f32),
+        ));
+    }
+}
+
+fn turn(time: Res<Time>, mut table: ResMut<LodColorTable>) {
+    table.0 = vec![Vec4::X * (time.elapsed_secs() / 60.).min(1.)];
 }
 
 fn main() {
+    let colors = LodColorPlugin::new(AUTUMN).with_material("Oak leaves", 1);
+    // A far mesh gets the numbers of its first tree.
+    let first = LodCombinedData::new(|copies| copies[0].custom);
     App::new()
-        .add_plugins((DefaultPlugins, LodletsPlugin, LodColorPlugin::new(SNOW)))
-        .add_systems(Update, snow)
+        .add_plugins((DefaultPlugins, LodletsPlugin, colors))
+        .insert_resource(first)
+        .add_systems(Startup, plant)
+        .add_systems(Update, turn)
         .run();
 }
 ```
 
+The [`autumn` example](../crates/bevy_lodlets/examples/autumn) has three species, a table with
+their colours, and snow that covers leaves but not trunks. To see it, run
+`cargo run --release --example autumn`.
+
+- **Changes that multiply the colour match best** between triangles, voxels and far meshes. A
+  voxel stores the average colour of what is inside it, and multiplying the average gives the
+  same result as multiplying each part. A change that depends on a threshold, or on the exact
+  normal, can look a little different on each side of the switch.
 - **Colours are linear**, not sRGB.
-- **The function runs for every voxel and far mesh.** It can't tell materials apart. To change
-  only leaves, check whether the colour is green.
-- **`LodColorValues`** holds 16 numbers of your choice, which you can change at any time.
-- **`custom` holds two numbers for each model**, from `LodModel::custom`. Use them to change the
-  voxels of one model without baking it again, for example to highlight it. Triangles can't read
-  them, because Bevy's materials have no place for them. Give the model
-  [materials of its own](#6-use-your-own-materials) for the same change.
-- **Far meshes always get zeros as `custom`**, because each joins many models. A change that
-  depends on it disappears where a far mesh takes over. Colour differences that must last at any
-  distance belong in [the colours that you bake](#vary-the-colours).
+- **`custom` holds four whole numbers for each copy**, from `LodModel::custom`. To store a decimal
+  number, use `f32::to_bits` in Rust and `bitcast<f32>` in the shader. You can change them in any
+  frame.
+- **`lod_table` holds as many rows as you like**, from the resource `LodColorTable`. If a copy
+  needs more than four numbers, put them in the table and the row's index in `custom`. An empty
+  table has one row of zeros. Reading past the end is safe, but gives zeros or some row of the
+  table, depending on the GPU.
+- **`surface.material` is the number that you gave to a material's name** with `with_material`,
+  or 0. It is `LOD_MIXED` for far meshes. The log warns about names that no loaded model has.
+- **Far meshes have one `custom` for all of their copies.** `LodCombinedData` chooses it, and it
+  is zero otherwise. **A mixed group therefore loses its mix.** Group copies that look alike, or
+  use small groups. [World chunks](world-chunks.md) work the same way, but leave out copies with
+  numbers of their own if there is no `LodCombinedData`.
+- **Materials with their own shaders** call the function themselves. Pass the colour through
+  `recolored` in the deferred fragment shader:
+
+  ```wesl
+  import bevy_lodlets::copy::{custom, material_number, recolored};
+
+  color = recolored(color, normal, in);
+  ```
+
+  `custom(in)` and `material_number(in)` also work on their own. On ordinary Bevy meshes they
+  return zeros, and colours stay the same.
 
 ## Bake a model already on the GPU
 
