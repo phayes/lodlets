@@ -11,6 +11,8 @@ mod compare;
 mod hud;
 #[path = "../common/measure.rs"]
 pub mod measure;
+#[path = "../common/memory.rs"]
+mod memory;
 mod models;
 mod panel;
 #[path = "../common/sharpen.rs"]
@@ -78,9 +80,8 @@ struct Args {
     target_ms: Option<f32>,
     #[command(flatten)]
     sharpen: sharpen::SharpenArgs,
-    /// Share this many MiB among model data, draw lists, shadows and far meshes.
-    #[arg(long)]
-    budget_mib: Option<u64>,
+    #[command(flatten)]
+    budget: memory::MemoryArgs,
     /// Align temporal dithering for comparisons. Reset history on this frame, then every 128 frames.
     #[arg(long, requires="capture", value_parser=clap::value_parser!(u32).range(1..=10000))]
     sample_at: Option<u32>,
@@ -301,7 +302,7 @@ fn main() -> Result<()> {
         let mut settings = app.world_mut().resource_mut::<LodModelSettings>();
         settings.budget.target_ms = args.target_ms;
         settings.budget.sharpen = args.sharpen.settings();
-        settings.budget.memory_bytes = args.budget_mib.map(|m| m.saturating_mul(1 << 20));
+        settings.budget.memory_bytes = args.budget.bytes();
     }
     app.world_mut()
         .resource_mut::<LodModelSettings>()

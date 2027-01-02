@@ -7,8 +7,8 @@ start off. The quality preset is the ceiling and the minimum defaults to
 
 In the Ridge viewer, open **Quality** with **H** if hidden. Drag a number or
 click it, type a value and press **Enter**. **GPU time, ms** updates while
-dragging. **Memory, MiB** accepts values from 1 MiB and applies when you
-release the mouse or finish typing.
+dragging. **Memory, MiB** accepts values from 256 MiB, [the minimum](#minimum-memory-budget),
+and applies when you release the mouse or finish typing.
 Changing a number turns that budget on. Each **On/Off** button keeps the last
 value. Without command-line limits the fields start at 16 ms and 512 MiB,
 both off. **Streaming, MiB** only appears when the shared memory budget is off.
@@ -147,7 +147,28 @@ depth and motion at full resolution. That remains untested. The floor
 still draws the view and reports the miss. We haven't established the
 settling and jump times on a quiet machine.
 
+## Minimum memory budget
+
+**The smallest memory budget is 256 MiB, lighting included.** If you set
+`LodBudget::memory_bytes` lower, LODlets uses 256 MiB. `None` means no limit.
+`LodBudget::memory_limit()` and `LodModelStats::memory_limit` give the limit in use,
+and `LodBudget::LEAST_MEMORY` is the minimum in bytes.
+
+**It is a limit, not a reservation.** A small scene uses only what it needs. A scene can
+also exceed the limit, because [some data is always needed](#storage).
+
+Smaller budgets left so little room for draw lists that a frame could need very many
+[selection rounds](#storage). Lighting at 4K, with sky occlusion and full-resolution sun
+shadows, takes about 204 MiB per camera before any models. Use a larger budget there, or
+the lists can still get short.
+
+The separate streaming limit, `LodStreaming::memory_bytes`, has no minimum. It only applies
+without a shared budget.
+
 ## Storage
+
+**The 192 MiB results below come from before the 256 MiB minimum.** You can't repeat them with
+the normal options, because LODlets now raises that budget.
 
 MiB in the settled view. Each pair compares a 2 GiB target with a 192 MiB
 target. The 1 GiB and 512 MiB cases kept the larger list sizes. At full
@@ -177,7 +198,7 @@ list and 2 MiB for a selection list, even if they exceed the target. This doesn'
 rule the problem out: the sizes were only tried on an M1 Max, and an app can
 still set `list_bytes` lower. Index storage can run out, in which case the
 renderer draws directly. A single placement still has to fit. Occupied voxel boxes keep their full allocation.
-The check example compares the rendered result even with a one-byte target.
+The check example compares the rendered result even with a one-byte target, which apps can't set.
 
 The memory counter covers model buffers including streamed triangles,
 textures and voxels, lists, cached shadow maps, far meshes, lighting and other
@@ -258,7 +279,8 @@ gtimeout 350 target/release/examples/ridge --wooded --paused --no-hud --size 192
 ```
 
 Repeat each view with `--target-ms 16`, `10` or `6`, or with
-`--budget-mib 2048`, `1024`, `512` or `192`. Use different output folders.
+`--budget-mib 2048`, `1024` or `512`. Use different output folders. The 192 MiB results
+can't be repeated, because anything below 256 now counts as [256 MiB](#minimum-memory-budget).
 The flight writes numbered frames and a CSV. The time in the model column
 is the most recent available sample and can lag the whole-frame column.
 

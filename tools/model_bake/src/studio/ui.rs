@@ -813,9 +813,10 @@ fn budgets(ui: &mut Ui, budget: &mut bevy_lodlets::LodBudget, stats: &bevy_lodle
     let mut memory = budget.memory_bytes.is_some();
     ui.checkbox(&mut memory, "Limit GPU memory");
     if memory {
-        let mut mib = budget.memory_bytes.unwrap_or(1024 << 20) >> 20;
+        let mut mib = budget.memory_limit().unwrap_or(1024 << 20) >> 20;
+        let least = bevy_lodlets::LodBudget::LEAST_MEMORY >> 20;
         ui.add(
-            Slider::new(&mut mib, 16..=8192)
+            Slider::new(&mut mib, least..=8192)
                 .logarithmic(true)
                 .suffix(" MiB"),
         );

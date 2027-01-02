@@ -996,6 +996,7 @@ fn crowd(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 list_bytes: bytes,
                 budget: bevy_lodlets::LodBudget {
                     memory_bytes,
+                    tiny_memory_for_checks: true,
                     ..default()
                 },
                 ..default()

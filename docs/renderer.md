@@ -441,7 +441,9 @@ camera motion. Pass `None` for the scene to use a fixed reverse depth of 0.01.
 `Timing::sharpen_step` gives the fractional step used by `Timing::quality`.
 Use `Timing::pressure()` for a continuous value from zero to one.
 
-For memory, `lodlets::budget::Memory::working` subtracts pinned model bytes and the
+For memory, take the target from `Budget::memory_limit()`, which raises it to at least
+[256 MiB](budgets.md#minimum-memory-budget). Nothing raises a number that you pass
+directly. `lodlets::budget::Memory::working` subtracts pinned model bytes and the
 lighting in use from the target. Pass the result to `Renderer::set_working_memory`
 before preparing views. Give far groups a share of that space. Subtract caches, lists, auxiliary
 buffers, far meshes and lighting from the original target before calling the

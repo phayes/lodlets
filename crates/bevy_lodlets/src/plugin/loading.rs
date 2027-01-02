@@ -96,6 +96,7 @@ pub(super) fn load(
     let models = &mut *models;
     models.timed_views.clear();
     let budget = scene.settings.budget;
+    let memory_limit = budget.memory_limit();
     let cameras = || {
         views
             .iter()
@@ -127,8 +128,8 @@ pub(super) fn load(
     }
     let mut next = LodModelStats {
         timing,
-        memory_limit: budget.memory_bytes,
-        peak_bytes: if stats.memory_limit == budget.memory_bytes {
+        memory_limit,
+        peak_bytes: if stats.memory_limit == memory_limit {
             stats.peak_bytes
         } else {
             0
@@ -187,7 +188,7 @@ pub(super) fn load(
     next.pinned_bytes = models.shared.loader.pinned_bytes();
     next.memory.lighting = lights.memory();
     let working = |limit| next.memory.working(limit, next.pinned_bytes);
-    let available = budget.memory_bytes.map(working);
+    let available = memory_limit.map(working);
     models.renderer.set_working_memory(available);
     if let Some(pipelines) = models.shared.loader.pipelines() {
         let mut update = Update {
@@ -231,7 +232,7 @@ pub(super) fn load(
 
     next.update_memory(&models.renderer);
     let mut streaming = scene.settings.streaming;
-    if let Some(limit) = budget.memory_bytes {
+    if let Some(limit) = memory_limit {
         streaming.memory_bytes = next.memory.for_models(limit);
     }
     let (loader, wants) = (&models.shared.loader, &mut models.renderer.wants);
@@ -262,7 +263,7 @@ pub(super) fn load(
                 looks[i] = None;
             }
         }
-        let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
+        let spare = memory_limit.map_or(settings.bytes, |limit| {
             // World fields can reuse their current space and reclaim unused lighting memory.
             let replaced = stats.chunks.bytes + next.memory.lighting.unused;
             limit.saturating_sub(next.memory.total().saturating_sub(replaced))
@@ -292,7 +293,7 @@ pub(super) fn load(
     // the extra memory counts only in the next frame. The total can exceed the budget for one
     // frame.
     let unused = next.memory.lighting.unused > 0;
-    if unused && budget.memory_bytes.is_some_and(|n| next.memory.over(n) > 0) {
+    if unused && memory_limit.is_some_and(|n| next.memory.over(n) > 0) {
         lights.release_unused();
         next.memory.lighting = lights.memory();
     }

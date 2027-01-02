@@ -33,18 +33,40 @@ impl Default for Sharpen {
 pub struct Budget {
     /// Positive milliseconds of GPU work per frame, across all views.
     pub target_ms: Option<f32>,
-    /// Soft target in bytes for the renderer's working set. Fixed storage can exceed it.
+    /// GPU memory limit in bytes shared across all views, including lighting. Use `None` for
+    /// no limit. The minimum is 256 MiB. Setting a limit does not reserve GPU memory.
+    ///
+    /// Data needed to draw the scene can exceed the limit. Use [`Self::memory_limit`] to
+    /// check which limit applies.
     pub memory_bytes: Option<u64>,
     /// Worst acceptable settings. Defaults to LOW. A field finer than the best stays at the best.
     pub minimum: Option<ViewQuality>,
     /// Optional extra time for low screen motion.
     pub sharpen: Sharpen,
+    /// Bypasses the 256 MiB minimum for this repository's checks only.
+    /// Keep this off in applications. Very small limits can make the GPU stop responding.
+    #[doc(hidden)]
+    pub tiny_memory_for_checks: bool,
 }
 
 impl Budget {
+    /// Minimum GPU memory limit (256 MiB), expressed in bytes.
+    pub const LEAST_MEMORY: u64 = 256 << 20;
+
     /// Invalid targets disable time control.
     pub fn target(self) -> Option<f32> {
         self.target_ms.filter(|t| t.is_finite() && *t > 0.)
+    }
+
+    /// Returns the GPU memory limit in bytes, or `None` for no limit. LODlets raises smaller
+    /// requests to the [256 MiB minimum](Self::LEAST_MEMORY). Pass the returned limit to
+    /// [`Memory`] methods that take one.
+    pub fn memory_limit(self) -> Option<u64> {
+        let least = match self.tiny_memory_for_checks {
+            true => 0,
+            false => Self::LEAST_MEMORY,
+        };
+        self.memory_bytes.map(|bytes| bytes.max(least))
     }
 }
 
@@ -882,6 +904,37 @@ mod tests {
         }
         assert_eq!(t.step, 0);
     }
+
+    #[test]
+    fn memory_limits_have_a_minimum() {
+        let limit = |memory_bytes| {
+            let budget = Budget {
+                memory_bytes,
+                ..Budget::default()
+            };
+            budget.memory_limit()
+        };
+        let least = 256 << 20;
+        assert_eq!(Budget::LEAST_MEMORY, least);
+        for small in [0, 1, 32 << 20, least - 1, least] {
+            assert_eq!(limit(Some(small)), Some(least), "{small}");
+        }
+        for large in [least + 1, 512 << 20, u64::MAX] {
+            assert_eq!(limit(Some(large)), Some(large));
+        }
+        assert_eq!(limit(None), None);
+
+        // With the minimum disabled, even a zero-byte limit stays unchanged.
+        for memory_bytes in [None, Some(0), Some(1), Some(least + 1)] {
+            let budget = Budget {
+                memory_bytes,
+                tiny_memory_for_checks: true,
+                ..Budget::default()
+            };
+            assert_eq!(budget.memory_limit(), memory_bytes);
+        }
+    }
+
     #[test]
     fn memory_floor_is_saturating() {
         let m = Memory {

@@ -116,7 +116,8 @@ pub struct MatteMeshlets;
 /// GPU memory budgets shared by all [`LodModel`] entities. Set detail with [`LodQuality`].
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct LodModelSettings {
-    /// Optional frame time and memory targets shared by all cameras.
+    /// Optional frame time target and GPU memory limit shared by all cameras.
+    /// Lighting counts toward the limit. LODlets raises limits below 256 MiB to 256 MiB.
     pub budget: draw::Budget,
     /// Optional GPU cache of distant, static, whole-model voxels. Disabled by default.
     pub chunks: Option<draw::ChunkSettings>,

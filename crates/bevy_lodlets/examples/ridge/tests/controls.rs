@@ -157,13 +157,13 @@ fn live_controls() {
     );
     w.trigger(ValueChange {
         source: mib,
-        value: 192i64,
+        value: 320i64,
         is_final: false,
     });
     assert_eq!(w.resource::<LodModelSettings>().budget.memory_bytes, None);
     w.trigger(ValueChange {
         source: mib,
-        value: 192i64,
+        value: 320i64,
         is_final: true,
     });
     advance(&mut app);
@@ -171,7 +171,7 @@ fn live_controls() {
     let budget = w.resource::<LodModelSettings>().budget;
     assert_eq!(
         (budget.target_ms, budget.memory_bytes),
-        (Some(12.5), Some(192 << 20))
+        (Some(12.5), Some(320 << 20))
     );
     assert!(w.get::<Checked>(sky).is_some() && w.get::<Checked>(shadow).is_some());
     let l = w.get::<LodLighting>(camera).unwrap();
@@ -225,7 +225,18 @@ fn live_controls() {
     click(&mut app, time_button);
     assert_eq!(current(&app).target_ms, Some(16.));
     type_number(&mut app, mib, "0");
-    assert_eq!(current(&app).memory_bytes, Some(1 << 20));
+    assert_eq!(current(&app).memory_bytes, Some(256 << 20));
+
+    // If code requests less than 256 MiB, the field still shows 256.
+    let show = |app: &mut App, bytes: u64| {
+        let mut settings = app.world_mut().resource_mut::<LodModelSettings>();
+        settings.budget.memory_bytes = Some(bytes);
+        advance(app);
+        app.world().get::<NumericValue>(mib).copied()
+    };
+    for (bytes, shown) in [(300 << 20, 300), (32 << 20, 256)] {
+        assert_eq!(show(&mut app, bytes), Some(NumericValue::I64(shown)));
+    }
     click(&mut app, shadow);
     advance(&mut app);
     let w = app.world_mut();

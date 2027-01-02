@@ -859,6 +859,10 @@ fn sharpen(mut settings: ResMut<LodModelSettings>) {
 }
 ```
 
+**The smallest memory target is 256 MiB, lighting included.** LODlets raises anything lower.
+It is a limit, not a reservation, so small scenes use less. See
+[the minimum](budgets.md#minimum-memory-budget).
+
 The memory target replaces the separate stream and far mesh targets. With
 plenty of room the lists retain their usual capacity. Under pressure, meshlets
 use more selection rounds and can fall back to drawing directly. The shadow

@@ -91,10 +91,12 @@ fn slab() -> Result<Arc<LightScene>> {
     Ok(scene.into())
 }
 
+/// Allows checks to set GPU memory limits below 256 MiB.
 fn limit(check: &mut Check, memory_bytes: Option<u64>) {
     check.app.insert_resource(LodModelSettings {
         budget: LodBudget {
             memory_bytes,
+            tiny_memory_for_checks: true,
             ..default()
         },
         ..default()
@@ -194,6 +196,41 @@ fn totals(check: &mut Check, scene: &Arc<LightScene>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Checks that LODlets raises only limits below 256 MiB and leaves `None` unlimited.
+fn minimum(check: &mut Check, scene: &Arc<LightScene>) -> Result<()> {
+    let least = LodBudget::LEAST_MEMORY;
+    let size = UVec2::new(1920, 1080);
+    let view = camera(check, size);
+    for (asked, used) in [
+        (Some(0), Some(least)),
+        (Some(least - 1), Some(least)),
+        (Some(least), Some(least)),
+        (Some(least + 1), Some(least + 1)),
+        (None, None),
+    ] {
+        limit(check, asked);
+        let mut settings = check.app.world_mut().resource_mut::<LodModelSettings>();
+        settings.budget.tiny_memory_for_checks = false;
+
+        // Both effects fit within 256 MiB, so their data should stay cached when disabled.
+        for effects in [BOTH, NEITHER] {
+            light(check, &[view], &effects.lighting(scene));
+            run(check, 3)?;
+        }
+        let stats = check.stats();
+        ensure!(
+            stats.memory_limit == used,
+            "{asked:?} became {:?}",
+            stats.memory_limit
+        );
+        let mut kept = BOTH.bytes(size);
+        kept.unused = kept.total();
+        expect(check, &format!("unused lighting with {asked:?}"), kept)?;
+    }
+    check.app.world_mut().despawn(view);
+    run(check, 2)
 }
 
 /// Checks memory use as the camera changes size, lighting settings and activity.
@@ -468,6 +505,7 @@ fn images(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Res
 pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let scene = slab()?;
     totals(check, &scene)?;
+    minimum(check, &scene)?;
     changes(check, &scene)?;
     custom_lighting(check, &scene)?;
     detail(check, baker, &scene)?;

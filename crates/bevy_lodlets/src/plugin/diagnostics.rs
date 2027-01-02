@@ -34,8 +34,10 @@ pub struct LodModelStats {
     pub memory: draw::Memory,
     /// Runtime world fields. Their resident bytes are already included in model storage.
     pub chunks: draw::ChunkStats,
-    /// GPU memory target in bytes across all cameras, or `None` for no target.
-    /// Rendering continues even if required model data, draw lists and lighting exceed the target.
+    /// GPU memory limit in bytes shared by all cameras, including lighting, or `None` for no limit.
+    /// This shows the limit after LODlets applies the [256 MiB minimum](crate::LodBudget::LEAST_MEMORY).
+    ///
+    /// Rendering continues if the data needed to draw the scene exceeds the limit.
     /// Use [`LodMemory::over`](crate::LodMemory::over) to see how many extra bytes are in use.
     pub memory_limit: Option<u64>,
     /// Bytes that must remain resident even without any fine detail.
