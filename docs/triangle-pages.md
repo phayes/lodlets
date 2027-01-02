@@ -118,6 +118,8 @@ before, and in 14 to 20 after.
 
 The first three paths ran one after another, so turns and the flight start with
 the buffers that the path before them left. That is why the turns move nothing.
+The 192 MiB run can't be repeated now, because LODlets raises smaller budgets to
+[256 MiB](budgets.md#minimum-memory-budget).
 
 Large buffers can cost more memory than before while they are replaced, because
 both exist for several frames instead of one. In the flight, all memory for
