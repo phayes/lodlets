@@ -155,12 +155,13 @@ settling and jump times on a quiet machine.
 and `LodBudget::LEAST_MEMORY` is the minimum in bytes.
 
 **It is a limit, not a reservation.** A small scene uses only what it needs. A scene can
-also exceed the limit, because [some data is always needed](#storage).
+also exceed the limit, because [some data is always needed](#storage) and draw lists
+[can't get too short](#most-selection-rounds).
 
-Smaller budgets left so little room for draw lists that a frame could need very many
-[selection rounds](#storage). Lighting at 4K, with sky occlusion and full-resolution sun
-shadows, takes about 204 MiB per camera before any models. Use a larger budget there, or
-the lists can still get short.
+Smaller budgets leave so little room for draw lists that a frame needs many slow
+[selection rounds](#most-selection-rounds). Lighting at 4K, with sky occlusion and
+full-resolution sun shadows, takes about 204 MiB per camera before any models. Use a larger
+budget there, or the lists can still get short.
 
 The separate streaming limit, `LodStreaming::memory_bytes`, has no minimum. It only applies
 without a shared budget.
@@ -191,14 +192,42 @@ Keep enough room for full lists if speed matters.
 A list's payload counts visible entries and indices across selection rounds
 for the last camera. It excludes intermediate candidates. The same storage
 can be used for many rounds, so payload can exceed capacity. With a small
-allowance, shortening the lists increases the number of rounds. This costs speed,
-and with too many rounds the GPU can stop responding. To lower that risk, the
-smallest sizes that LODlets picks from a memory target are 4 MiB for the index
-list and 2 MiB for a selection list, even if they exceed the target. This doesn't
-rule the problem out: the sizes were only tried on an M1 Max, and an app can
-still set `list_bytes` lower. Index storage can run out, in which case the
+allowance, shortening the lists increases the number of rounds. This costs speed.
+The smallest sizes that LODlets picks from a memory target are 4 MiB for the index
+list and 2 MiB for a selection list, even if they exceed the target.
+Index storage can run out, in which case the
 renderer draws directly. A single placement still has to fit. Occupied voxel boxes keep their full allocation.
 The check example compares the rendered result even with a one-byte target. Only the checks go below the minimum.
+
+### Most selection rounds
+
+**All cameras of a frame share 128 selection rounds.** If a camera needs more than its share,
+LODlets makes the selection lists longer. The image stays the same. This also applies to a small
+`list_bytes` that your app sets, and on every graphics backend.
+
+**Longer lists can exceed the memory budget.** They count in `memory.lists`, so models get less
+room for detail from the next frame on. The lists stay longer until the list size that the budget
+allows changes, or a camera is added or removed.
+
+**Without this limit, an app on macOS could lose its GPU device.** Metal needs a command buffer for
+every pass and another one in front of it. wgpu allows 4,096 that haven't been submitted yet, and
+reports the device as lost if there is one more. Everything in the frame counts, including your
+app's own passes.
+
+| Part of a round | Command buffers |
+| --- | ---: |
+| Choose meshlets | 2 |
+| Draw them | 2 |
+| Copy the depth and update the depth pyramid, with `SkipHiddenMeshlets` | 3 |
+| Check hidden meshlets and draw those that show, with `SkipHiddenMeshlets` | 4 |
+
+So 128 rounds take up to 1,408, and leave about 2,700 for everything else. Each shadow map adds a
+few more, no matter how many rounds there are. A camera always gets at least 8 rounds. If many
+cameras appear in the same frame, they can therefore exceed 128 together.
+
+**Very many cameras or passes can still reach wgpu's limit.** LODlets doesn't count the passes of
+your app. If you draw dozens of cameras, submit your work in several parts. Bevy hides wgpu's
+warning about this. To see it, set `RUST_LOG=wgpu_hal=warn,bevy_render=info`.
 
 The memory counter covers model buffers including streamed triangles,
 textures and voxels, lists, cached shadow maps, far meshes, lighting and other

@@ -22,6 +22,7 @@ mod load;
 mod model;
 pub(crate) mod pages;
 mod report;
+mod rounds;
 mod shadow;
 mod shift;
 #[cfg(test)]

@@ -148,6 +148,7 @@ struct Settings {
     error: f32,
     skip_hidden: bool,
     passes: usize,
+    list_bytes: u64,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -155,6 +156,7 @@ impl Default for Settings {
             error: 1.,
             skip_hidden: false,
             passes: 4,
+            list_bytes: 64 << 20,
         }
     }
 }
@@ -174,7 +176,7 @@ impl Settings {
             store_shadows: false,
             crowds: false,
             voxel_passes: Some(self.passes),
-            list_bytes: 64 << 20,
+            list_bytes: self.list_bytes,
         }
     }
 }

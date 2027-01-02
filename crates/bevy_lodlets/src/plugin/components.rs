@@ -121,14 +121,17 @@ pub struct LodModelSettings {
     pub budget: draw::Budget,
     /// Optional GPU cache of distant, static, whole-model voxels. Disabled by default.
     pub chunks: Option<draw::ChunkSettings>,
-    /// Target bytes per meshlet selection list. Each of the three lists defaults to
-    /// 64 MiB. Larger scenes draw in multiple rounds, which costs time but preserves
-    /// the image.
+    /// Target size in bytes for each of the three lists used to select meshlets to draw.
+    /// Each defaults to 64 MiB. Smaller lists can save GPU memory but may slow down rendering
+    /// because the scene takes more rounds to draw.
     ///
-    /// Lists grow as needed and keep their allocations. Each can reach twice the target
-    /// or more if a single mesh placement requires it. Voxel lists are separate and
-    /// uncapped. Allow about 256 bytes per model part for each camera and shadow map
-    /// containing it.
+    /// All cameras share a target of 128 rounds per frame, with at least 8 available to each.
+    /// LODlets reuses list allocations and may round their sizes up to the next power of two.
+    /// Lists can exceed both the target size and the memory budget to fit a single mesh
+    /// placement or keep a camera within its share of rounds.
+    ///
+    /// Voxel lists have no size limit. Allow about 256 bytes per model part for each camera
+    /// and shadow map that includes it.
     pub list_bytes: u64,
     /// How triangles, voxels and texture levels load from files, and how much memory they may use together.
     ///

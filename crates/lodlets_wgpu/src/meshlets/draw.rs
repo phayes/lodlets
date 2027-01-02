@@ -543,12 +543,19 @@ impl Lists {
     /// Cap the optional index acceleration. Excess triangles use the direct draw.
     pub fn limit(&mut self, cap: Option<u64>) {
         if self.cap != cap && cap.is_some() {
-            *self = Self {
-                triangles: self.triangles,
-                ..Default::default()
-            };
+            self.free();
         }
         self.cap = cap;
+    }
+
+    /// Releases the draw buffers so the next draw can allocate smaller ones. Keeps the index
+    /// buffer cap and the triangle count used to size it.
+    pub fn free(&mut self) {
+        *self = Self {
+            cap: self.cap,
+            triangles: self.triangles,
+            ..Default::default()
+        };
     }
 
     /// Makes room for as many triangles as an earlier frame had. Without these reports, large

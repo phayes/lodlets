@@ -362,6 +362,63 @@ fn skipping_hidden_meshlets_keeps_the_image() {
     assert!(hidden > 500);
 }
 
+/// Checks that a tiny list target still produces nearly the same image as a single round
+/// when one or more cameras draw together. Too many rounds can exhaust Metal's supply of
+/// command buffers and cause wgpu to report a lost device.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn tiny_lists_need_no_more_rounds_than_one_submission_allows() {
+    const SIDE: i32 = 40;
+    let places = (0..SIDE * SIDE).map(|i| {
+        let at = Vec3::new((i % SIDE) as f32, 0., (i / SIDE) as f32) - SIDE as f32 / 2.;
+        let turn = Mat4::from_rotation_y(i as f32);
+        Mat4::from_translation(0.15 * at.with_y(0.)) * turn * Mat4::from_scale(Vec3::splat(0.1))
+    });
+    let objects = copies(&places.collect::<Vec<_>>());
+    let camera = camera(DVec3::new(0.5, 4., 5.));
+
+    for skip_hidden in [false, true] {
+        for cameras in [1, 4] {
+            // Use a separate device for each case so a device loss can't affect the others.
+            let (device, queue) = open();
+            let (sender, lost) = std::sync::mpsc::channel();
+            device.set_device_lost_callback(move |_, message| _ = sender.send(message));
+            let shoot = |list_bytes| {
+                let mut app = App::new((&device, &queue), program().unwrap(), SIZE).unwrap();
+                let settings = Settings {
+                    skip_hidden,
+                    list_bytes,
+                    ..Default::default()
+                };
+                let mut rounds = vec![];
+                // The second frame has known cameras and can use the first frame's depth to
+                // skip hidden meshlets when enabled.
+                for _ in 0..2 {
+                    let drawn = app.draw_cameras(cameras, camera, &objects, &settings);
+                    let (own, totals) = drawn.unwrap();
+                    if let Ok(message) = lost.try_recv() {
+                        panic!("{own:?} rounds lost the device: {message}");
+                    }
+                    assert_eq!(totals.len(), cameras as usize);
+                    assert!(totals.iter().all(|t| t.missed == 0 && t.drawn[0] > 0));
+                    rounds = own;
+                }
+                (rounds, read(&device, &queue, &app))
+            };
+            let (rounds, whole) = shoot(64 << 20);
+            assert!(rounds.iter().all(|&rounds| rounds == 1), "{rounds:?}");
+            let (rounds, image) = shoot(1);
+            eprintln!("{cameras} cameras, skip hidden {skip_hidden}: {rounds:?} rounds");
+            assert!(rounds.iter().all(|&rounds| rounds > 1), "{rounds:?}");
+            assert!(rounds.iter().sum::<usize>() <= 128, "{rounds:?}");
+            let differ = whole.iter().zip(&image).filter(|(a, b)| a != b).count();
+            assert!(compare(&whole, &image)[0] > 50_000);
+            // Triangles at the same depth can win in a different order.
+            assert!(differ <= 4, "{differ} pixels differ");
+        }
+    }
+}
+
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn shaders_read_the_numbers_of_each_object() {
