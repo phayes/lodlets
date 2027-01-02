@@ -15,6 +15,7 @@ use bevy::{
 use lodlets::{ModelConfig, ModelFile};
 use preview::Mode;
 use std::{fs, time::Duration};
+use timings::Timings;
 
 #[path = "../../../../crates/bevy_lodlets/examples/model/sample.rs"]
 mod sample;
@@ -451,17 +452,8 @@ fn compare_representations(app: &mut App, image: &Handle<Image>) {
     app.world_mut().resource_mut::<Studio>().view = original;
 }
 
-#[test]
-#[ignore = "uses a native GPU and Bevy's render world"]
-fn compare_bake_and_reopen() {
-    let folder = bush("gpu-studio");
-    // These rules never match. They cannot be recovered from the resolved parts.
-    let recipe = format!(
-        "{}  Twig.*: {{ preset: twigs }}\n  '*_bark': {{ preset: wood }}\n",
-        sample::CONFIG
-    );
-    fs::write(folder.at("bush.lodrecipe.yml"), &recipe).unwrap();
-    let recipe = ModelConfig::from_yaml(&recipe).unwrap();
+/// Starts Studio without a window. Returns the image that it draws to instead.
+fn offscreen() -> (App, Handle<Image>) {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -492,6 +484,91 @@ fn compare_bake_and_reopen() {
             commands.entity(*camera).insert(output.clone());
         },
     );
+    (app, image)
+}
+
+/// Draws for a second and a half, so that every average covers only these frames.
+fn settle(app: &mut App) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        app.update();
+    }
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn timings_measure_the_preview_only_while_shown() {
+    let folder = bush("gpu-timings");
+    let (mut app, image) = offscreen();
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    picture(&mut app, &image, "timings-hidden");
+
+    // Hidden times cost nothing, because there are no timers.
+    let timed = |app: &App| {
+        let render = app.sub_app(bevy::render::RenderApp).world();
+        render.contains_resource::<bevy_lodlets::StepTimes>()
+    };
+    assert!(!timed(&app));
+    app.world_mut().resource_mut::<Timings>().shown = true;
+    settle(&mut app);
+    assert!(timed(&app));
+    let timings = app.world().resource::<Timings>();
+    let now = timings.now;
+    let recent = |series: &timings::Series| series.recent(now).map_or(0., |r| r.mean);
+    assert!(recent(&timings.frame) > 0. && recent(&timings.cpu) > 0.);
+    println!(
+        "GPU {} ms, frame {} ms, CPU {} ms",
+        recent(&timings.gpu),
+        recent(&timings.frame),
+        recent(&timings.cpu)
+    );
+    if timings.unsupported {
+        return;
+    }
+    assert!(recent(&timings.gpu) > 0.);
+    assert!(timings.parts[0].recent(now).is_none());
+    picture(&mut app, &image, "timings");
+
+    // The parts fit into the whole frame.
+    app.world_mut().resource_mut::<Timings>().split = true;
+    settle(&mut app);
+    let timings = app.world().resource::<Timings>();
+    let now = timings.now;
+    let recent = |series: &timings::Series| series.recent(now).unwrap().mean;
+    let parts = timings.parts.each_ref().map(recent);
+    println!("Split {parts:?} of {} ms", recent(&timings.gpu));
+    assert!(parts[0] > 0. && parts.iter().sum::<f32>() <= 1.05 * recent(&timings.gpu));
+    picture(&mut app, &image, "timings-split");
+
+    // A time budget pauses the split, so that it measures the same work as before.
+    let mut settings = app
+        .world_mut()
+        .resource_mut::<bevy_lodlets::LodModelSettings>();
+    settings.budget.target_ms = Some(10.);
+    settle(&mut app);
+    let timings = app.world().resource::<Timings>();
+    assert!(timings.parts[0].recent(timings.now).is_none());
+    picture(&mut app, &image, "timings-budget");
+    app.world_mut().resource_mut::<Timings>().shown = false;
+    settle(&mut app);
+    assert!(!timed(&app));
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn compare_bake_and_reopen() {
+    let folder = bush("gpu-studio");
+    // These rules never match. They cannot be recovered from the resolved parts.
+    let recipe = format!(
+        "{}  Twig.*: {{ preset: twigs }}\n  '*_bark': {{ preset: wood }}\n",
+        sample::CONFIG
+    );
+    fs::write(folder.at("bush.lodrecipe.yml"), &recipe).unwrap();
+    let recipe = ModelConfig::from_yaml(&recipe).unwrap();
+    let (mut app, image) = offscreen();
     picture(&mut app, &image, "welcome");
     compare_glass(&mut app, &image);
     let mut studio = app.world_mut().resource_mut::<Studio>();

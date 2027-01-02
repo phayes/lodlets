@@ -1,0 +1,163 @@
+use super::*;
+use crate::studio::timings::{PARTS, Recent, SPAN, Series, Timings};
+
+/// Height of the strip that [`strip`] fills.
+pub(super) const HEIGHT: f32 = 84.;
+
+/// Writes milliseconds with more digits for short times.
+fn ms(value: f32) -> String {
+    let digits = if value < 9.995 { 2 } else { 1 };
+    format!("{value:.digits$} ms")
+}
+
+/// Shows the times of the last second on the left and a graph of the last few seconds on the
+/// right. Set `baked` while the baked model is in view and `limited` while a GPU time limit is on.
+pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
+    let graph_width = (ui.available_width() * 0.34).clamp(160., 420.);
+    ui.horizontal(|ui| {
+        let size = vec2(
+            ui.available_width() - graph_width - 14.,
+            ui.available_height(),
+        );
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::LEFT), |ui| {
+            ui.set_width(size.x);
+            ui.spacing_mut().item_spacing.y = 3.;
+            ui.horizontal(|ui| totals(ui, timings));
+            ui.horizontal(|ui| split(ui, timings, baked, limited));
+        });
+        graph(ui, timings, vec2(graph_width, HEIGHT - 14.));
+    });
+}
+
+fn totals(ui: &mut Ui, timings: &Timings) {
+    let now = timings.now;
+    let value = |ui: &mut Ui, name: &str, series: &Series, more: &dyn Fn(Recent) -> String| {
+        ui.weak(name);
+        match series.recent(now) {
+            Some(recent) => {
+                ui.strong(ms(recent.mean));
+                ui.weak(format!("{}slowest {}", more(recent), ms(recent.slowest)))
+            }
+            None => ui.weak("measuring…"),
+        }
+    };
+    if timings.unsupported {
+        ui.colored_label(GOLD, "This GPU can't measure its own time.");
+    } else {
+        value(ui, "GPU", &timings.gpu, &|_| String::new()).on_hover_text(
+            "Time the GPU takes to draw the preview, without Studio's panels. \
+             The average and the slowest frame of the last second.",
+        );
+        ui.separator();
+    }
+    value(ui, "Frame", &timings.frame, &|recent| {
+        format!("{:.0} fps · ", 1e3 / recent.mean.max(1e-3))
+    })
+    .on_hover_text("Time from one frame to the next. It includes waiting for the screen.");
+    if ui.available_width() > 200. {
+        ui.separator();
+        value(ui, "LODlets CPU", &timings.cpu, &|_| String::new()).on_hover_text(
+            "CPU time that LODlets takes to load detail and prepare each frame. \
+             Bevy and Studio take more.",
+        );
+    }
+}
+
+fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
+    if timings.unsupported {
+        return;
+    }
+    ui.add_enabled(
+        baked && !limited,
+        Checkbox::new(&mut timings.split, "Split"),
+    )
+    .on_hover_text(
+        "Measure triangles, voxels and shadows separately. \
+         This can make the whole frame a little slower.",
+    )
+    .on_disabled_hover_text(if limited {
+        "Turn off Limit GPU time first. Measuring the parts would change what the limit measures."
+    } else {
+        "Show the baked model to split its time"
+    });
+    if !(timings.split && baked && !limited) {
+        return;
+    }
+
+    // Add what Bevy draws, so the numbers add up to the GPU time.
+    let recent = |series: &Series| series.recent(timings.now).map(|recent| recent.mean);
+    let parts = timings.parts.each_ref().map(recent);
+    let (Some(whole), [Some(triangles), Some(voxels), Some(shadows)]) =
+        (recent(&timings.gpu), parts)
+    else {
+        ui.weak("measuring…");
+        return;
+    };
+    let rest = (whole - triangles - voxels - shadows).max(0.);
+    let names = PARTS.into_iter().chain(["Rest"]);
+    for (name, value) in names.zip([triangles, voxels, shadows, rest]) {
+        ui.weak(name);
+        let label = ui.label(ms(value));
+        if name == "Rest" {
+            label.on_hover_text("Lighting, sky, ground and effects that Bevy draws");
+        }
+    }
+}
+
+/// Returns the smallest of 1, 2 or 5 times a power of ten that is at least `most`.
+fn round_up(most: f32) -> f32 {
+    let power = 10f32.powf(most.max(0.1).log10().floor());
+    let steps = [1., 2., 5., 10.].map(|step| step * power);
+    steps.into_iter().find(|&s| s >= most).unwrap_or(steps[3])
+}
+
+fn graph(ui: &mut Ui, timings: &Timings, size: Vec2) {
+    let (name, series) = if timings.unsupported {
+        ("Frame", &timings.frame)
+    } else {
+        ("GPU", &timings.gpu)
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.on_hover_text(format!(
+        "{name} time of every frame in the last {SPAN:.0} seconds"
+    ));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3., PANEL);
+
+    // Leave room for the scale above the line.
+    let plot = rect.shrink2(vec2(6., 4.)).with_min_y(rect.top() + 17.);
+    let most = series.points(timings.now).map(|(_, ms)| ms);
+    let top = round_up(most.fold(0., f32::max));
+    let line = series.points(timings.now).map(|(age, ms)| {
+        pos2(
+            plot.right() - (age / SPAN) as f32 * plot.width(),
+            plot.bottom() - ms / top * plot.height(),
+        )
+    });
+    for y in [plot.top(), plot.bottom()] {
+        painter.hline(plot.x_range(), y, Stroke::new(1., EDGE));
+    }
+    painter.add(Shape::line(line.collect(), Stroke::new(1.5, INK)));
+
+    let font = FontId::proportional(11.5);
+    let scale = format!("{name}, 0 to {top} ms");
+    let corners = [
+        (rect.left_top(), Align2::LEFT_TOP, scale),
+        (
+            rect.right_top(),
+            Align2::RIGHT_TOP,
+            format!("last {SPAN:.0} s"),
+        ),
+    ];
+    for (corner, align, text) in corners {
+        let inset = if align == Align2::LEFT_TOP { 6. } else { -6. };
+        painter.text(corner + vec2(inset, 2.), align, text, font.clone(), SUB);
+    }
+}
+
+#[test]
+fn the_graph_scale_is_a_round_number() {
+    for (most, top) in [(0., 0.1), (0.7, 1.), (3., 5.), (16.7, 20.), (64., 100.)] {
+        assert!((round_up(most) - top).abs() < 1e-4, "{most}");
+    }
+}

@@ -25,6 +25,7 @@ use anyhow::{Result, ensure};
 use glam::{DMat4, Mat4};
 use lodlets::rules::ALL;
 use std::{
+    cell::Cell,
     collections::HashMap,
     ops::Deref,
     sync::Arc,
@@ -1356,17 +1357,27 @@ impl Renderer {
             bindings,
         };
         if let Some(meshlets) = meshlets {
+            // Mark the end of each step when the next one starts.
+            let step = Cell::new("choose meshlets");
             meshlets.record(
                 (device, &pipelines.meshlets),
                 encoder,
                 views,
-                |e, view, moves| begin(target, e, view, moves),
+                |e, view, moves| {
+                    let names = ["draw camera meshlets", "draw shadow meshlets"];
+                    let next = names[usize::from(view > 0)];
+                    let done = step.replace(next);
+                    if done != next {
+                        canvas.mark(e, done);
+                    }
+                    begin(target, e, view, moves)
+                },
                 |e| {
                     canvas.copy_depth(e);
                     see(e);
                 },
             );
-            canvas.mark(encoder, "choose and draw meshlets");
+            canvas.mark(encoder, step.get());
         }
 
         if let Some(f) = &mut after {

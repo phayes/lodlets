@@ -1,7 +1,9 @@
 //! The view controls and recipe stay visible while switching render modes.
 mod inspect;
 mod recipe;
+mod timings;
 
+use super::timings::Timings;
 use super::{
     Action, Studio,
     document::{self, Document},
@@ -353,6 +355,7 @@ fn canvas(
     canvas: &Canvas,
     images: &mut Assets<BevyImage>,
     icon: TextureId,
+    timings: &mut Timings,
 ) {
     let Some(doc) = studio.doc.as_deref() else {
         ui.add_space((ui.available_height() * 0.44 - 115.).max(0.));
@@ -409,6 +412,8 @@ fn canvas(
         }
         ui.toggle_value(&mut view.spin, "Turntable")
             .on_hover_text("Space");
+        ui.toggle_value(&mut timings.shown, "Timings")
+            .on_hover_text("Show how long each frame takes");
         if ui.available_width() > 380. {
             ui.weak("Drag to orbit   ·   Right drag to pan   ·   Scroll to zoom");
         }
@@ -646,9 +651,10 @@ fn shortcuts(ctx: &Context, studio: &mut Studio) {
 }
 
 pub fn draw(
-    (mut settings, stats): (
+    (mut settings, stats, mut timings): (
         ResMut<bevy_lodlets::LodModelSettings>,
         Res<bevy_lodlets::LodModelStats>,
+        ResMut<Timings>,
     ),
     mut context: Single<&mut EguiContext, With<PrimaryEguiContext>>,
     mut studio: ResMut<Studio>,
@@ -687,6 +693,20 @@ pub fn draw(
         .exact_size(34.)
         .resizable(false)
         .show(&mut root, |ui| bottom(ui, studio, &stats));
+    if timings.shown && studio.doc.is_some() {
+        let limited = settings.budget.target().is_some();
+        Panel::bottom("timings")
+            .frame(
+                Frame::NONE
+                    .fill(BASE)
+                    .inner_margin(Margin::symmetric(14, 7)),
+            )
+            .exact_size(timings::HEIGHT)
+            .resizable(false)
+            .show(&mut root, |ui| {
+                timings::strip(ui, &mut timings, studio.view.baked, limited)
+            });
+    }
     if let Some(error) = &studio.error {
         let mut close = false;
         Panel::top("error")
@@ -758,7 +778,14 @@ pub fn draw(
                 .inner_margin(Margin::symmetric(10, 8)),
         )
         .show(&mut root, |ui| {
-            canvas(ui, studio, &canvas_image, &mut images, welcome.id())
+            canvas(
+                ui,
+                studio,
+                &canvas_image,
+                &mut images,
+                welcome.id(),
+                &mut timings,
+            )
         });
     recipe::modal(ctx, studio);
 }

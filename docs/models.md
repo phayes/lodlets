@@ -118,6 +118,30 @@ cells at the levels drawn for the voxel parts, including hidden cells and parts
 in transition. The GPU reports these counts a few frames late. The totals on
 the left cover the original triangles and all stored levels.
 
+#### See how long a frame takes
+
+Turn on **Timings** below the viewer, then move a setting and watch the numbers and the graph.
+Each number is the average of the last second, with the slowest frame of that second beside it.
+Nothing is measured while the timings are hidden.
+
+| Number | What it covers |
+| --- | --- |
+| GPU | Drawing the preview, including Bevy's lighting, sky and effects. Studio's own panels are left out. |
+| Frame | The time from one frame to the next, and the frames per second. It includes waiting for the screen, so it often stays the same when a setting gets cheaper. |
+| LODlets CPU | What LODlets does on the CPU to load detail and prepare the frame. |
+
+**Split** divides the GPU time of the baked model into triangles, voxels, shadows and the rest.
+On Apple GPUs, measuring the parts makes each one wait for the one before, so the whole frame can
+take a little longer. Studio pauses the split while **Limit GPU time** is on, because the extra work
+would count towards the limit.
+
+If the GPU can't measure time, Studio says so and only shows the other two numbers. A GPU can also
+slow itself down to save power when it has little to do. Small differences in a light scene may come
+from that. To publish numbers, use the
+[benchmarking rules](../.claude/skills/benchmarking/SKILL.md) instead.
+
+#### Change the detail
+
 **Pixel thresholds** shows **Camera** and **Shadows** together.
 The [quality presets](#choose-a-quality) set both groups. **LOD bias** multiplies
 only the four camera thresholds, measured in screen pixels.

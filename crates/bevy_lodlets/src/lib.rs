@@ -52,7 +52,7 @@ pub use plugin::{
     ShowRepresentations, SkipHiddenMeshlets, lodlets_camera, surface_material,
 };
 #[doc(hidden)]
-pub use plugin::{MatteMeshlets, StepTimes, ray_study};
+pub use plugin::{MatteMeshlets, StepReport, StepTimes, ray_study};
 pub use settings::{LodDrawSettings, LodSampling, ShadowCache};
 
 use bevy::prelude::{App, Plugin};

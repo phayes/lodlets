@@ -82,7 +82,7 @@ struct Screen<'a> {
     size: w::Extent3d,
     viewport: UVec4,
     lights: &'a [(&'a ShadowView, &'a ExtractedView, &'a ViewUniformOffset)],
-    times: Option<&'a StepTimes>,
+    times: Option<(&'a StepTimes, &'a w::Device)>,
 }
 
 impl Canvas for Screen<'_> {
@@ -116,9 +116,20 @@ impl Canvas for Screen<'_> {
     }
 
     fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
-        if let Some(times) = self.times {
-            times.gpu(encoder, done);
-        }
+        let Some((times, device)) = self.times else {
+            return;
+        };
+        // Wait for the images this step draws to.
+        let shadow_map = self.lights.first().filter(|_| done.contains("shadow"));
+        let shadow_map = shadow_map.and_then(|(shadow, ..)| {
+            let views = &shadow.depth_attachment.depth_stencil_views;
+            views.depth_only_view()
+        });
+        let after = match shadow_map {
+            Some(view) => draw::After::Depth(view),
+            None => draw::After::Integers(&self.colors[2].texture.default_view),
+        };
+        times.done(device, encoder, done, after);
     }
 }
 
@@ -305,7 +316,7 @@ pub(super) fn draw_models(
         size: textures.size,
         viewport,
         lights: &lights,
-        times: times.as_deref(),
+        times: times.as_deref().map(|times| (times, device)),
     };
     let light_offsets: Vec<_> = lights.iter().map(|(_, _, offset)| offset.offset).collect();
     let bindings = Bindings {
@@ -318,6 +329,7 @@ pub(super) fn draw_models(
     models.budget.begin(device, encoder, textures_depth);
     screen.mark(encoder, "start");
     let renderer = &mut models.renderer;
+    let recording = times.as_ref().map(|_| std::time::Instant::now());
     renderer.record(
         (device, pipelines),
         encoder,
@@ -325,9 +337,14 @@ pub(super) fn draw_models(
         (bindings, clip),
         &screen,
     );
+    if let (Some(times), Some(start)) = (&times, recording) {
+        times.cpu("record", start.elapsed());
+    }
 
     // Merge cached model depths into Bevy's shadow maps.
+    let mut stored = false;
     for (light, layer) in frame.layers() {
+        stored = true;
         let shadow = lights[light].0;
         let depth = shadow.depth_attachment.get_attachment(w::StoreOp::Store);
         let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -337,6 +354,9 @@ pub(super) fn draw_models(
         });
         shared.composite.draw(device, &mut pass, layer);
         stats.cached_shadow_views += usize::from(layer.ready);
+    }
+    if stored {
+        screen.mark(encoder, "add stored shadows");
     }
     stats.update_memory(renderer);
     models.budget.end(device, encoder, textures_depth);

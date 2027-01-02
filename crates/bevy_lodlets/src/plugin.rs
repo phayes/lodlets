@@ -78,7 +78,7 @@ pub use components::{
     LodFarGroup, LodFarMember, LodModel, LodModelSettings, LodWireframe, MatteMeshlets,
     ShowRepresentations, SkipHiddenMeshlets,
 };
-pub use diagnostics::{LodModelStats, StepTimes};
+pub use diagnostics::{LodModelStats, StepReport, StepTimes};
 use extract::extract;
 use loading::load;
 use render::{draw_models, formats, programs};

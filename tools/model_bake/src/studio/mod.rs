@@ -5,6 +5,7 @@ mod parts;
 mod preview;
 #[cfg(test)]
 mod tests;
+mod timings;
 mod ui;
 
 use anyhow::{Context, Result, ensure};
@@ -66,6 +67,7 @@ fn install(app: &mut App, path: Option<PathBuf>) {
         )
         .add_systems(EguiPrimaryContextPass, ui::draw)
         .init_resource::<bevy_lodlets::LodModelStats>();
+    timings::install(app);
     app.sub_app_mut(bevy::render::RenderApp)
         .add_systems(bevy::render::ExtractSchedule, copy_stats);
 }
