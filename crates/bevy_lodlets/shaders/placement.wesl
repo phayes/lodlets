@@ -16,8 +16,8 @@ public struct Row {
     // for lightmaps, which meshlets do not use.
     color: u32,
     lightmap: u32,
-    // The row of the object in LODlets' own table, which has the app's data. This reuses the field
-    // for the first vertex, which Bevy only reads for morph targets and wireframes.
+    // Index into the LODlets table of object data. Bevy uses this first vertex field only for morph
+    // targets and wireframes.
     object: u32,
     skin: u32,
     // The material's slot in the low half. The high half is for lightmaps.
@@ -26,8 +26,7 @@ public struct Row {
     // from frame to frame.
     tag: u32,
     morph: u32,
-    // The number that the app gave to the material's name. This reuses the field for the mesh's
-    // metadata, which Bevy only reads for compressed vertices.
+    // Material ID assigned by name. Bevy uses this metadata field only for compressed vertices.
     number: u32,
 }
 

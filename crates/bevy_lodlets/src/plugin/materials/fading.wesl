@@ -1,4 +1,4 @@
-// Match Bevy's StandardMaterial shaders, adding fades, transmission and an app's own colours.
+// Extend Bevy's StandardMaterial shaders with fades, transmission and the app's colour function.
 import bevy_pbr::prepass::io::VertexOutput;
 import bevy_lodlets::fade::fade;
 @if(LODLETS_RECOLOR)

@@ -43,7 +43,7 @@ pub struct Scene {
     changed: Vec<u32>,
     /// Those that shaders can tell apart from the last frame.
     redrawn: Vec<u32>,
-    /// Those of `redrawn` where more than the custom numbers changed.
+    /// Slots in `redrawn` with changes beyond the object's custom values.
     reshaped: Vec<u32>,
     pending: bool,
     frame: u64,
@@ -214,8 +214,9 @@ impl Scene {
         &self.redrawn
     }
 
-    /// Those of [`Self::redrawn`] that changed in more than their custom numbers. Shadows stored
-    /// from earlier frames are still right for all other slots.
+    /// Slots in [`Self::redrawn`] added or removed this frame, or whose current transform, previous
+    /// transform or seed changed. Changing only an object's custom values leaves its cached shadows
+    /// in place.
     pub fn reshaped(&self) -> &[u32] {
         &self.reshaped
     }
@@ -351,7 +352,7 @@ mod tests {
         assert_eq!(found(|own| own.shadows = false), once);
         assert_eq!(found(|own| own.error_scale = 2.), once);
         assert_eq!(found(|own| own.seed = 4), [(1, 1, 1), none, none]);
-        // Custom numbers need a new row, but leave stored shadows alone.
+        // Updating custom values rewrites the object row while preserving cached shadows.
         let custom = [(1, 1, 0), none, none];
         assert_eq!(found(|own| own.custom = [0, 0, 0, 2]), custom);
         scene.edit(ObjectId(1), |own| own.strength = 0.25);
@@ -449,8 +450,9 @@ pub struct Object {
     /// Index into the list of looks that you pass to the renderer. Give a look the same
     /// number in every frame. An object without a look isn't drawn.
     pub look: Option<usize>,
-    /// Must be finite and invertible. Leave out objects with a scale of zero. It can move, turn,
-    /// scale, mirror and shear the object, but it can't be a projection.
+    /// Transform from object to world coordinates. It must be finite and invertible. Translation,
+    /// rotation, scaling, reflection and shear are supported. Omit objects with zero scale and keep
+    /// projection out of this transform.
     pub world: Mat4,
     pub mode: HandoffMode,
     /// Varies the pattern of samples between objects.
@@ -470,17 +472,18 @@ pub struct Object {
     /// Multiplies the movement, from 0 to 1. You can change it from frame to frame, for example
     /// when the wind dies down.
     pub strength: f32,
-    /// Four unsigned integers for your shaders, such as a colour or an object ID that
-    /// identifies what the user clicked. Use zeros if unused. To store a decimal number, pass
-    /// `f32::to_bits` and read it in the shader with `bitcast<f32>`.
+    /// Four unsigned integers for your shaders. For example, store a tint or an object ID to
+    /// identify which object a user clicked. Set unused values to zero. To pass a floating-point
+    /// value, use `f32::to_bits` and read it with `bitcast<f32>` in the shader.
     ///
-    /// Shaders for triangles, voxels and far meshes read them with `object_words(in)`.
-    /// You can change them every frame without baking again.
+    /// Read the values with `object_words(in)` in triangle, voxel and far mesh shaders. You can
+    /// update them every frame without baking the model again.
     ///
-    /// Far meshes and world chunks combine objects, so they can't keep the numbers of each one.
-    /// Your app can choose numbers for the whole mesh. Far meshes receive zeros otherwise.
+    /// Far meshes and world chunks share four values across all their objects. Your app can choose
+    /// these values. Otherwise, far meshes read zeros and objects with nonzero values draw
+    /// separately from world chunks.
     ///
-    /// If changing these values affects shadows, also update the look version to refresh
-    /// cached shadows.
+    /// If your shader uses these values to change shadows, update the look version as well so the
+    /// renderer refreshes cached shadows.
     pub custom: [u32; 4],
 }

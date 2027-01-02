@@ -26,9 +26,9 @@ const FADE: Handle<Shader> = uuid_handle!("a3f5e2d8-7f0c-4b8e-8f3a-51c2d9b0e422"
 const TRANSMISSION: Handle<Shader> = uuid_handle!("b2fcffd3-ab40-412b-a97e-759dc518e9c3");
 const FADING: Handle<Shader> = uuid_handle!("d81c7b96-2e4d-4f6a-b7c1-93e08a6f2b33");
 const COPY: Handle<Shader> = uuid_handle!("4e9d2f60-8c1b-4d57-9a36-e5b07f31c2d4");
-/// Declares the input of an app's `recolor` function.
+/// WGSL definition of `LodSurface`, the input to `recolor`.
 pub(crate) const SURFACE: &str = include_str!("materials/surface.wgsl");
-/// Has an app's `recolor` function, or one that changes nothing.
+/// Shader handle for the app's `recolor` function or the default that preserves the input colour.
 const RECOLOR: Handle<Shader> = uuid_handle!("7ab83c15-d06e-4f92-8e4b-20c9f7d6a1e5");
 
 /// Draws parts of a [`LodModel`] with an app's own materials. Add it to the model's entity.
@@ -410,8 +410,7 @@ fn recolor(source: impl Into<String>) -> Shader {
     Shader::from_wesl(source.into(), "embedded://bevy_lodlets/recolor.wesl")
 }
 
-/// Makes materials change colours with an app's own function. Pass WESL that defines `recolor`.
-/// Do this before any model loads.
+/// Installs the WESL definition of `recolor` for Bevy materials. Call before any model loads.
 pub(super) fn set_recolor(app: &mut App, source: String) {
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
     shaders.insert(RECOLOR.id(), recolor(source)).unwrap();

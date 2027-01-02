@@ -1,5 +1,4 @@
-// Store the first `custom` value in the red channel of the normal output, and the material's
-// number in the green channel.
+// Write the object's first custom value to red and its material ID to green in the normal output.
 import lodlets::draw::meshlets::{Corner, corner, given_away, object_words, surface};
 
 struct Output { @location(0) color: vec4f, @location(1) normal: vec4f, @location(2) motion: vec2f }

@@ -1,4 +1,4 @@
-//! Checks an app's own functions for moving triangles and for changing the colours of models.
+//! Checks how the app's shaders move triangles and recolour triangles, voxels and far meshes.
 use super::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy_lodlets::{
@@ -28,7 +28,7 @@ fn gust(root: Vec3, time: f32) -> Vec3 {
     )
 }
 
-/// The last number in the table selects what to do. Zero changes nothing.
+/// `lod_table[3].w` selects which input to display. Zero preserves the original colour.
 const RECOLOR: &str = "
     fn recolor(s: LodSurface) -> vec3f {
         let own = lod_table[3];
@@ -52,13 +52,13 @@ pub(crate) fn install(app: &mut App) {
     app.add_plugins(LodColorPlugin::new(RECOLOR).with_material(NAME, 7));
 }
 
-/// Sets what [`RECOLOR`] does. The shader gets a longer table than before.
+/// Sets the fourth table row to select and configure a [`RECOLOR`] check.
 fn choose(check: &mut Check, values: Vec4) {
     let mut table = check.app.world_mut().resource_mut::<LodColorTable>();
     table.0 = vec![Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, values];
 }
 
-/// The gamma-encoded colour that Bevy's G-buffer stores.
+/// Reads the gamma-encoded RGB channels from Bevy's buffer of surface data.
 fn stored(pixel: &[u32; 16]) -> Vec3 {
     let [r, g, b, _] = pixel[8].to_le_bytes().map(|v| f32::from(v) / 255.);
     Vec3::new(r, g, b)
@@ -352,7 +352,8 @@ fn broken(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     Ok(())
 }
 
-/// Everything about an app's colour function and the data that it reads.
+/// Checks the colour function's inputs, its results at different distances and its cost for many
+/// copies.
 pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     shown(check, baker)?;
     motion(check, baker)?;
@@ -360,15 +361,15 @@ pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     crowd(check, baker)
 }
 
-/// One way to draw a model in these checks.
+/// A combination of rendering options to check.
 struct Case {
     name: &'static str,
     mode: HandoffMode,
-    /// Whether to draw it as a far mesh.
+    /// Whether to put the model in a far mesh group.
     grouped: bool,
-    /// Whether the app chooses the numbers of far meshes.
+    /// Whether the app supplies custom data for the far mesh.
     combined: bool,
-    /// Whether the triangles use an app's own material.
+    /// Whether to use a custom material for triangles.
     dressed: bool,
 }
 
@@ -392,8 +393,8 @@ const FAR: Case = Case {
 };
 
 impl Case {
-    /// Spawns one model with the given numbers and waits until it's drawn this way. Also returns
-    /// its group.
+    /// Spawns a model with the supplied custom data and waits for rendering to settle. Returns the
+    /// model entity and, if present, its far group entity.
     fn spawn(
         &self,
         check: &mut Check,
@@ -424,7 +425,8 @@ impl Case {
     }
 }
 
-/// Every representation must show what the function returns, and nothing else may change.
+/// Checks that only the colour changes and that it matches the shader's result in each
+/// representation.
 fn shown(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
     let subject = rock(12, false);
@@ -443,7 +445,7 @@ fn shown(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     for case in [TRIANGLES, own, VOXELS, zeros, FAR] {
         let name = case.name;
         let models = case.spawn(check, &asset, &subject, [60, 35, 20, 45])?;
-        // A far mesh has zeros unless the app chooses its numbers.
+        // Without `LodCombinedData`, the far mesh reads four zeros.
         let known = !case.grouped || case.combined;
         let custom = Vec4::new(0.6, 0.35, 0.2, 0.45) * f32::from(known);
         let mut image = |values: Vec4| {
@@ -502,7 +504,7 @@ fn shown(check: &mut Check, baker: &ModelBaker) -> Result<()> {
             ensure!(covered > 1000, "{name}: only {covered} pixels");
         }
 
-        // New numbers must show in the very next frame.
+        // Check the frame immediately after changing the copy's custom data.
         if known {
             choose(check, Vec4::new(0., 0., 0., 4.));
             far::view(check, &shot)?;
@@ -541,7 +543,8 @@ fn shown(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     Ok(())
 }
 
-/// Motion vectors of scaled and mirrored copies that move must lead to where each point was.
+/// Checks that motion vectors point back to each point's previous position, even when the moving
+/// copy is scaled or mirrored.
 fn motion(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
     let asset = check.add(rock(12, false).bake_with(baker, &settings)?);
@@ -570,7 +573,7 @@ fn motion(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 let at = (at / SIDE as f32 * 2. - 1.) * Vec2::new(1., -1.);
                 let away = lens.near / f32::from_bits(p[0]);
                 let now = camera.transform_point3((at * tan * away).extend(-away));
-                // The last step moved the whole model.
+                // The last movement translated every point by the same amount.
                 let last = step().to_matrix().inverse().transform_point3(now);
                 let expected = screen(now) - screen(last);
                 let own = Vec2::new(f32::from_bits(p[1]), f32::from_bits(p[2]));
@@ -595,7 +598,7 @@ fn motion(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     Ok(())
 }
 
-/// A function that multiplies the colour must change all representations by the same amount.
+/// Checks that a tint scales the colour by the same factor on triangles, voxels and far meshes.
 fn alike_everywhere(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
     let mut images = check.app.world_mut().resource_mut::<Assets<Image>>();
@@ -619,7 +622,8 @@ fn alike_everywhere(check: &mut Check, baker: &ModelBaker) -> Result<()> {
             let images = [covered(0.)?, covered(6.)?, covered(7.)?];
             let name = format!("{subject_name}, {}", case.name);
 
-            // Both images round to 256 steps, and the tint scales the rounding of the first.
+            // Both images round each channel to 8 bits. The tint also scales the first image's
+            // rounding error.
             let scale = tint.powf(1. / 2.2);
             let most = (0.5 * scale + 0.6) / 255.;
             ensure!(
@@ -646,8 +650,8 @@ fn alike_everywhere(check: &mut Check, baker: &ModelBaker) -> Result<()> {
             far::despawn(check, models);
         }
 
-        // Baked colours differ a little from triangles. The tint must not add to that.
-        // Snow depends on the normal, so report how far apart it is.
+        // Allow for the colour difference already present before tinting. Report snow separately
+        // because coverage depends on which way each surface faces.
         let (_, plain, tinted, snowy) = means[0].clone();
         for (name, own_plain, own_tinted, own_snowy) in &means[1..] {
             let before = (own_plain / plain - 1.).abs();
@@ -666,7 +670,8 @@ fn alike_everywhere(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     Ok(())
 }
 
-/// Different numbers for 10,000 copies must not add draw calls or memory.
+/// Checks that giving 10,000 copies distinct custom data leaves draw counts and memory use
+/// unchanged.
 fn crowd(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     const ROW: u32 = 100;
     let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");

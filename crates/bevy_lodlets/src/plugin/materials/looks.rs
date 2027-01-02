@@ -300,7 +300,7 @@ struct World<'a> {
     cache: &'a PipelineCache,
     prepass: &'a PrepassPipeline,
     pipelines: &'a Pipelines,
-    /// Whether the app has a colour function.
+    /// Whether to apply the app's `recolor` function.
     recolors: bool,
 }
 
@@ -616,8 +616,8 @@ impl Materials {
         if *fades || transmitting {
             self.fade(&mut pipeline, key.type_id, missing)?;
         } else if recolors && let Some(fragment) = &mut pipeline.fragment {
-            // The same shader without the test for every pixel, which slows down solid surfaces.
-            // Other materials call `recolored` themselves.
+            // Skip the per-pixel fade test on solid surfaces that use the standard shader. Custom
+            // shaders call `recolored` themselves.
             let mut standard = self.standard.iter().flatten();
             if standard.any(|s| *s == fragment.shader) {
                 fragment.shader = FADING;

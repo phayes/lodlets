@@ -1,13 +1,14 @@
-// What an app's `recolor` function gets for each pixel.
+// Surface data passed to `recolor` for each pixel.
 struct LodSurface {
-    // Linear colour without light.
+    // Linear RGB colour before lighting.
     color: vec3f,
     // Position in the world.
     world: vec3f,
-    // Direction that the surface faces, with a length of one.
+    // Unit vector pointing out from the surface in world coordinates.
     normal: vec3f,
-    // The copy's `LodModel::custom`.
+    // Custom values for this copy or the shared values for a combined mesh.
     custom: vec4u,
-    // The number from `LodColorPlugin::with_material`, 0 for other materials, or `LOD_MIXED`.
+    // Material ID from `LodColorPlugin::with_material`, 0 if unassigned, or `LOD_MIXED` for far
+    // meshes.
     material: u32,
 }

@@ -1,15 +1,16 @@
-//! A mixed autumn forest made from a single tree.
+//! Show three tree species and changing seasons with one tree model.
 //!
-//! Every tree has its own species and brightness in `LodModel::custom`. The colours of each
-//! species are in a table, and one function in `recolor.wgsl` changes the leaves of triangles,
-//! voxels and far meshes. Trunks keep their colour.
+//! Each copy stores its species and leaf brightness in `LodModel::custom`. The shader in
+//! `recolor.wgsl` looks up the autumn tint for that species. Up close, only leaves change colour.
+//! At a distance, each far mesh blends leaves and wood, so the tint applies to both.
 //!
 //! ```sh
 //! cargo run --release --example autumn
 //! cargo run --release --example autumn -- --capture pictures
 //! ```
 //!
-//! Hold A for autumn, W for snow and S for summer. Move closer or farther with the up and down keys.
+//! Hold A for autumn, W for snow or S for summer. Use the up arrow to move closer and the down
+//! arrow to move away.
 #[allow(dead_code)]
 #[path = "../common/measure.rs"]
 mod measure;
@@ -49,7 +50,8 @@ use std::{
 };
 
 const SIZE: UVec2 = UVec2::new(1920, 1080);
-/// What autumn multiplies the leaves' linear colour by, for maple, birch and oak.
+/// Autumn tints for maple, birch and oak. Each scales the red, green and blue channels of the
+/// leaves in linear RGB.
 const SPECIES: [Vec3; 3] = [
     Vec3::new(7., 0.35, 0.8),
     Vec3::new(8.5, 1.9, 0.6),
@@ -57,7 +59,7 @@ const SPECIES: [Vec3; 3] = [
 ];
 /// Distance between trees.
 const SPACING: f32 = 2.4;
-/// Trees per side of each square block. Every species in a block has a far mesh of its own.
+/// Trees along one edge of a block. Each species in the block gets a separate far mesh.
 const BLOCK: u32 = 8;
 
 #[derive(Parser, Resource, Clone)]
@@ -91,27 +93,27 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// What `recolor` reads: the season, then a row for each species.
+/// Stores autumn and snow levels in row zero, followed by one tint per species.
 fn table(autumn: f32, snow: f32) -> LodColorTable {
     let season = Vec4::new(autumn, snow, 0., 0.);
     let species = SPECIES.map(|color| color.extend(0.));
     LodColorTable([season].into_iter().chain(species).collect())
 }
 
-/// Each far mesh holds one species, so only the brightness needs an average.
+/// Keeps the species shared by all trees in this far mesh and averages their brightness.
 fn combine(copies: &[LodCopy]) -> [u32; 4] {
     let bright = copies.iter().map(|copy| f32::from_bits(copy.custom[1]));
     let bright = bright.sum::<f32>() / copies.len() as f32;
     [copies[0].custom[0], bright.to_bits(), 0, 0]
 }
 
-/// A repeatable sequence of numbers from 0 to 1.
+/// Generates repeatable values from 0 up to, but excluding, 1.
 fn random(state: &mut u32) -> f32 {
     *state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
     (*state >> 8) as f32 / (1 << 24) as f32
 }
 
-/// Makes one tree and plants the whole forest with it.
+/// Builds one tree model and places copies throughout the forest.
 fn start(
     mut commands: Commands,
     args: Res<Args>,
@@ -127,7 +129,7 @@ fn start(
     let plan = ModelPlan::new(&source.scene, &config)?;
     let tree = models.add(baker.bake(&source, &plan, &config)?);
 
-    // Far meshes join trees that look alike, so each species gets its own groups.
+    // Group trees by block and species so each far mesh can use a single autumn tint.
     let blocks = args.copies.div_ceil(BLOCK);
     let groups = (0..blocks * blocks * SPECIES.len() as u32)
         .map(|_| commands.spawn(LodFarGroup::new(0.3)).id());
@@ -179,7 +181,7 @@ fn start(
     Ok(())
 }
 
-/// Looks over the forest from this far in front of its first row.
+/// Positions the camera `distance` units in front of the first row, raising it as it moves back.
 fn view(distance: f32) -> Transform {
     let eye = Vec3::new(0., 1.5 + 0.35 * distance, distance);
     Transform::from_translation(eye).looking_at(Vec3::new(0., 1.2, -12.), Vec3::Y)
@@ -209,7 +211,7 @@ fn zoom(
     **camera = view(*distance);
 }
 
-/// Saves summer, autumn and winter from several distances.
+/// Saves a PNG for each season at each camera distance.
 fn capture(mut app: App, colors: LodColorPlugin, dir: &Path) -> Result<()> {
     let plugins = DefaultPlugins
         .set(RenderPlugin {
@@ -261,7 +263,8 @@ fn capture(mut app: App, colors: LodColorPlugin, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Draws frames until the trees, their details and far meshes have been there for a while.
+/// Waits for 32 consecutive frames with a ready model and no pending models, far meshes or
+/// streaming jobs.
 fn settle(app: &mut App, device: &wgpu::Device) -> Result<()> {
     let start = Instant::now();
     let mut calm = 0;

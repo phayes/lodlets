@@ -20,7 +20,7 @@ pub(super) fn formats() -> Formats {
 }
 
 /// Shaders that fill Bevy's G-buffer and shadow maps. Meshlets without a material get a plain
-/// matte surface. Pass how to change the colours of models, if an app does.
+/// matte surface. Supply `recolor` to apply the app's colour function.
 pub(super) fn programs(recolor: Option<Recolor>) -> Programs {
     let mut sources = [shaders::MODEL, shaders::EARLY_MODEL, shaders::FAR].map(Cow::from);
     if let Some(own) = &recolor {

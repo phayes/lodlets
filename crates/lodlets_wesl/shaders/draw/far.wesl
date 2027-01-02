@@ -31,7 +31,7 @@ public struct FarCorner {
     // Vary the sample pattern between overlapping triangles.
     @location(8) @interpolate(flat) salt: u32,
     @location(9) finish: vec3f,
-    // Four unsigned integers supplied by the app for the whole mesh.
+    // Four custom values shared by all copies in this far mesh.
     @location(10) @interpolate(flat) custom: vec4u,
 }
 
@@ -159,7 +159,7 @@ public fn far_motion(in: FarCorner) -> vec2f {
     return screen(view.stable * vec4f(in.world, 1.)) - screen(previous.stable * vec4f(in.before, 1.));
 }
 
-// The four numbers that the app chose for the whole far mesh, or zeros.
+// Returns the app's four custom values for the far mesh, or four zeros by default.
 public fn object_words(in: FarCorner) -> vec4u { return in.custom; }
 
 // The two words supplied by the application in Formats.

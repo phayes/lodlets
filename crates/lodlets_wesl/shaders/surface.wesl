@@ -24,11 +24,11 @@ public struct Surface {
     transmission_color:vec3f,
     // Use the base colour alone, without lighting.
     unlit:bool,
-    // The number that the app gave to the name of this material, or 0 if it gave none. Far
-    // meshes blend materials and always have `MIXED`.
+    // Material ID assigned by name, or 0 for an unassigned material. Far meshes blend materials and
+    // always use `MIXED`.
     material:u32,
 }
-// Stands for a blend of several materials. No other material has this number.
+// Reserved ID for the blended material of a far mesh.
 public const MIXED:u32=65536u;
 
 // Default finish for a standalone field. Matches the constants in model.rs.

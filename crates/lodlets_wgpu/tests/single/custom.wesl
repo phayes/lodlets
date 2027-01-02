@@ -21,7 +21,7 @@ fn tested(in: Corner, @builtin(front_facing) front: bool) -> @location(0) vec4f 
 
 fn shown(in: Corner, front: bool) -> vec4f {
     if any(in.custom.xy >> vec2u(16u) != vec2u(round(in.uv))) { return vec4f(1.); }
-    // The last two numbers must be the first two in reverse order.
+    // Check that the last two custom values repeat the first pair in reverse order.
     if any(in.custom.zw != in.custom.yx) { return vec4f(1.); }
     if in.custom.x == 2u {
         // Halve the result so the display cannot hide a missing colour cap in `surface`.

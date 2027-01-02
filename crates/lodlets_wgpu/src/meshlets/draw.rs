@@ -149,20 +149,20 @@ pub struct Stage {
 /// adds one storage output at group 0 binding 13, indexed by placement. The vertex
 /// shader reads those rows from group 2 binding 0. Stride is in bytes.
 ///
-/// Pixel shaders can read the rows of all objects at binding 4, as an array of
-/// `lodlets::scene::Row`. `Placed.object` is an object's index there.
+/// Fragment shaders can read all object rows at group 2 binding 4 as an array of
+/// `lodlets::scene::Row`. Use `Placed.object` to index the array.
 #[derive(Clone)]
 pub struct PlacementTable {
     pub selection: &'static str,
     pub stride: u32,
-    /// A storage buffer of your own for pixel shaders, at group 2 binding 5. Replace it at any
-    /// time, for example with a larger one.
+    /// Optional storage buffer for fragment shaders at group 2 binding 5. You can replace it at any
+    /// time, for example to increase its capacity.
     pub data: Option<Replaceable<w::Buffer>>,
 }
 
 pub struct Pipelines {
     placement_stride: Option<u32>,
-    /// From [`PlacementTable::data`].
+    /// Optional fragment shader buffer from [`PlacementTable::data`].
     data: Option<Replaceable<w::Buffer>>,
     pub formats: Formats,
     /// Marks a new mesh's meshlets that can't be drawn with an index buffer.
@@ -397,7 +397,7 @@ impl Pipelines {
         });
         let shape_entries = [1, 2, 3, 4].map(vertex);
         let data = placements.as_ref().and_then(|p| p.data.clone());
-        // Vertex shaders have no room for the last two buffers.
+        // Expose the last two buffers only to fragment shaders to stay within vertex shader limits.
         let pixels = |k| buffer_entry(k, w::ShaderStages::FRAGMENT, READ, None);
         let mut table_entries = vec![
             buffer_entry(0, w::ShaderStages::VERTEX_FRAGMENT, READ, None),

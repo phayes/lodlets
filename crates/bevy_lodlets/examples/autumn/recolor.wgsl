@@ -1,14 +1,14 @@
-// Gives leaves their autumn colours and covers them with snow. Trunks stay as they are.
+// Apply autumn colour and snow to leaves. Preserve the colour of identifiable wood surfaces.
 
-// The number that the example gives to the material "Leaf".
+// Material ID assigned to "Leaf" in `main.rs`.
 const AUTUMN_LEAF = 1u;
 
-// `custom` holds the tree's species and the brightness of its leaves.
+// `custom.x` selects the species. `custom.y` stores leaf brightness as the bits of an f32.
 //
-// The first row of `lod_table` holds the amounts of autumn and snow, from 0 to 1. Each species
-// has one of the rows after it, which says how autumn changes the colour of its leaves.
+// In row zero of `lod_table`, x controls autumn colour and y controls snow cover, both from 0 to 1.
+// Each following row holds one species' autumn tint.
 fn recolor(surface: LodSurface) -> vec3f {
-    // Far meshes blend wood and leaves, but most of what you see there is leaves.
+    // Treat the whole far mesh as foliage because leaves cover most of the visible surface.
     if surface.material != AUTUMN_LEAF && surface.material != LOD_MIXED { return surface.color; }
 
     let season = lod_table[0];
@@ -16,7 +16,7 @@ fn recolor(surface: LodSurface) -> vec3f {
     let bright = bitcast<f32>(surface.custom.y);
     let leaf = surface.color * bright * mix(vec3f(1.), species, season.x);
 
-    // Snow lies on what faces up.
+    // Give upward-facing surfaces more snow.
     let snow = season.y * smoothstep(0.1, 0.7, surface.normal.y);
     return mix(leaf, vec3f(0.85), snow);
 }

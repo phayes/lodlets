@@ -48,14 +48,15 @@ impl Formats {
 #[derive(Clone, Debug)]
 pub struct Resources {
     pub layout: w::BindGroupLayout,
-    /// Must match `layout` and have no dynamic offsets. Replace it at any time, for example to
-    /// bind a larger buffer.
+    /// Bind group matching `layout`, with no dynamic offsets. You can replace it at any time, for
+    /// example when a larger buffer is needed.
     pub group: Replaceable<w::BindGroup>,
 }
 
-/// Something that shaders read, which you can replace while models are drawn with it.
+/// A shader resource you can replace while models that use it are being drawn.
 ///
-/// Clones share the value. Keep one, and call [`Self::set`] before you record a frame.
+/// All clones share one value. Keep a clone and call [`Self::set`] before recording the frame that
+/// should use the new value.
 #[derive(Clone, Debug)]
 pub struct Replaceable<T>(Arc<RwLock<T>>);
 
@@ -64,7 +65,7 @@ impl<T: Clone> Replaceable<T> {
         Self(Arc::new(RwLock::new(value)))
     }
 
-    /// Replaces the value in every clone. Frames that are already recorded keep the old one.
+    /// Updates every clone. Previously recorded frames keep the old value.
     pub fn set(&self, value: T) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = value;
     }
@@ -127,7 +128,7 @@ pub trait Canvas {
 pub struct Row {
     world: Mat4,
     inverse: Mat4,
-    /// The first three rows of the transform in the last frame.
+    /// First three rows of the object's previous world transform.
     previous: [Vec4; 3],
     custom: [u32; 4],
     seed: u32,
@@ -137,10 +138,11 @@ pub struct Row {
 const _: () = assert!(size_of::<Row>() == 208);
 
 impl Row {
-    /// Pass where the object is and where it was in the last frame, the four numbers that the app
+    /// Pass the current and previous world transforms, the four custom values the app
     /// chose for its shaders, and a number that varies the pattern of missing pixels.
     ///
-    /// The transforms can move, turn, scale and shear. They can't be projections.
+    /// Both transforms support translation, rotation, scaling and shear. Neither may include a
+    /// projection.
     pub fn new(world: Mat4, previous: Mat4, custom: [u32; 4], seed: u32) -> Self {
         Self {
             world,

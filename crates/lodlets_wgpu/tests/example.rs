@@ -1369,10 +1369,10 @@ fn custom(module: &str) -> String {
     compiler.compile_module(&module).unwrap().to_string()
 }
 
-/// The number of leaves in [`numbered`].
+/// Material ID assigned to "Leaf" in [`numbered`].
 const LEAF: u16 = 200;
 
-/// Starts the example with the shaders for triangles and voxels in `tests/custom`.
+/// Runs the example with the triangle and voxel test shaders from `tests/custom`.
 fn numbered(device: &w::Device, queue: &w::Queue) -> App {
     let source = tree::bake((device, queue)).unwrap();
     let mut shaders = programs(device).unwrap();
@@ -1417,7 +1417,7 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         for (i, pixel) in image.iter().enumerate().filter(|(_, p)| p[3] == 255) {
             let tree = i % SIZE.x as usize * 3 / SIZE.x as usize;
             assert_eq!(pixel[0], tree as u8, "{mode:?}");
-            // Only the leaves have voxels. The wood stays triangles.
+            // Only leaves switch to voxels. The renderer still draws the trunk with triangles.
             match pixel[1] {
                 0 => {
                     assert_eq!(pixel[2], 0, "{mode:?}: {pixel:?}");
@@ -1434,15 +1434,15 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
     }
 }
 
-/// The shader for voxel shadows hides the tree with the number 1, in shadow maps that are drawn in
-/// every frame and in stored ones.
+/// Checks that tree 1 casts no voxel shadow in either cached shadow maps or maps redrawn every
+/// frame.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn voxel_shadows_read_the_numbers_of_their_tree() {
     let (device, queue) = open();
     let mut app = numbered(&device, &queue);
     for store in [false, true] {
-        // The example numbers its trees from zero. Trees at 1000 are outside the shadow map.
+        // Tree IDs start at zero. Moving a tree to x = 1000 puts it outside the shadow map.
         let mut shadow = |places: [f32; 3]| {
             let trees = places.map(|x| Mat4::from_translation(Vec3::new(x, 0., 0.)));
             let mut scene = Scene {
@@ -1469,13 +1469,13 @@ fn voxel_shadows_read_the_numbers_of_their_tree() {
         let (casters, wrong) = (covered(&missing), differ(&hidden, &missing));
         eprintln!("stored: {store}, {wrong} of {casters} pixels differ");
         assert!(casters > 1000 && wrong < casters / 100);
-        // Trees with other numbers do cast shadows there.
+        // Verify that a different tree at the same position casts a shadow.
         assert!(differ(&hidden, &shown) > casters / 4);
     }
 }
 
-/// A far mesh shows the numbers that the app's function returns, and new ones appear in the next
-/// frame without another mesh.
+/// Checks that the far mesh receives the app's combined values and displays changes in the next
+/// frame without a rebuild.
 #[test]
 #[ignore = "uses a native wgpu adapter"]
 fn far_meshes_read_combined_numbers() {
@@ -1486,7 +1486,7 @@ fn far_meshes_read_combined_numbers() {
     let mut app = App::new((&device, &queue), shaders, &source, SIZE).unwrap();
     let trees = grove(6, Vec3::ZERO);
 
-    // The example numbers its trees from zero.
+    // The first tree has ID zero.
     let calls = Cell::new(0);
     let highest = |copies: &[JoinedCopy]| {
         calls.set(calls.get() + 1);

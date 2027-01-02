@@ -109,12 +109,12 @@ enum State {
 struct Shared {
     loader: Loader,
     composite: Composite,
-    /// Whether an app changes colours with its own function.
+    /// Whether the app supplied a `recolor` function.
     recolors: bool,
 }
 
 impl Shared {
-    /// Pass how to change the colours of models, if an app does.
+    /// Creates a loader with the app's optional colour function and its shader resources.
     fn new(recolor: Option<Recolor>) -> Self {
         let spawn: draw::Spawn = Arc::new(|job| IoTaskPool::get().spawn(job).detach());
         Self {

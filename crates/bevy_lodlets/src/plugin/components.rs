@@ -32,17 +32,17 @@ pub struct LodModel {
     /// Seed for voxel sampling and fades. Set it for repeatable patterns across runs.
     /// The default, `None`, derives a seed from the entity ID.
     pub seed: Option<u32>,
-    /// Four unsigned integers of your choice for this copy, such as a random tint or a
-    /// highlight flag. [`LodColorPlugin`] passes them to your colour function. You can change
-    /// them every frame. They default to zero.
+    /// Four unsigned integers for this copy of the model. For example, use one to select a tint and
+    /// another to mark a highlighted copy. All four default to zero and can change every frame.
+    /// [`LodColorPlugin`] passes them to `recolor` as `surface.custom`.
     ///
-    /// To store a decimal number, use `f32::to_bits`, and read it in the shader with
-    /// `bitcast<f32>`. If you need more than 16 bytes, use one of the numbers as an index into
-    /// a table.
+    /// To store a floating-point value, write it with `f32::to_bits` and read it with
+    /// `bitcast<f32>` in the shader. For more than 16 bytes of data, store an index into a table
+    /// such as [`LodColorTable`](crate::LodColorTable).
     ///
-    /// Far meshes combine models, so they can't keep the numbers of each one. They receive zeros
-    /// unless you add [`LodCombinedData`](crate::LodCombinedData). Shaders of your own Bevy
-    /// materials can read the numbers with `bevy_lodlets::copy::custom(in)`.
+    /// A far mesh shares four values across all its copies. These default to zero unless you supply
+    /// [`LodCombinedData`](crate::LodCombinedData). In a custom Bevy material, read the values with
+    /// `bevy_lodlets::copy::custom(in)` in the deferred fragment shader.
     pub custom: [u32; 4],
 }
 

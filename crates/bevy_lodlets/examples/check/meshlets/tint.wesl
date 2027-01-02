@@ -1,5 +1,5 @@
-// A custom material for the checks: `StandardMaterial` with its base colour multiplied, and then
-// changed by the app's colour function.
+// Test material that tints the base colour of `StandardMaterial` before calling the app's colour
+// function.
 import bevy_pbr::prepass::io::VertexOutput;
 import bevy_lodlets::fade::fade;
 @if(DEFERRED_PREPASS)

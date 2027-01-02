@@ -1,4 +1,4 @@
-//! Lets apps move triangles and change the colours of models with WGSL functions of their own.
+//! WGSL functions for moving triangles and changing model colours.
 use super::{
     LodModel, LodModelAsset, Models, Scene, Shared,
     materials::{SURFACE, set_recolor},
@@ -111,10 +111,13 @@ impl LodMovement {
     }
 }
 
-/// Changes the colours of all models, for example for autumn leaves or snow.
+/// Applies a colour effect such as autumn foliage or snow to models at every distance. Add
+/// [`LodletsPlugin`](crate::LodletsPlugin) as well. Without it, setup panics when the render device
+/// is available.
 ///
-/// Write one WGSL function named `recolor`. It runs for every visible pixel of triangles, voxels
-/// and far meshes, so a model keeps its look at any distance:
+/// Define one WGSL function named `recolor`. It returns the colour for a pixel on a triangle, voxel
+/// or far mesh. This example tints material 1 using the table row selected by the copy's first
+/// custom value.
 ///
 /// ```wgsl
 /// fn recolor(surface: LodSurface) -> vec3f {
@@ -123,22 +126,21 @@ impl LodMovement {
 /// }
 /// ```
 ///
-/// It returns the new colour. `LodSurface` is already there, with these fields:
+/// The plugin supplies the `LodSurface` type. Its fields describe the surface at this pixel.
 ///
-/// | Field | What it is |
+/// | Field | Meaning |
 /// | --- | --- |
-/// | `color: vec3f` | The surface's colour, without light |
-/// | `world: vec3f` | Its position in the world |
-/// | `normal: vec3f` | The direction it faces, with a length of one |
-/// | `custom: vec4u` | The copy's [`LodModel::custom`](crate::LodModel::custom) |
-/// | `material: u32` | The number from [`Self::with_material`], or 0 |
+/// | `color: vec3f` | Linear RGB colour before lighting |
+/// | `world: vec3f` | Position in world coordinates |
+/// | `normal: vec3f` | Unit vector pointing out from the surface |
+/// | `custom: vec4u` | [`LodModel::custom`](crate::LodModel::custom) or the mesh's shared values |
+/// | `material: u32` | [`Self::with_material`] ID, 0 if unassigned, or `LOD_MIXED` |
 ///
-/// The function can also read:
+/// The plugin also defines two names for use in `recolor`.
 ///
-/// - **`lod_table: array<vec4f>`**, the numbers in the [`LodColorTable`] resource, which all
-///   models share.
-/// - **`LOD_MIXED`**, the `material` of far meshes. They blend all materials of a model, so you
-///   can't tell leaves from bark there.
+/// - **`lod_table: array<vec4f>`** holds the rows of [`LodColorTable`], shared by all models.
+/// - **`LOD_MIXED`** identifies far meshes. A far mesh blends materials, so the function can no
+///   longer distinguish leaves from bark, for example.
 ///
 /// Add this plugin once, after `DefaultPlugins` and next to
 /// [`LodletsPlugin`](crate::LodletsPlugin):
@@ -165,19 +167,18 @@ impl LodMovement {
 ///     .run();
 /// ```
 ///
-/// # What to expect
+/// # Keeping colours consistent
 ///
-/// - **Multiplying the colour matches best.** Voxels and far meshes store the average colour of
-///   the surfaces inside them. Multiplying the average gives the same result as multiplying each
-///   surface. Other changes, such as a threshold on the colour or the normal, can look slightly
-///   different on triangles.
-/// - **Use linear RGB.** Convert sRGB colours before using them here. Results below zero become
-///   zero, and results above one are cut off.
-/// - **Far meshes have one `custom` for all of their copies.** It is zero unless you add a
+/// - **Multiply by a tint for the closest match across distances.** Voxels and far meshes store
+///   average colours. Scaling an average gives the same result as scaling each colour before
+///   averaging. A sharp cutoff based on colour or surface direction can look different as the model
+///   switches representations.
+/// - **Use linear RGB.** Convert sRGB inputs to linear RGB first. The renderer clamps each output
+///   channel to the range 0 to 1.
+/// - **Far meshes share one set of custom values.** These default to zero unless you supply a
 ///   [`LodCombinedData`] resource.
-/// - **Materials of your own** must call the function themselves. [`StandardMaterial`] and
-///   extensions that keep its shaders do this without your help. Elsewhere, pass the colour
-///   through `recolored` in the deferred fragment shader:
+/// - **Custom materials** need to call `recolored` in their deferred fragment shader.
+///   [`StandardMaterial`] and extensions that use its shaders already do this.
 ///
 ///   ```wesl
 ///   import bevy_lodlets::copy::{custom, material_number, recolored};
@@ -185,13 +186,14 @@ impl LodMovement {
 ///   color = recolored(color, normal, in);
 ///   ```
 ///
-///   `custom(in)` and `material_number(in)` return the function's last two inputs, and also work
-///   without this plugin.
-/// - Cameras with [`ShowRepresentations`](crate::ShowRepresentations) ignore the function.
+///   You can also read the copy's values with `custom(in)` and its material ID with
+///   `material_number(in)`. Both helpers work without this plugin.
+/// - Cameras with [`ShowRepresentations`](crate::ShowRepresentations) ignore `recolor`.
 ///
-/// Write plain WGSL, without `import`, `@if` or `enable`. Two compilers read it, one for voxels
-/// and far meshes and one for triangles. If it doesn't compile, no model is drawn, the log says
-/// why, and [`LodModelStats::failed`](crate::LodModelStats::failed) counts the models.
+/// Use plain WGSL without `import`, `@if` or `enable`. The function must compile both for triangles
+/// and for voxels and far meshes. If compilation fails, no models appear. Check the log for the
+/// error and [`LodModelStats::failed`](crate::LodModelStats::failed) for the number of affected
+/// models.
 pub struct LodColorPlugin {
     recolor: Cow<'static, str>,
     materials: HashMap<String, u16>,
@@ -208,14 +210,14 @@ impl LodColorPlugin {
         }
     }
 
-    /// Gives a number to a material, so that `recolor` can tell it apart from others. Pass the
-    /// material's name in the glTF file. Materials without a number have 0.
+    /// Assigns an ID to a glTF material name. In `recolor`, compare `surface.material` with this ID
+    /// to change only matching surfaces. Unassigned materials have ID 0.
     ///
-    /// The number is the same in every model with a material of that name. Several names can
-    /// share a number. Numbers go up to 65,535, so none can be `LOD_MIXED`, which is 65,536.
+    /// The same name maps to the same ID across models. Several names can share an ID. The largest
+    /// ID you can assign is 65,535. Far meshes use the reserved value `LOD_MIXED` (65,536).
     ///
-    /// Capitals matter. Once the first models have loaded, the log warns about each name that
-    /// none of them has.
+    /// Names are case-sensitive. Once the initial models finish loading, the plugin logs one
+    /// warning per name it couldn't find.
     ///
     /// ```
     /// use bevy_lodlets::LodColorPlugin;
@@ -237,35 +239,36 @@ impl LodColorPlugin {
     }
 }
 
-/// Numbers that all models share, which `recolor` in [`LodColorPlugin`] reads as
-/// `lod_table: array<vec4f>`. Use it for the time of year, or for a table of looks with one
-/// row for each species.
+/// Data shared by all models. The `recolor` function in [`LodColorPlugin`] reads it as `lod_table:
+/// array<vec4f>`. Each row holds four floating-point values, such as a tree species' tint and
+/// brightness.
 ///
-/// Change it at any time, and the next frame shows it. Its length can change too. An empty table
-/// has one row of zeros in the shader.
+/// You can edit or resize the table each frame. Changes appear in the next frame. The shader sees
+/// an empty table as one row of zeros.
 ///
-/// **Reading past the end is safe, but gives zeros or some row of the table,** depending on the
-/// GPU. Compare an index with `arrayLength(&lod_table)` first if it could be too large.
+/// If an index might be too large, check that it is less than `arrayLength(&lod_table)` before
+/// reading. An out-of-range read is safe but can return zeros or an arbitrary row, depending on the
+/// GPU.
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct LodColorTable(pub Vec<Vec4>);
 
-/// One copy of a model that is drawn together with others.
+/// One model instance in a far mesh or world chunk.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LodCopy {
-    /// The entity with the [`LodModel`](crate::LodModel).
+    /// Entity that carries the [`LodModel`](crate::LodModel) component.
     pub entity: Entity,
     pub model: AssetId<LodModelAsset>,
-    /// Where the copy is in the world. Its position is in the last column.
+    /// Transform from model to world coordinates. The last column contains the copy's position.
     pub world: Mat4,
     /// The copy's [`LodModel::custom`](crate::LodModel::custom).
     pub custom: [u32; 4],
 }
 
-/// Chooses the custom data of each mesh that joins many copies: [far meshes](crate::LodFarGroup)
-/// and [world chunks](crate::LodChunks).
+/// Sets the four custom values shared by all copies in a [far mesh](crate::LodFarGroup) or [world
+/// chunk](crate::LodChunks).
 ///
-/// Such a mesh has room for one set of four numbers, so its copies can't keep their own. Add this
-/// resource with a function that picks numbers to suit all of them, such as an average:
+/// Supply a function that takes the copies in a mesh and returns one set of values for the entire
+/// mesh. This example averages a tint stored in the first value.
 ///
 /// ```
 /// use bevy::prelude::*;
@@ -280,39 +283,41 @@ pub struct LodCopy {
 /// App::new().insert_resource(average);
 /// ```
 ///
-/// The function runs when a copy joins, leaves or changes its numbers, at most once per frame for
-/// each mesh. The mesh isn't built again, and the new numbers show in the next frame. To use another function, or the same one
-/// with different inputs, insert the resource again.
+/// The function runs at most once per frame for each mesh when a copy joins, leaves or changes its
+/// custom values. Changing only the values updates the next frame without rebuilding the mesh.
+/// Insert the resource again to replace the function or refresh its result when other inputs
+/// change.
 ///
-/// Without this resource, far meshes get zeros, and world chunks leave out every copy with
-/// numbers other than zero. With it, those copies join chunks too.
+/// Without this resource, far meshes receive four zeros. Objects with any nonzero custom value draw
+/// separately from world chunks. Adding the resource lets those objects join chunks too.
 ///
-/// **A mixed group loses its mix.** If half of the trees are red and half are green, all of them
-/// get the same numbers in the distance. Group copies that look alike, or use small groups.
+/// Group similar copies together or keep groups small to preserve colour variation at a distance.
+/// For example, averaging red and green tints gives every tree in a far mesh the same tint.
 #[derive(Resource, Clone)]
 pub struct LodCombinedData(Arc<Function>);
 
 type Function = dyn Fn(&[LodCopy]) -> [u32; 4] + Send + Sync;
 
 impl LodCombinedData {
-    /// Pass a function that gets every copy in one mesh, in no particular order, and returns
-    /// the numbers for the whole mesh. The list is never empty. The function runs on the render
-    /// thread, so keep it fast.
+    /// Takes a function that returns four values for a whole mesh. It receives a nonempty slice of
+    /// copies in no guaranteed order. Keep the calculation short because it runs on the render
+    /// thread.
     pub fn new(function: impl Fn(&[LodCopy]) -> [u32; 4] + Send + Sync + 'static) -> Self {
         Self(Arc::new(function))
     }
 }
 
-/// The app's [`LodCombinedData`] in the render world.
+/// Render world's copy of the optional [`LodCombinedData`] resource.
 #[derive(Resource, Default)]
 pub(super) struct Combined {
     own: Option<LodCombinedData>,
-    /// Goes up with every new function.
+    /// Increments when the resource changes or is removed.
     version: u64,
 }
 
 impl Combined {
-    /// Calls `run` with the app's function, if there is one.
+    /// Passes `run` a combiner that looks up each copy's Bevy entity and model, or `None` if the
+    /// app supplied no function.
     pub fn with<T>(&self, scene: &Scene, run: impl FnOnce(Option<Combine>) -> T) -> T {
         let Some(own) = &self.own else {
             return run(None);
@@ -357,14 +362,14 @@ pub(super) fn extract_combined(
 /// The app's [`LodColorTable`] on the GPU.
 #[derive(Resource)]
 struct Table {
-    /// Triangles bind the buffer itself.
+    /// Triangle shaders access the table through this buffer.
     buffer: Replaceable<w::Buffer>,
-    /// Voxels and far meshes bind this.
+    /// Voxel and far mesh shaders access the table through this bind group.
     layout: w::BindGroupLayout,
     group: Replaceable<w::BindGroup>,
 }
 
-/// An app's `recolor` and what it reads.
+/// Shader source and shared data for the app's colour function.
 pub(super) struct Recolor<'a> {
     pub source: &'a str,
     pub materials: HashMap<String, u16>,
@@ -374,7 +379,7 @@ pub(super) struct Recolor<'a> {
     pub table: Replaceable<w::Buffer>,
 }
 
-/// What `recolor` can read, for shaders with the table at the given place.
+/// Generates WGSL declarations for the colour function at the requested table binding.
 fn names(group: u32, binding: u32) -> String {
     format!(
         "{SURFACE}\nconst LOD_MIXED: u32 = {MIXED}u;\n\
@@ -382,7 +387,7 @@ fn names(group: u32, binding: u32) -> String {
     )
 }
 
-/// The `material` of far meshes. Must match `MIXED` in `lodlets::surface`.
+/// Reserved material ID for far meshes. Keep in sync with `MIXED` in `lodlets::surface`.
 const MIXED: u32 = 1 << 16;
 
 impl Table {
@@ -410,7 +415,7 @@ impl Table {
     }
 
     fn buffer(device: &w::Device, rows: &[Vec4]) -> w::Buffer {
-        // Empty buffers can't be bound.
+        // Bind a single zero row because the GPU requires a nonempty buffer.
         let rows = if rows.is_empty() { &[Vec4::ZERO] } else { rows };
         device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("LODlets colours"),
@@ -470,11 +475,12 @@ impl Plugin for LodColorPlugin {
     }
 }
 
-/// Names from [`LodColorPlugin::with_material`] that no model had so far.
+/// Material names registered with [`LodColorPlugin::with_material`] that haven't matched a loaded
+/// asset.
 #[derive(Resource)]
 struct Unknown(BTreeSet<String>);
 
-/// Warns once about names that no model has, after every model in the scene has loaded.
+/// Warns once per unmatched name after the scene's models finish loading or fail.
 fn warn_unknown(
     mut unknown: ResMut<Unknown>,
     models: Query<&LodModel>,
@@ -492,7 +498,7 @@ fn warn_unknown(
         }
     }
 
-    // A model that is still loading could have the missing names. A broken one never will.
+    // Wait for pending assets to supply names. Failed loads can no longer supply any.
     let loading = models.iter().any(|model| {
         let id = model.asset.id();
         let state = server.as_ref().and_then(|own| own.get_load_state(id));
@@ -522,7 +528,7 @@ fn upload(
         queue.write_buffer(&old, 0, bytes);
         return;
     }
-    // `arrayLength` in the shader must match, so another length needs another buffer.
+    // Allocate a buffer of the new size so `arrayLength` reports the correct row count.
     let device = device.wgpu_device();
     let new = Table::buffer(device, &rows.0);
     table.group.set(Table::group(device, &table.layout, &new));
@@ -538,8 +544,8 @@ mod tests {
     use lodlets::ModelFile;
     use std::time::{Duration, Instant};
 
-    /// Loads a model in an app with this colour function. Returns how many models are ready and
-    /// how many failed.
+    /// Loads a model with the supplied colour function and returns the ready and failed model
+    /// counts.
     fn load(recolor: &'static str) -> (usize, usize) {
         let window = WindowPlugin {
             primary_window: None,

@@ -141,8 +141,8 @@ pub struct Tile {
     /// Scene slots of all objects in this tile, in arbitrary order.
     pub slots: Vec<u32>,
     pub common: Common,
-    /// Changes whenever an object of the tile is replaced or takes another shape. Custom numbers
-    /// alone don't change it. No two tiles have the same version.
+    /// Unique across tiles. Changes when an object in the tile is replaced or reshaped. Editing
+    /// only its custom values preserves the version.
     pub version: u64,
     /// Where the list of slots is on the GPU.
     place: Place,
@@ -227,9 +227,9 @@ impl Tiles {
         self.lists
     }
 
-    /// Updates tile membership for slots in `changed` and `reshaped`. Slots may repeat. Tiles
-    /// containing a reshaped object also get a new [`Tile::version`]. Pass [`Scene::changed`] and
-    /// [`Scene::reshaped`], with any slots whose model changed in both.
+    /// Updates tile membership for slots in either list. Pass [`Scene::changed`] and
+    /// [`Scene::reshaped`], adding any slot whose model changed to both lists. Repeated slots are
+    /// allowed. Tiles containing a reshaped object also receive a new [`Tile::version`].
     ///
     /// For each drawable object, `about` supplies its world-space bounding sphere and the
     /// [`Place::since`] value for its voxel sizes. Return `None` if the object draws nothing.
@@ -250,7 +250,7 @@ impl Tiles {
             positions: vec![],
         };
 
-        // Process both lists because either can change tile membership.
+        // Either list can contain a slot that moved between tiles.
         let mut replaced = false;
         let kept = changed.iter().map(|&slot| (slot, false));
         for (slot, renew) in kept.chain(reshaped.iter().map(|&slot| (slot, true))) {
@@ -689,7 +689,7 @@ mod tests {
         }
         assert_eq!(tiles.versions(), old);
 
-        // New colours don't change shadows, but a new seed can.
+        // Changing only the colour preserves cached shadows. A new sampling seed can change them.
         scene.edit(ObjectId(1), |own| own.custom = [1, 2, 3, 4]);
         assert_eq!(tiles.update(&mut scene), [0; 0]);
         assert_eq!(tiles.versions(), old);

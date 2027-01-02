@@ -20,7 +20,7 @@ fn far(in: FarCorner) -> Output {
     var color = own.color;
     @if(recolor)
     if (batch.flags & PAINTED) == 0u {
-        // See `model.wesl`.
+        // Use the same colour function as voxels, with one set of custom values for the whole mesh.
         color = max(recolor(LodSurface(
             color, in.world, n, object_words(in), own.material)), vec3f());
     }

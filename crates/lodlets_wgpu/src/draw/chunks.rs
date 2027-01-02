@@ -100,7 +100,7 @@ struct Patch {
 struct World<'a> {
     scene: &'a Scene,
     looks: &'a [Option<Arc<DrawModel>>],
-    /// Whether to include objects with custom numbers, because the app can combine them.
+    /// Whether the app can combine custom values so objects with nonzero values can join chunks.
     combines: bool,
 }
 fn grid(lo: Vec3, hi: Vec3, edge: f32) -> Option<Grid> {
@@ -321,7 +321,7 @@ pub struct Chunks {
     ids: Vec<Option<u64>>,
     views: Vec<ChunkView>,
     setting: Option<ChunkSettings>,
-    /// The version of the last [`Combine`], if there was one.
+    /// Version of the [`Combine`] function used in the last update, if any.
     combine: Option<u64>,
     result: Scene,
     active: HashMap<Key, Active>,
@@ -335,7 +335,7 @@ pub struct Chunks {
 struct Active {
     look: usize,
     slots: Vec<u32>,
-    /// The custom numbers that shaders read for this patch.
+    /// Shared shader values for all objects in this patch.
     combined: Combined,
 }
 impl Chunks {
@@ -343,8 +343,8 @@ impl Chunks {
     /// looks in renderer order and the capacity remaining for merged voxels.
     /// With no room, every model continues to draw on its own.
     ///
-    /// `combine` chooses the custom numbers of each chunk. Without it, objects whose
-    /// [`Object::custom`] isn't zero are left out of chunks and draw on their own.
+    /// `combine` selects four shared values for each chunk. Without it, objects with any nonzero
+    /// value in [`Object::custom`] draw separately from chunks.
     pub fn update(
         &mut self,
         gpu: Gpu<'_>,
@@ -577,7 +577,7 @@ impl Chunks {
             next += 1;
         }
 
-        // Give each patch the numbers that the app chooses for its members.
+        // Compute each patch's shared values from its current members.
         let mut list = vec![];
         for patch in self.active.values_mut() {
             let Some(combine) = combine else { break };

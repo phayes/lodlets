@@ -169,7 +169,7 @@ impl Scene {
         self.objects.is_empty()
     }
 
-    /// The model that an entity shows, if it is visible.
+    /// Returns the model ID for a visible entity in the scene.
     pub fn model(&self, entity: Entity) -> Option<Id> {
         self.objects.get(&entity).map(|(placed, _)| placed.id)
     }

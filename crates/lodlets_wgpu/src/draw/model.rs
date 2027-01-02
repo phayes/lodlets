@@ -31,24 +31,25 @@ pub struct Programs {
     /// [`Program::always_fades`]. Far meshes never cast shadows.
     pub far: Program,
     pub voxels: voxels::Program,
-    /// Numbers for the names of materials, so that shaders can tell materials apart. Read a
-    /// pixel's number from `Surface.material` in your shader.
+    /// Maps material names to IDs. Read `Surface.material` in your shader to identify the material
+    /// at a pixel.
     ///
-    /// Each name has the same number in every model, and several names can share one. Names match
-    /// exactly, including capitals. Materials that aren't listed have the number 0. Far meshes
-    /// blend materials and always have `lodlets::surface::MIXED`.
+    /// Names are case-sensitive and map to the same ID across models. Multiple names can share one
+    /// ID. Unlisted materials have ID 0. Far meshes blend materials and always use
+    /// `lodlets::surface::MIXED`.
     pub materials: HashMap<String, u16>,
 }
 
 impl Programs {
-    /// Lists what keeps the sources from compiling, one mistake per line. Each comes with the
-    /// line of the source that it is in.
+    /// Lists distinct shader compilation errors, including the source line when the compiler
+    /// reports a location.
     pub(super) fn mistakes(&self, device: &w::Device) -> String {
         let voxels = &self.voxels;
         let sources = [&voxels.source, &self.meshlets.source, &self.far.source];
         let mut found = BTreeSet::new();
         for source in sources.into_iter().chain(&voxels.early_depth) {
-            // The caller already knows that something failed, so only keep the details.
+            // Keep the diagnostic details because the caller already reports the compilation
+            // failure.
             _ = guarded(device, || {
                 let module = device.create_shader_module(w::ShaderModuleDescriptor {
                     label: Some("LODlets mistakes"),
@@ -58,7 +59,7 @@ impl Programs {
                     if own.message_type != w::CompilationMessageType::Error {
                         continue;
                     }
-                    // Lines count from one.
+                    // Convert the compiler's one-based line number to a zero-based index.
                     let line = own.location.map(|own| own.line_number.saturating_sub(1));
                     let line = line.and_then(|line| source.lines().nth(line as usize));
                     let line = line.map_or("", str::trim);
@@ -78,7 +79,7 @@ pub struct Pipelines {
     pub(super) voxels: voxels::Pipelines,
     /// Splits samples between meshlets and voxels.
     pub(super) share: w::ComputePipeline,
-    /// From [`Programs::materials`].
+    /// Material IDs keyed by name, from [`Programs::materials`].
     materials: HashMap<String, u16>,
 }
 
@@ -94,7 +95,7 @@ impl Pipelines {
         }
     }
 
-    /// The number that shaders see for a material.
+    /// Returns the material ID visible to shaders.
     fn number(&self, material: &lodlets::Material) -> u16 {
         let name = material.name.as_ref();
         name.and_then(|name| self.materials.get(name))
@@ -102,7 +103,7 @@ impl Pipelines {
             .unwrap_or(0)
     }
 
-    /// What the voxels of each part look like, with the numbers of their materials.
+    /// Voxel surface properties and material IDs for each model part.
     pub(super) fn palettes(&self, layout: &ModelLayout) -> Vec<Vec<Finish>> {
         let scene = &layout.scene;
         let parts = layout.parts.iter().map(|part| {
@@ -151,9 +152,9 @@ impl DrawModel {
         &self.meshes.list
     }
 
-    /// Pass the voxels of each part, which don't have to be in `model`, and the part's palette.
-    /// Returns an error if placement or meshlet lists exceed device limits, a mesh is empty, a
-    /// required texture is missing or the coarsest voxels can't be used.
+    /// Supply each part's voxels and palette. The voxels can come from outside `model`. Returns an
+    /// error if the placement or meshlet lists exceed device limits, a mesh is empty, a required
+    /// texture is missing or the coarsest voxels are unusable.
     pub(super) fn new(
         (device, queue): (&w::Device, &w::Queue),
         pipelines: &Arc<Pipelines>,

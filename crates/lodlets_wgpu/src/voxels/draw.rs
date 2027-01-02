@@ -175,11 +175,11 @@ pub enum Voxels<'a> {
     Stored(&'a StoredVoxels),
 }
 
-/// What a voxel is made of, apart from its colour.
+/// Surface properties a voxel uses in addition to its colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Finish {
     pub look: lodlets::VoxelMaterial,
-    /// The number that shaders see for the material. See
+    /// Material ID exposed to shaders. See
     /// [`Programs::materials`](crate::draw::Programs::materials).
     pub material: u16,
 }
@@ -1199,7 +1199,7 @@ impl Frame {
                 m.glow.y,
                 m.glow.z,
                 m.clearcoat_roughness.abs(),
-                // The last four words hold the material's number, set below, and padding.
+                // Reserve the last four words for the material ID written below and padding.
                 0.,
                 0.,
                 0.,

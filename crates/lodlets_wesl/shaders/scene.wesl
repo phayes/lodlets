@@ -2,20 +2,20 @@
 public struct Row {
     // Transforms from object space to world space and back.
     world:mat4x4f, inverse:mat4x4f,
-    // The first three rows of `world` in the last frame. See `previous_world`.
+    // First three rows of the previous frame's `world` matrix. See `previous_world`.
     previous:mat3x4f,
-    // `custom` holds four unsigned integers supplied by the app for this object. `seed` varies the
+    // `custom` holds the object's four app-defined unsigned integers. `seed` varies the
     // pattern of missing pixels. `place` is where views remember the voxel size of the first part.
     custom:vec4u, seed:u32, place:u32,
 }
-// Transform from object space to world space in the last frame.
+// Returns the previous frame's transform from object to world coordinates.
 public fn previous_world(object:Row)->mat4x4f {
     let m=transpose(object.previous);
     return mat4x4f(vec4f(m[0],0.),vec4f(m[1],0.),vec4f(m[2],0.),vec4f(m[3],1.));
 }
 // One box of voxels in one view.
 public struct Instance {
-    // `object` is the `Row` of the object that the voxels belong to.
+    // `object` indexes the row for the object that owns these voxels.
     model:mat4x4f, inv:mat4x4f, old:mat3x4f, shift:u32, nearest:f32, object:u32, unused:u32,
     rect:vec4f, lower:vec3f, edge:f32, dims:vec3u, flags:u32,
     // Set `field` to the start of this instance's voxel data in the buffer, in 32-bit words.

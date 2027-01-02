@@ -57,10 +57,10 @@ pub struct Batch {
     pub words: [u32; 2],
     pub sharpness: f32,
     pub phase: u32,
-    /// [`Surface::number`] in the high half. The low half is the `slot` of a
+    /// The upper 16 bits hold [`Surface::number`]. The lower 16 bits hold the `slot` of a
     /// [`PipelineMaterial`](crate::meshlets::draw::PipelineMaterial).
     pub material: u32,
-    /// `mesh_flags` of a [`PipelineMaterial`](crate::meshlets::draw::PipelineMaterial).
+    /// Mesh flags from [`PipelineMaterial`](crate::meshlets::draw::PipelineMaterial).
     pub mesh_flags: u32,
     pub clip_from_view: Mat4,
     pub image: Vec2,
@@ -126,7 +126,7 @@ pub struct Surface<'a> {
     pub finish_map: Option<&'a w::TextureView>,
     /// Used for all maps.
     pub sampler: w::Sampler,
-    /// The number that shaders see for this material.
+    /// Material ID exposed to shaders as `Surface.material`.
     pub number: u16,
 }
 

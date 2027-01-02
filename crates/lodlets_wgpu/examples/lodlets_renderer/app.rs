@@ -56,7 +56,7 @@ pub struct Scene<'a> {
     pub settings: FrameSettings,
     /// Cell width of the far meshes, or `None` to always draw single trees.
     pub far: Option<f32>,
-    /// Chooses the custom numbers of each far mesh from those of its trees.
+    /// Chooses four shared values for a far mesh from the custom data of its trees.
     pub combine: Option<Combine<'a>>,
 }
 

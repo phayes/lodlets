@@ -1,5 +1,5 @@
-// Store two of the `custom` values of a far mesh in the red and green channels of the normal
-// output. Set blue if the material says that it's a blend.
+// Write the far mesh's first and fourth custom values to red and green in the normal output. Set
+// blue when the material ID is `MIXED`.
 import lodlets::draw::far::{FarCorner, far_corner, far_surface, object_words};
 import lodlets::surface::MIXED;
 

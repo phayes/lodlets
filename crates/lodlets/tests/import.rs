@@ -712,7 +712,7 @@ fn palette_entries_know_their_material() {
     )
     .unwrap();
     let scene = import(&square(|_| ())).unwrap().scene;
-    // Gives each of `count` materials its own roughness and a triangle. The listed ones glow.
+    // Give each material a triangle and a distinct roughness. Only the listed materials glow.
     let sources = |count: usize, glowing: &[usize]| {
         let mut scene = scene.clone();
         let (surface, placement) = (scene.surfaces[0].clone(), scene.placements[0].clone());
@@ -730,7 +730,7 @@ fn palette_entries_know_their_material() {
             scene.placements.push(placement);
         }
 
-        // The roughness tells which material each entry really came from.
+        // Use roughness to identify the source material independently of the palette index.
         let plan = ModelPlan::new(&scene, &cfg).unwrap();
         let [part] = &plan.parts[..] else {
             panic!("expected one part")
@@ -744,10 +744,11 @@ fn palette_entries_know_their_material() {
     };
 
     assert_eq!(sources(3, &[]), [0, 1, 2]);
-    // Each glowing material has three dimmer entries after those of all materials.
+    // The palette stores all base colours first, then three dimmer shades per glowing material.
     assert_eq!(sources(3, &[1]), [0, 1, 2, 1, 1, 1]);
     assert_eq!(sources(3, &[0, 2]), [0, 1, 2, 0, 0, 0, 2, 2, 2]);
-    // A palette holds at most 256 entries, so only the first glowing material gets dimmer ones.
+    // With the 256-entry limit, this palette has room for extra shades only for the first glowing
+    // material.
     let all = sources(252, &[5, 9]);
     assert_eq!((all.len(), &all[252..]), (255, &[5; 3][..]));
 }

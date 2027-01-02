@@ -1028,7 +1028,7 @@ fn camera_pages_do_not_redraw_shadows_using_only_roots() {
     assert!(bed.app.streamed.loaded > 0);
 }
 
-/// Shaders can come from the user of an app, so mistakes in them mustn't stop it.
+/// Checks that an app can report errors in user-supplied shaders and keep running.
 #[test]
 #[ignore = "requires a GPU"]
 fn models_report_shaders_that_do_not_compile() {
@@ -1057,7 +1057,7 @@ fn models_report_shaders_that_do_not_compile() {
     let good = programs(&d).unwrap().programs;
     assert_eq!(start(good.clone(), 1), [None]);
 
-    // One has a mistake in its syntax and the other returns the wrong type.
+    // Test a syntax error and a return type mismatch.
     for broken in [
         "fn app_broken( {",
         "fn app_broken() -> vec3f { return 1u; }",
@@ -1067,7 +1067,7 @@ fn models_report_shaders_that_do_not_compile() {
         voxels.voxels.early_depth = None;
         far.far.source = format!("{}\n{broken}", good.far.source).into();
         for programs in [voxels, far] {
-            // Every model reports the error, not only the first.
+            // Each model that uses the faulty shader should report the error.
             for error in start(programs, 2) {
                 let error = error.expect("the model loaded with a broken shader");
                 assert!(error.contains("app_broken"), "{error}");
@@ -1187,7 +1187,7 @@ fn world_chunks_keep_the_originals_until_ready() {
     let dropped = tick(&mut scene, 1);
     assert_eq!((dropped.ready, dropped.pending, dropped.bytes), (0, 0, 0));
 
-    // With a function that combines them, objects with custom numbers can join too.
+    // Supplying a combining function lets objects with nonzero custom values join chunks.
     for (n, own) in [(1, 7), (2, 3), (3, 5)] {
         scene.edit(ObjectId(n), |object| object.custom = [own, 0, 0, 1]);
     }
@@ -1230,7 +1230,7 @@ fn world_chunks_keep_the_originals_until_ready() {
         own.sort_unstable();
         own
     };
-    // Chunks can take a few frames to appear.
+    // Allow several frames for the chunk to become visible.
     let mut seen = tick(&mut scene, 0);
     for _ in 0..16 {
         if seen.1.len() == 2 {
@@ -1245,14 +1245,14 @@ fn world_chunks_keep_the_originals_until_ready() {
     );
     assert_eq!(tick(&mut scene, 0).2, 0, "nothing changed");
 
-    // New numbers show in the same frame, and the chunk isn't built again.
+    // Check that the chunk uses the new values in this frame without a rebuild.
     scene.edit(ObjectId(3), |object| object.custom[0] = 50);
     let (builds, customs, count) = tick(&mut scene, 0);
     assert_eq!((builds, count), (seen.0, 1));
     assert_eq!(sorted(customs), [[7, 0, 0, 1], [53, 0, 0, 2]]);
     assert_eq!(tick(&mut scene, 1).2, 1, "a new version runs it again");
 
-    // An object outside the chunk doesn't concern the function.
+    // Changing an object outside the chunk should leave the cached result intact.
     scene.edit(ObjectId(1), |object| object.custom[0] = 9);
     let (_, customs, count) = tick(&mut scene, 1);
     assert_eq!(count, 0, "another object changed");

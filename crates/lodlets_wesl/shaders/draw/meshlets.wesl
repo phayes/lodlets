@@ -33,7 +33,7 @@ public struct Corner {
     // Linear RGB multiplier from the vertex and placement, with white for either missing
     // colour. Channels may exceed 1. `surface` already applies this multiplier.
     @location(6) color: vec3f,
-    // Four unsigned integers supplied by the app for this object.
+    // The object's four unsigned integers from `Object::custom`.
     @location(7) @interpolate(flat) custom: vec4u,
 }
 
@@ -49,7 +49,7 @@ public struct Rest {
     // The same in the last frame.
     last_world: vec3f,
     last_root: vec3f,
-    // Four unsigned integers supplied by the app for this object.
+    // The object's four unsigned integers from `Object::custom`.
     custom: vec4u,
     own: Source,
 }

@@ -16,8 +16,8 @@ pub(crate) const MODEL: &str = shader!("model");
 pub(crate) const STUDY: &str = shader!("study");
 pub(crate) const EARLY_STUDY: &str = shader!("early_study");
 /// Draws voxels with a custom colour function. Append the WGSL `recolor` function
-/// described by [`LodColorPlugin`](crate::LodColorPlugin), and declare its table at group 3,
-/// binding 0.
+/// described by [`LodColorPlugin`](crate::LodColorPlugin) and bind `lod_table` at group 3, binding
+/// 0.
 pub(crate) const RECOLORED_MODEL: &str = shader!("recolored_model");
 /// Draws meshlets with a plain matte surface.
 pub(crate) const MESHLETS: &str = shader!("meshlets");

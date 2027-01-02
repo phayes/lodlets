@@ -30,7 +30,7 @@ impl Source {
 pub struct Loader {
     formats: Formats,
     programs: Programs,
-    /// Holds the error if a shader doesn't compile.
+    /// Stores the shader compilation error for subsequent load attempts.
     pipelines: OnceLock<Result<Arc<Pipelines>, String>>,
     importer: OnceLock<Result<Importer, String>>,
     pub(super) streamer: Streamer,
@@ -58,8 +58,8 @@ impl Loader {
         }
     }
 
-    /// Returns `None` until the first call of [`Self::start`] has compiled them, or if that
-    /// failed.
+    /// Returns `None` before [`Self::start`] or [`Self::start_with`] compiles the pipelines and if
+    /// compilation fails.
     pub fn pipelines(&self) -> Option<&Arc<Pipelines>> {
         self.pipelines.get()?.as_ref().ok()
     }
@@ -82,9 +82,9 @@ impl Loader {
     /// A model from a file starts with coarse geometry, voxels and textures. [`Self::update`] loads the others
     /// when a camera needs them.
     ///
-    /// Returns an error if the model doesn't suit the device, or if a shader in [`Programs`]
-    /// doesn't compile. After a shader error, every later call fails too, so start again with a
-    /// new loader.
+    /// Returns an error if the device can't support the model or a shader in [`Programs`] fails to
+    /// compile. After a shader error, every later call also fails. Create a new loader with
+    /// corrected shaders to retry.
     pub fn start(
         &self,
         source: &Source,

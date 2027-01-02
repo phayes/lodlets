@@ -7,8 +7,8 @@ import lodlets::scene::WIREFRAME;
 @if(recolor) import lodlets::draw::voxlets::object_words;
 @if(recolor) import lodlets::scene::PAINTED_VOXELS;
 
-// With the feature `recolor`, append `LodSurface` from `surface.wgsl` and an app's function to the
-// compiled shader:
+// With `recolor` enabled, append `LodSurface` from `surface.wgsl` and the app's WGSL function to
+// the compiled shader. The function must have this signature.
 //     fn recolor(surface: LodSurface) -> vec3f
 
 @vertex
