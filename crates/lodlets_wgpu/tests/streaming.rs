@@ -24,11 +24,13 @@ use lodlets::{ModelFile, ViewQuality};
 use lodlets_wgpu::{
     ModelBaker,
     draw::{
-        Camera, FrameSettings, HandoffMode, Residency, Source, StreamStats, Totals, VoxelProgram,
+        Camera, Combine, FrameSettings, HandoffMode, JoinedCopy, Residency, Source, StreamStats,
+        Totals, VoxelProgram,
     },
 };
 use native::{open, read};
 use std::{
+    cell::Cell,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -207,6 +209,7 @@ impl Bed {
                 ..settings(ViewQuality::MAX)
             },
             far: None,
+            combine: None,
         };
         self.app.draw(&scene).unwrap();
     }
@@ -1086,7 +1089,7 @@ fn world_chunks_keep_the_originals_until_ready() {
             reach: 0.,
             strength: 0.,
             mode: HandoffMode::Voxels,
-            custom: [0; 2],
+            custom: [0; 4],
         });
     }
     let mut chunks = Chunks::default();
@@ -1102,7 +1105,8 @@ fn world_chunks_keep_the_originals_until_ready() {
             bytes,
             ..Default::default()
         };
-        let stats = chunks.update((&d, &q), &loader, scene, &looks, &views, settings);
+        let objects = (&*scene, &looks[..]);
+        let stats = chunks.update((&d, &q), &loader, objects, &views, settings, None);
         let mut list = vec![None];
         let rendered = chunks.prepare(scene, &mut list);
         assert_eq!(stats.failed, 0);
@@ -1134,4 +1138,69 @@ fn world_chunks_keep_the_originals_until_ready() {
     assert_eq!(tick(&mut scene, room).members, 2);
     let dropped = tick(&mut scene, 1);
     assert_eq!((dropped.ready, dropped.pending, dropped.bytes), (0, 0, 0));
+
+    // With a function that combines them, objects with custom numbers can join too.
+    for (n, own) in [(1, 7), (2, 3), (3, 5)] {
+        scene.edit(ObjectId(n), |object| object.custom = [own, 0, 0, 1]);
+    }
+    assert_eq!(tick(&mut scene, room).candidates, 0);
+    let calls = Cell::new(0);
+    let sum = |copies: &[JoinedCopy]| {
+        calls.set(calls.get() + 1);
+        assert!(
+            copies
+                .iter()
+                .all(|own| own.model == looks[0].as_ref().unwrap().id)
+        );
+        let all = copies.iter().map(|own| own.custom);
+        all.fold([0; 4], |a, b| [0, 1, 2, 3].map(|i| a[i] + b[i]))
+    };
+    let mut chunks = Chunks::default();
+    let mut tick = |scene: &mut lodlets::Scene, version| {
+        d.poll(w::PollType::wait_indefinitely()).unwrap();
+        scene.advance();
+        let settings = ChunkSettings {
+            levels: 1,
+            edge: 0.25,
+            span: 16,
+            minimum: 2,
+            bytes: room,
+            ..Default::default()
+        };
+        let combine = Combine {
+            function: &sum,
+            version,
+        };
+        let objects = (&*scene, &looks[..]);
+        let stats = chunks.update((&d, &q), &loader, objects, &views, settings, Some(combine));
+        let rendered = chunks.prepare(scene, &mut vec![None]);
+        let customs: Vec<_> = rendered.iter().map(|(_, own)| own.object.custom).collect();
+        (stats.builds, customs, calls.take())
+    };
+    let alone: Vec<_> = [7, 3, 5].map(|own| [own, 0, 0, 1]).into();
+    let sorted = |mut own: Vec<[u32; 4]>| {
+        own.sort_unstable();
+        own
+    };
+    // Chunks can take a few frames to appear.
+    let mut seen = tick(&mut scene, 0);
+    for _ in 0..16 {
+        if seen.1.len() == 2 {
+            break;
+        }
+        assert_eq!((sorted(seen.1), seen.2), (sorted(alone.clone()), 0));
+        seen = tick(&mut scene, 0);
+    }
+    assert_eq!(
+        (sorted(seen.1), seen.2),
+        (vec![[7, 0, 0, 1], [8, 0, 0, 2]], 1)
+    );
+    assert_eq!(tick(&mut scene, 0).2, 0, "nothing changed");
+
+    // New numbers show in the same frame, and the chunk isn't built again.
+    scene.edit(ObjectId(3), |object| object.custom[0] = 50);
+    let (builds, customs, count) = tick(&mut scene, 0);
+    assert_eq!((builds, count), (seen.0, 1));
+    assert_eq!(sorted(customs), [[7, 0, 0, 1], [53, 0, 0, 2]]);
+    assert_eq!(tick(&mut scene, 1).2, 1, "a new version runs it again");
 }

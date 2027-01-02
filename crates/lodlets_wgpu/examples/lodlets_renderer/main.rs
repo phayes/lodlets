@@ -67,6 +67,7 @@ fn main() -> Result<()> {
             })
         },
         far: build_far.then_some(0.4),
+        combine: None,
     };
 
     // Far meshes take several frames to make, and then replace single trees over several more.

@@ -199,6 +199,11 @@ fn tinted(subject: &Subject, tint: Vec4, forgets: Forgets) -> Tinted {
     }
 }
 
+/// Gives a model this material without a tint. Its shader calls the app's colour function.
+pub(super) fn dress(check: &mut Check, subject: &Subject) -> LodModelMaterials {
+    wear(check, tinted(subject, Vec4::ONE, Forgets::Nothing))
+}
+
 /// Copies of one model with different materials must each keep their own.
 fn colours(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     let mut images = check.app.world_mut().resource_mut::<Assets<Image>>();

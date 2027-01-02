@@ -3,10 +3,11 @@ use crate::{
     GpuModel,
     bake::{GpuLevel, GpuVoxels},
     readback::Readback,
+    voxels::draw::Finish,
 };
 use bytemuck::{Pod, Zeroable};
 use lodlets::{
-    ModelConfig, ModelLayout, ModelScene, Part, Use, VoxelMaterial,
+    ModelConfig, ModelLayout, ModelScene, Part, Use,
     voxels::{Density, encoding::Profile},
 };
 use wgpu::{BufferUsages as U, util::DeviceExt};
@@ -45,7 +46,7 @@ pub(super) struct Kernels {
 pub(super) struct Build {
     grid: Grid,
     output: w::Buffer,
-    palette: Vec<VoxelMaterial>,
+    palette: Vec<Finish>,
     done: Readback,
     pub scratch: u64,
     pub bound: u64,
@@ -272,7 +273,7 @@ impl Build {
         recipe.defaults.far_mesh = Some(false);
         recipe.defaults.opaque = Some(true);
         let part = Part {
-            palette: std::mem::take(&mut self.palette),
+            palette: self.palette.iter().map(|own| own.look).collect(),
             part_name: None,
             policy: recipe.policy(None),
             placements: vec![],
@@ -295,6 +296,7 @@ impl Build {
             &loader.streamer,
             None,
             (&gpu, &[Some(super::super::voxels::Voxels::Chunk(&data))]),
+            std::slice::from_ref(&self.palette),
         )?;
         Ok(Some(Built {
             model: Arc::new(m),

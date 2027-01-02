@@ -57,8 +57,8 @@ mod scene;
 
 use assets::FileLoader;
 pub use assets::LodModelAsset;
-use hooks::Recolor;
-pub use hooks::{LodColorPlugin, LodColorValues, LodMovement};
+use hooks::{Combined, Recolor};
+pub use hooks::{LodColorPlugin, LodColorTable, LodCombinedData, LodCopy, LodMovement};
 use materials::{Choices, Looks, Made, MaterialSet, Status};
 pub use materials::{FadingMaterialPlugin, LodModelMaterials, surface_material};
 pub use quality::{CameraQuality, LodQuality};
@@ -109,13 +109,16 @@ enum State {
 struct Shared {
     loader: Loader,
     composite: Composite,
+    /// Whether an app changes colours with its own function.
+    recolors: bool,
 }
 
 impl Shared {
-    /// Pass how to change the colours of voxels and far meshes, if an app does.
+    /// Pass how to change the colours of models, if an app does.
     fn new(recolor: Option<Recolor>) -> Self {
         let spawn: draw::Spawn = Arc::new(|job| IoTaskPool::get().spawn(job).detach());
         Self {
+            recolors: recolor.is_some(),
             loader: Loader::new(formats(), programs(recolor), Some(spawn)),
             composite: default(),
         }
@@ -147,6 +150,7 @@ pub fn ray_study(app: &mut App, mode: u32) {
     models.shared = Arc::new(Shared {
         loader: Loader::new(format, p, Some(spawn)),
         composite: default(),
+        recolors: false,
     });
 }
 
@@ -195,7 +199,8 @@ fn install_render(app: &mut SubApp) {
     app.init_resource::<Scene>()
         .init_resource::<Models>()
         .init_resource::<LodModelStats>()
-        .add_systems(ExtractSchedule, extract)
+        .init_resource::<Combined>()
+        .add_systems(ExtractSchedule, (extract, hooks::extract_combined))
         .add_systems(Render, load.in_set(RenderSystems::PrepareResources))
         .add_systems(
             Core3d,

@@ -8,10 +8,10 @@ use glam::{
 };
 use lodlets::{ModelLayout, ViewQuality};
 use lodlets_wgpu::draw::{
-    Bindings, Camera, Counts, DrawModel, FarGroup, FarTotals, Formats, FrameSettings, FrameView,
-    GroupId, HandoffMode, Kind, Loader, Look, Material, Member, Object, ObjectId, PreviousUniform,
-    Program, Programs, Renderer, Resources, Shader, ShadowProgram, Source, StreamStats, Streaming,
-    Targets, Totals, Update, ViewId, ViewUniform, VoxelProgram,
+    Bindings, Camera, Combine, Counts, DrawModel, FarGroup, FarTotals, Formats, FrameSettings,
+    FrameView, GroupId, HandoffMode, Kind, Loader, Look, Material, Member, Object, ObjectId,
+    PreviousUniform, Program, Programs, Renderer, Resources, Shader, ShadowProgram, Source,
+    StreamStats, Streaming, Targets, Totals, Update, ViewId, ViewUniform, VoxelProgram,
 };
 use std::sync::Arc;
 use wesl::{Compiler, resolver::StandardResolver};
@@ -56,6 +56,8 @@ pub struct Scene<'a> {
     pub settings: FrameSettings,
     /// Cell width of the far meshes, or `None` to always draw single trees.
     pub far: Option<f32>,
+    /// Chooses the custom numbers of each far mesh from those of its trees.
+    pub combine: Option<Combine<'a>>,
 }
 
 pub struct App {
@@ -255,7 +257,7 @@ impl App {
             reach: scene.sway,
             strength: scene.wind,
             // A shader could write this ID to a texture to identify the tree under the cursor.
-            custom: [id as u32, 0],
+            custom: [id as u32, 0, 0, 0],
         });
         let objects: Vec<_> = objects.collect();
         for &object in &objects {
@@ -275,7 +277,7 @@ impl App {
                 seed: object.seed,
                 mode: object.mode,
             };
-            (tile(object.world), own, &self.model)
+            (tile(object.world), own, object.custom, &self.model)
         });
         let members: Vec<_> = members.filter(|_| scene.far.is_some()).collect();
         let settings = members.iter().zip(scene.far.iter().cycle());
@@ -290,6 +292,7 @@ impl App {
                 members,
                 loading: Default::default(),
                 most_bytes: self.far_bytes,
+                combine: scene.combine,
             },
         );
 
@@ -488,6 +491,7 @@ pub fn programs(device: &w::Device) -> Result<Shaders> {
         layout: &layout,
         entries: &entries,
     });
+    let group = group.into();
     let resources = Some(Resources { layout, group });
 
     let meshlets = Program {
@@ -531,6 +535,7 @@ pub fn programs(device: &w::Device) -> Result<Shaders> {
             shadow: "shadow",
             resources: None,
         },
+        materials: Default::default(),
     };
     Ok(Shaders {
         programs,

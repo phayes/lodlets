@@ -1054,7 +1054,7 @@ mod tests {
                         voxel_scale: 1.,
                         reach: 0.,
                         strength: 1.,
-                        custom: [0; 2],
+                        custom: [0; 4],
                     });
                 }
                 scene.advance();

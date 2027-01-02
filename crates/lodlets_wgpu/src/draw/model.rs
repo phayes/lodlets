@@ -5,14 +5,17 @@ use super::{
     handoff::Handoff,
     meshes::{MeshSource, Meshes, PartSource, PlacementSource, Surface},
     streamer::{StreamedVoxels, Streamer},
-    voxels::{self, ModelVoxels, VoxelSource, Voxels},
+    voxels::{self, Finish, ModelVoxels, VoxelSource, Voxels},
 };
-use crate::{GpuModel, Wrap};
+use crate::{GpuModel, ModelLayout, Wrap};
 use anyhow::{Context, Result};
 use lodlets::rules::HandoffMode;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use wgpu as w;
 
@@ -27,6 +30,13 @@ pub struct Programs {
     /// [`Program::always_fades`]. Far meshes never cast shadows.
     pub far: Program,
     pub voxels: voxels::Program,
+    /// Numbers for the names of materials, so that shaders can tell materials apart. Read a
+    /// pixel's number from `Surface.material` in your shader.
+    ///
+    /// Each name has the same number in every model, and several names can share one. Names match
+    /// exactly, including capitals. Materials that aren't listed have the number 0. Far meshes
+    /// blend materials and always have `lodlets::surface::MIXED`.
+    pub materials: HashMap<String, u16>,
 }
 
 /// Everything compiled for drawing models.
@@ -36,6 +46,8 @@ pub struct Pipelines {
     pub(super) voxels: voxels::Pipelines,
     /// Splits samples between meshlets and voxels.
     pub(super) share: w::ComputePipeline,
+    /// From [`Programs::materials`].
+    materials: HashMap<String, u16>,
 }
 
 impl Pipelines {
@@ -46,7 +58,31 @@ impl Pipelines {
             voxels,
             meshlets: draw::Pipelines::new(device, formats, programs.meshlets, programs.placements),
             far: Shader::new(device, programs.far).into(),
+            materials: programs.materials,
         }
+    }
+
+    /// The number that shaders see for a material.
+    fn number(&self, material: &lodlets::Material) -> u16 {
+        let name = material.name.as_ref();
+        name.and_then(|name| self.materials.get(name))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// What the voxels of each part look like, with the numbers of their materials.
+    pub(super) fn palettes(&self, layout: &ModelLayout) -> Vec<Vec<Finish>> {
+        let scene = &layout.scene;
+        let parts = layout.parts.iter().map(|part| {
+            let materials = part.palette_materials(scene);
+            let own = part.palette.iter().zip(materials);
+            let own = own.map(|(&look, id)| Finish {
+                look,
+                material: id.map_or(0, |id| self.number(&scene.materials[id])),
+            });
+            own.collect()
+        });
+        parts.collect()
     }
 }
 
@@ -83,15 +119,16 @@ impl DrawModel {
         &self.meshes.list
     }
 
-    /// Pass the voxels of each part, which don't have to be in `model`. Returns an error if
-    /// placement or meshlet lists exceed device limits, a mesh is empty, a required texture is
-    /// missing or the coarsest voxels can't be used.
+    /// Pass the voxels of each part, which don't have to be in `model`, and the part's palette.
+    /// Returns an error if placement or meshlet lists exceed device limits, a mesh is empty, a
+    /// required texture is missing or the coarsest voxels can't be used.
     pub(super) fn new(
         (device, queue): (&w::Device, &w::Queue),
         pipelines: &Arc<Pipelines>,
         streamer: &Streamer,
         file: Option<&lodlets::ModelFile>,
         (model, voxels): (&GpuModel, &[Option<Voxels>]),
+        palettes: &[Vec<Finish>],
     ) -> Result<Self> {
         let images = file.map_or(&[][..], |f| f.images());
         let pages = file.map_or(&[][..], |f| f.pages());
@@ -103,7 +140,7 @@ impl DrawModel {
             let outermost = p >= merged;
             merged = merged.max(p + 1 + part.merges);
             VoxelSource {
-                palette: &part.palette,
+                palette: &palettes[p],
                 voxels,
                 switch: part.policy.switch_scale,
                 grouped: part.policy.far_mesh && outermost,
@@ -138,7 +175,7 @@ impl DrawModel {
             }
         });
         let parts = parts.collect();
-        let sources = (0..layout.meshes.len()).map(|mesh| source(device, model, mesh));
+        let sources = (0..layout.meshes.len()).map(|mesh| source(device, pipelines, model, mesh));
         let (sources, materials): (Vec<_>, Vec<_>) =
             sources.collect::<Result<Vec<_>>>()?.into_iter().unzip();
         let feedback = super::pages::Feedback::new(
@@ -241,6 +278,7 @@ impl DrawModel {
 /// Describes one mesh of a model. Also returns the index of its material.
 fn source<'a>(
     device: &w::Device,
+    pipelines: &Pipelines,
     model: &'a GpuModel,
     mesh: usize,
 ) -> Result<(MeshSource<'a>, usize)> {
@@ -273,6 +311,7 @@ fn source<'a>(
         clearcoat_map: texture(material.clearcoat_texture)?,
         clearcoat_roughness_map: texture(material.clearcoat_roughness_texture)?,
         sampler: sampler(device, (material.wrap, material.smooth)),
+        number: pipelines.number(material),
     };
     let mut source = MeshSource::new(&lod.meshlets, tables, &lod.vertices, look)?;
     source.first_color = lod.first_color;

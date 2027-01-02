@@ -24,6 +24,8 @@
 //!
 //! - Tags in the bake settings decide which parts turn into voxels. See [`lodlets::ModelConfig`].
 //! - [`LodModelMaterials`] replaces a model's materials.
+//! - [`LodColorPlugin`] changes colours with your own function, which can read
+//!   [`LodModel::custom`] and differ from copy to copy.
 //! - [`LodMovement`] moves triangles, for example in the wind.
 //! - [`LodFarGroup`] draws the voxels of many distant models as one mesh.
 //! - [`lodlets_wgpu`] can also bake inside your app, straight from GPU buffers.
@@ -46,10 +48,11 @@ pub use lodlets_wgpu::draw::{
     FarGroup, Residency as LodResidency, StreamStats as LodStreamStats, Streaming as LodStreaming,
 };
 pub use plugin::{
-    CameraQuality, FadingMaterialPlugin, LodColorPlugin, LodColorValues, LodFarGroup, LodFarMember,
-    LodLightStats, LodLighting, LodModel, LodModelAsset, LodModelMaterials, LodModelSettings,
-    LodModelStats, LodMovement, LodPointLight, LodQuality, LodSun, LodWireframe,
-    ShowRepresentations, SkipHiddenMeshlets, lodlets_camera, surface_material,
+    CameraQuality, FadingMaterialPlugin, LodColorPlugin, LodColorTable, LodCombinedData, LodCopy,
+    LodFarGroup, LodFarMember, LodLightStats, LodLighting, LodModel, LodModelAsset,
+    LodModelMaterials, LodModelSettings, LodModelStats, LodMovement, LodPointLight, LodQuality,
+    LodSun, LodWireframe, ShowRepresentations, SkipHiddenMeshlets, lodlets_camera,
+    surface_material,
 };
 #[doc(hidden)]
 pub use plugin::{MatteMeshlets, StepTimes, ray_study};

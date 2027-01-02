@@ -384,8 +384,8 @@ fn shaders_read_the_numbers_of_each_object() {
         Mat4::from_translation(Vec3::new(2.4 * x, 0., 0.)) * Mat4::from_scale(Vec3::splat(0.6))
     });
     let mut objects = copies(&places);
-    for (object, (custom, _)) in objects.iter_mut().zip(cases) {
-        object.custom = custom;
+    for (object, ([a, b], _)) in objects.iter_mut().zip(cases) {
+        object.custom = [a, b, b, a];
     }
     app.draw(
         camera(DVec3::new(0., 0., 8.)),

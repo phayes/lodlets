@@ -24,7 +24,7 @@ pub(super) struct Placed {
     pub voxel_scale: f32,
     pub mode: HandoffMode,
     pub seed: u32,
-    pub custom: [u32; 2],
+    pub custom: [u32; 4],
     /// The reach and strength of its [`LodMovement`](super::LodMovement), or zeros.
     pub movement: [f32; 2],
     /// Entity holding this model's optional far group.
@@ -167,6 +167,11 @@ impl Scene {
 
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
+    }
+
+    /// The model that an entity shows, if it is visible.
+    pub fn model(&self, entity: Entity) -> Option<Id> {
+        self.objects.get(&entity).map(|(placed, _)| placed.id)
     }
 
     pub fn entities(&self) -> impl Iterator<Item = Entity> {

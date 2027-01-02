@@ -386,7 +386,7 @@ fn places(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) thr
         let first = batches[row].first_placement_color;
         var tint = vec3f(1.);
         if first != 0u { tint = placements[first + placement / 4u][placement % 4u].xyz; }
-        write_placement(at, batches[row], pair.world * placements[placement],
+        write_placement(at, batches[row], pair.object, pair.world * placements[placement],
             pair.previous * placements[placement], tag, tint);
     }
 }

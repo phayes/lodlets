@@ -253,7 +253,6 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
     let sight = sights[eye.first + i];
     let object = objects[sight.object];
     let m = eye.clip_from_world * object.world;
-    let previous = transpose(object.previous);
     var boxes = 0u;
     var next = 0u;
     // First index past the pieces covered by the current merged part.
@@ -348,8 +347,8 @@ fn fill(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) threa
         let item = sight.first_item + boxes;
         boxes += 1u;
         items[item] = Instance(
-            object.world, object.inverse, mat3x4f(previous[0], previous[1], previous[2]),
-            select(0u, anchor(m, finest.lower), eye.anchored != 0u), bounds.nearest, object.custom,
+            object.world, object.inverse, object.previous,
+            select(0u, anchor(m, finest.lower), eye.anchored != 0u), bounds.nearest, sight.object, 0u,
             bounds.rect, level.lower, level.edge, level.dims, (own << 16u) | (part.flags & (DIRECTIONAL | SOLID)) | (eye.paint & 255u) | rest | select(0u, CASTS, eye.shadow != 0u),
             seed, level.field, empty_cells(level),
         );

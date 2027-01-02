@@ -1,6 +1,9 @@
-// A custom material for the checks: `StandardMaterial` with its base colour multiplied.
+// A custom material for the checks: `StandardMaterial` with its base colour multiplied, and then
+// changed by the app's colour function.
 import bevy_pbr::prepass::io::VertexOutput;
 import bevy_lodlets::fade::fade;
+@if(DEFERRED_PREPASS)
+import bevy_lodlets::copy::recolored;
 @if(PREPASS_FRAGMENT)
 import bevy_pbr::prepass::io::FragmentOutput;
 @if(DEFERRED_PREPASS)
@@ -23,6 +26,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var pbr = pbr_input_from_standard_material(in, front);
     pbr.material.base_color = alpha_discard(
         pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color * tint);
+    pbr.material.base_color = vec4f(
+        recolored(pbr.material.base_color.rgb, pbr.N, in), pbr.material.base_color.a);
     return deferred_output(in, pbr);
 }
 

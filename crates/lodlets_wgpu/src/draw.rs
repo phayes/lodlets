@@ -30,7 +30,7 @@ mod single;
 mod table;
 pub(crate) mod textures;
 
-pub use crate::buffer::{Bindings, Canvas, Formats, Resources, Targets};
+pub use crate::buffer::{Bindings, Canvas, Formats, Replaceable, Resources, Targets};
 pub use crate::meshlets::draw::{
     Kind, Material, Pass, PipelineMaterial, PlacementTable, Program, Shader, ShadowProgram, begin,
 };
@@ -41,7 +41,7 @@ pub use crate::voxels::{
     streamer::{Job, Residency, Settings as Streaming, Spawn, Stats as StreamStats, Wants},
 };
 pub use frame::{Counts, Frame, FrameSettings, Look, Object, Renderer, Stage};
-pub use groups::{FarGroup, FarTotals, Groups, Member, Update};
+pub use groups::{Combine, FarGroup, FarTotals, Groups, JoinedCopy, Member, Update};
 pub use load::{Loader, Loading, Source};
 pub use lodlets::{
     ids::{GroupId, ObjectId, ViewId},

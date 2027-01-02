@@ -92,7 +92,7 @@ pub(super) fn load(
     mut lights: ResMut<sky::Views>,
     views: CameraViews,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
-    times: Option<Res<StepTimes>>,
+    (times, combined): (Option<Res<StepTimes>>, Res<Combined>),
 ) {
     let models = &mut *models;
     models.timed_views.clear();
@@ -214,7 +214,7 @@ pub(super) fn load(
                         seed: object.seed,
                         mode: object.mode,
                     };
-                    update.members.push((group, member, model));
+                    update.members.push((group, member, object.custom, model));
                 }
                 Some((_, State::Starting(_) | State::Loading(_))) => {
                     update.loading.insert(group);
@@ -224,7 +224,10 @@ pub(super) fn load(
             }
         }
         let gpu = (device.wgpu_device(), &**queue);
-        let totals = models.renderer.groups.update(gpu, pipelines, update);
+        let groups = &mut models.renderer.groups;
+        let totals = combined.with(&scene, |combine| {
+            groups.update(gpu, pipelines, Update { combine, ..update })
+        });
         next.far_ready = totals.ready;
         next.far_waiting = totals.waiting;
         next.far_failed = totals.failed;
@@ -275,14 +278,10 @@ pub(super) fn load(
         }
         settings.bytes = settings.bytes.min(spare);
         let chunks = models.chunks.get_or_insert_with(Default::default);
-        next.chunks = chunks.update(
-            (device.wgpu_device(), &queue),
-            loader,
-            &models.kept.scene,
-            &looks,
-            &views,
-            settings,
-        );
+        let (gpu, kept) = ((device.wgpu_device(), &**queue), &models.kept.scene);
+        next.chunks = combined.with(&scene, |combine| {
+            chunks.update(gpu, loader, (kept, &looks), &views, settings, combine)
+        });
         next.resident_bytes = loader.resident_bytes();
         next.update_memory(&models.renderer);
     } else {

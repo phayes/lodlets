@@ -82,6 +82,7 @@ fn programs(meshlets: Program) -> Result<Programs> {
         meshlets,
         voxels,
         far,
+        materials: Default::default(),
     })
 }
 
@@ -131,7 +132,7 @@ fn copies(places: &[Mat4]) -> Vec<Object> {
             voxel_scale: 1.,
             reach: 0.,
             strength: 1.,
-            custom: [0; 2],
+            custom: [0; 4],
         })
         .collect()
 }

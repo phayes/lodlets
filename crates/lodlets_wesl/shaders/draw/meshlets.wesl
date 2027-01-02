@@ -6,6 +6,7 @@ import package::layout::drawing::{COLOR_MAP, NORMAL_MAP, BC5_NORMAL, FINISH_MAP,
 import package::layout::fetch::{Source, batch, facing, source, position_at, normal_at, tangent_at, uv_at, vertex_color};
 import package::layout::movement::{into_mesh, offset_before, offset_now};
 import package::layout::mesh_view::{objects, previous, relinquished, view};
+import package::scene::previous_world;
 import package::surface::{MESHLET_PAINT, Surface, painted, screen};
 
 // One transform per placement, followed by optional tints, one per matrix column.
@@ -32,8 +33,8 @@ public struct Corner {
     // Linear RGB multiplier from the vertex and placement, with white for either missing
     // colour. Channels may exceed 1. `surface` already applies this multiplier.
     @location(6) color: vec3f,
-    // Two unsigned integers supplied by the app for this object.
-    @location(7) @interpolate(flat) custom: vec2u,
+    // Four unsigned integers supplied by the app for this object.
+    @location(7) @interpolate(flat) custom: vec4u,
 }
 
 public fn corner(instance: u32, index: u32) -> Corner {
@@ -48,8 +49,8 @@ public struct Rest {
     // The same in the last frame.
     last_world: vec3f,
     last_root: vec3f,
-    // Two unsigned integers supplied by the app for this object.
-    custom: vec2u,
+    // Four unsigned integers supplied by the app for this object.
+    custom: vec4u,
     own: Source,
 }
 
@@ -61,11 +62,11 @@ public struct Rest {
 // cracks. Set the object's `reach` too, because without it nothing moves.
 public fn rest(instance: u32, index: u32) -> Rest {
     let own = source(instance, index);
-    if own.vertex == NO_VERTEX { return Rest(vec3f(0.), vec3f(0.), vec3f(0.), vec3f(0.), vec2u(0u), own); }
+    if own.vertex == NO_VERTEX { return Rest(vec3f(0.), vec3f(0.), vec3f(0.), vec3f(0.), vec4u(0u), own); }
     let inside = placements[own.own.placement] * vec4f(position_at(own.vertex), 1.);
     let object = objects[own.own.object];
     return Rest(
-        (object.world * inside).xyz, own.own.root, (object.previous * inside).xyz, own.own.last_root,
+        (object.world * inside).xyz, own.own.root, (previous_world(object) * inside).xyz, own.own.last_root,
         object.custom, own,
     );
 }
@@ -87,7 +88,7 @@ fn in_mesh(own: Placed, offset: vec3f) -> vec3f {
 // Pass one offset in mesh space, then the same one in world space, then the last frame's.
 fn corner_from(from_: Source, inner: vec3f, now: vec3f, last: vec3f) -> Corner {
     if from_.vertex == NO_VERTEX {
-        return Corner(NO_POSITION, vec3f(0.), vec3f(0.), vec2f(0.), vec3f(0.), vec4f(0.), 0u, vec3f(0.), vec2u(0u));
+        return Corner(NO_POSITION, vec3f(0.), vec3f(0.), vec2f(0.), vec3f(0.), vec4f(0.), 0u, vec3f(0.), vec4u(0u));
     }
     let position = vec4f(position_at(from_.vertex), 1.);
     let object = objects[from_.own.object];
@@ -108,7 +109,7 @@ fn corner_from(from_: Source, inner: vec3f, now: vec3f, last: vec3f) -> Corner {
     let tangent = along / max(length(along), 1e-30);
     return Corner(
         from_.own.clip_from_mesh * vec4f(position.xyz + inner, 1.), (object.world * inside).xyz + now,
-        (object.previous * inside).xyz + last, uv_at(from_.vertex), normal, vec4f(tangent, basis.w * mirror),
+        (previous_world(object) * inside).xyz + last, uv_at(from_.vertex), normal, vec4f(tangent, basis.w * mirror),
         from_.own.tag, vertex_color(from_.vertex) * placement_color(from_.own.placement),
         object.custom,
     );
@@ -204,6 +205,7 @@ public fn surface(in: Corner, front: bool) -> Surface {
     return Surface(
         shown, color.w, side(front) * normalize(n), factors.x, factors.y, batch.reflectance, 1.,
         batch.glow, coat.x, coat.y, transmission.w, transmission.rgb, (batch.flags & UNLIT) != 0u,
+        batch.material >> 16u,
     );
 }
 
@@ -218,5 +220,5 @@ public fn motion(in: Corner) -> vec2f {
 }
 
 // Application data, stable across the handoff.
-public fn object_words(in: Corner) -> vec2u { return in.custom; }
+public fn object_words(in: Corner) -> vec4u { return in.custom; }
 public fn view_words(in: Corner) -> vec2u { return batch.words; }

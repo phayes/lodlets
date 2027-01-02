@@ -14,10 +14,11 @@ use glam::{
 };
 use lodlets::{Use, Vertex, ViewQuality};
 use lodlets_wgpu::draw::{
-    Camera, FrameSettings, HandoffMode, Object, ObjectId, Program, Source, Totals, VoxelProgram,
+    Camera, Combine, FrameSettings, HandoffMode, JoinedCopy, Object, ObjectId, Program, Source,
+    Totals, VoxelProgram,
 };
 use screen::{COLORS, Screen, depth};
-use std::collections::HashSet;
+use std::{cell::Cell, collections::HashSet};
 use wesl::{Compiler, resolver::StandardResolver};
 use wgpu::{self as w, util::DeviceExt};
 
@@ -450,6 +451,7 @@ fn scene(camera: Camera, mode: HandoffMode, triangle_error: f32) -> Scene<'stati
             ..ViewQuality::MAX
         }),
         far: None,
+        combine: None,
     }
 }
 
@@ -1393,6 +1395,8 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         shadow: "shadow",
         resources: None,
     };
+    const LEAF: u16 = 200;
+    shaders.programs.materials = [("Leaf".to_owned(), LEAF)].into();
     let mut app = App::new((&device, &queue), shaders, &source, SIZE).unwrap();
 
     // Each third of the image contains one tree. Its ID comes from the example's `custom` field.
@@ -1402,14 +1406,68 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         scene.trees = &trees;
         draw(&mut app, &scene);
         let image: Vec<[u8; 4]> = read(&device, &queue, &app.screen.colors[1]);
-        let mut covered = [0; 3];
+        let (mut covered, mut leaves) = ([0; 3], [0; 3]);
         for (i, pixel) in image.iter().enumerate().filter(|(_, p)| p[3] == 255) {
             let tree = i % SIZE.x as usize * 3 / SIZE.x as usize;
-            assert_eq!(pixel[..2], [tree as u8, 0], "{mode:?}");
+            assert_eq!(pixel[0], tree as u8, "{mode:?}");
+            assert!([0, LEAF as u8].contains(&pixel[1]), "{mode:?}: {pixel:?}");
             covered[tree] += usize::from(pixel[2] == blue);
+            leaves[tree] += usize::from(pixel[2] == blue && pixel[1] != 0);
         }
-        eprintln!("{mode:?}: {covered:?} pixels");
+        eprintln!("{mode:?}: {covered:?} pixels, {leaves:?} of leaves");
         assert!(covered.iter().all(|&n| n > 1000));
+        // Both the leaves and the wood are in view.
+        for (all, leaves) in covered.iter().zip(leaves) {
+            assert!(leaves > all / 2 && leaves + 50 < *all);
+        }
+    }
+}
+
+/// A far mesh shows the numbers that the app's function returns, and new ones appear in the next
+/// frame without another mesh.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn far_meshes_read_combined_numbers() {
+    let (device, queue) = open();
+    let source = tree::bake((&device, &queue)).unwrap();
+    let mut shaders = programs(&device).unwrap();
+    shaders.programs.far.source = custom("far").into();
+    let mut app = App::new((&device, &queue), shaders, &source, SIZE).unwrap();
+    let trees = grove(6, Vec3::ZERO);
+
+    // The example numbers its trees from zero.
+    let calls = Cell::new(0);
+    let highest = |copies: &[JoinedCopy]| {
+        calls.set(calls.get() + 1);
+        let all = copies.iter().map(|own| own.custom[0]);
+        [all.max().unwrap(), 0, 0, copies.len() as u32]
+    };
+    let doubled = |copies: &[JoinedCopy]| highest(copies).map(|own| 2 * own);
+    let combine = |function, version| Some(Combine { function, version });
+    let plain = Scene {
+        shadow_reach: 24.,
+        settings: settings(ViewQuality::MEDIUM),
+        far: Some(0.3),
+        trees: &trees,
+        ..scene(camera(130.), HandoffMode::Auto, 1.)
+    };
+    wait_for_far_meshes(&mut app, &plain, 1);
+    for (combine, expected, runs) in [
+        (None, [0, 0], 0),
+        (combine(&highest, 0), [35, 36], 1),
+        (combine(&highest, 0), [35, 36], 0),
+        (combine(&doubled, 1), [70, 72], 1),
+        (None, [0, 0], 0),
+    ] {
+        app.draw(&Scene { combine, ..plain }).unwrap();
+        assert_eq!(app.counts.far_draws, 1);
+        assert_eq!(calls.take(), runs);
+        let image: Vec<[u8; 4]> = read(&device, &queue, &app.screen.colors[1]);
+        let own = image.iter().filter(|p| p[2..] == [255, 255]);
+        let own: Vec<_> = own.collect();
+        eprintln!("{} pixels have {expected:?}", own.len());
+        assert!(own.len() > 1000);
+        assert!(own.iter().all(|p| p[..2] == expected), "{expected:?}");
     }
 }
 
@@ -1823,6 +1881,7 @@ fn far_meshes_look_like_the_trees() {
         mode: HandoffMode::Auto,
         settings: settings(ViewQuality::MEDIUM),
         far: None,
+        combine: None,
     };
     let (alone, _) = app.draw(&scene).unwrap();
     let expected = Shot::new(&device, &queue, &app.screen);

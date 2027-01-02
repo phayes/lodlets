@@ -75,7 +75,7 @@ fn compute_words(
 #[ignore = "uses a native wgpu adapter"]
 fn handoff_covers_partial_workgroups_and_uses_authored_spacing() {
     let (device, queue) = open();
-    let object = Row::new(Mat4::IDENTITY, Mat4::IDENTITY, [0; 2], 1);
+    let object = Row::new(Mat4::IDENTITY, Mat4::IDENTITY, [0; 4], 1);
     let levels = [1., 2.].map(|edge| LevelRow {
         edge,
         cells: 1,

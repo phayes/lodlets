@@ -16,8 +16,8 @@ pub(crate) const MODEL: &str = shader!("model");
 pub(crate) const STUDY: &str = shader!("study");
 pub(crate) const EARLY_STUDY: &str = shader!("early_study");
 /// Draws voxels with a custom colour function. Append the WGSL `recolor` function
-/// described by [`LodColorPlugin`](crate::LodColorPlugin). Its shared values come from
-/// the uniform buffer at group 3, binding 0.
+/// described by [`LodColorPlugin`](crate::LodColorPlugin), and declare its table at group 3,
+/// binding 0.
 pub(crate) const RECOLORED_MODEL: &str = shader!("recolored_model");
 /// Draws meshlets with a plain matte surface.
 pub(crate) const MESHLETS: &str = shader!("meshlets");
@@ -39,13 +39,15 @@ fn shaders_validate() {
     const DISPLACE: &str = "
         fn displace(world: vec3f, root: vec3f, time: f32) -> vec3f { return time * (world - root); }
     ";
-    const RECOLOR: &str = "
-        fn recolor(
-            color: vec3f, world: vec3f, normal: vec3f, custom: vec2u, values: array<vec4f, 4>,
-        ) -> vec3f {
-            return color * values[custom.x & 3u].xyz + world * normal;
+    const RECOLOR: &str = concat!(
+        include_str!("plugin/materials/surface.wgsl"),
+        "
+        fn recolor(s: LodSurface) -> vec3f {
+            return s.color * lod_table[s.custom.w + s.material].xyz + s.world * s.normal;
         }
-    ";
+        @group(3) @binding(0) var<storage, read> lod_table: array<vec4f>;
+    "
+    );
     let mut boxes = 0;
     for source in [
         MODEL,
@@ -151,12 +153,12 @@ fn placement_rows_match_bevy_mesh_uniforms() {
         "flags",
         "color",
         "lightmap",
-        "first_vertex",
+        "object",
         "skin",
         "material",
         "tag",
         "morph",
-        "metadata",
+        "number",
     ];
     assert_eq!(members.len(), names.len());
     for (i, name) in names.into_iter().enumerate() {

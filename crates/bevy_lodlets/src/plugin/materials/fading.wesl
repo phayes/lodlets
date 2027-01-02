@@ -1,6 +1,8 @@
-// Match Bevy's StandardMaterial shaders, adding fades and transmission.
+// Match Bevy's StandardMaterial shaders, adding fades, transmission and an app's own colours.
 import bevy_pbr::prepass::io::VertexOutput;
 import bevy_lodlets::fade::fade;
+@if(LODLETS_RECOLOR)
+import bevy_lodlets::copy::recolored;
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
 import bevy_lodlets::transmission::{encode_transmission,LEAF_PASS};
 @if(PREPASS_FRAGMENT)
@@ -18,10 +20,14 @@ import bevy_pbr::render::pbr_prepass_functions::prepass_sample_color_and_alpha_d
 @if(DEFERRED_PREPASS)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    @if(!LODLETS_SOLID)
     fade(in);
     var pbr = pbr_input_from_standard_material(in, front);
     pbr.material.base_color = alpha_discard(
         pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
+    @if(LODLETS_RECOLOR)
+    pbr.material.base_color = vec4f(
+        recolored(pbr.material.base_color.rgb, pbr.N, in), pbr.material.base_color.a);
     apply_decals(&pbr);
     var out=deferred_output(in, pbr);
     @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)

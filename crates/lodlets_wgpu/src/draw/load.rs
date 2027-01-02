@@ -107,7 +107,9 @@ impl Loader {
         };
         let prepare = |model: &GpuModel, voxels: &[Option<Voxels>]| {
             let shared = (device, queue);
-            let model = DrawModel::new(shared, pipelines, &self.streamer, file, (model, voxels));
+            let palettes = pipelines.palettes(&model.layout);
+            let source = (model, voxels);
+            let model = DrawModel::new(shared, pipelines, &self.streamer, file, source, &palettes);
             let model = Arc::new(model?);
             self.set_residency(&model, mode);
             Ok::<_, anyhow::Error>(model)

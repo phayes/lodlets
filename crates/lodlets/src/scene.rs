@@ -256,7 +256,7 @@ mod tests {
             voxel_scale: 1.,
             reach: 0.,
             strength: 0.,
-            custom: [0; 2],
+            custom: [0; 4],
         }
     }
 
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(found(|own| own.error_scale = 2.), once);
         let once = [(1, 1), (0, 0), (0, 0)];
         assert_eq!(found(|own| own.seed = 4), once);
-        assert_eq!(found(|own| own.custom = [1, 2]), once);
+        assert_eq!(found(|own| own.custom = [0, 0, 0, 2]), once);
         scene.edit(ObjectId(1), |own| own.strength = 0.25);
         scene.advance();
         assert_eq!(scene.get(1).unwrap().last_strength, 0.5);
@@ -414,7 +414,7 @@ mod tests {
 
         // Nothing can change the ID.
         scene.edit(ObjectId(0), |own| {
-            (own.id, own.custom) = (ObjectId(8), [1, 2])
+            (own.id, own.custom) = (ObjectId(8), [1, 2, 3, 4])
         });
         scene.advance();
         let own = scene.get(0).unwrap();
@@ -430,7 +430,8 @@ pub struct Object {
     /// Index into the list of looks that you pass to the renderer. Give a look the same
     /// number in every frame. An object without a look isn't drawn.
     pub look: Option<usize>,
-    /// Must be finite and invertible. Leave out objects with a scale of zero.
+    /// Must be finite and invertible. Leave out objects with a scale of zero. It can move, turn,
+    /// scale, mirror and shear the object, but it can't be a projection.
     pub world: Mat4,
     pub mode: HandoffMode,
     /// Varies the pattern of samples between objects.
@@ -450,14 +451,17 @@ pub struct Object {
     /// Multiplies the movement, from 0 to 1. You can change it from frame to frame, for example
     /// when the wind dies down.
     pub strength: f32,
-    /// Two unsigned integers for your shaders. For example, store an object ID to identify
-    /// what the user clicked. Use `[0, 0]` if unused.
+    /// Four unsigned integers for your shaders, such as a colour or an object ID that
+    /// identifies what the user clicked. Use zeros if unused. To store a decimal number, pass
+    /// `f32::to_bits` and read it in the shader with `bitcast<f32>`.
     ///
-    /// Triangle shaders read `in.custom` and voxel shaders read `items[in.item].custom`.
-    /// You can change both values every frame without baking again.
+    /// Shaders for triangles, voxels and far meshes read them with `object_words(in)`.
+    /// You can change them every frame without baking again.
     ///
-    /// Far meshes combine objects and receive `[0, 0]`. Bake colour differences that should
-    /// remain visible at any distance. If changing these values affects shadows, also
-    /// update the look version to refresh cached shadows.
-    pub custom: [u32; 2],
+    /// Far meshes and world chunks combine objects, so they can't keep the numbers of each one.
+    /// Your app can choose numbers for the whole mesh. Far meshes receive zeros otherwise.
+    ///
+    /// If changing these values affects shadows, also update the look version to refresh
+    /// cached shadows.
+    pub custom: [u32; 4],
 }

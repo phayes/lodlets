@@ -105,7 +105,7 @@ impl Looks {
         let meshes = self.meshes.iter().map(|look| {
             let group = groups.get(&look.kind)?.get(look.binding.group)?;
             Some(MeshMaterial::Pipelines(PipelineMaterial {
-                slot: *look.binding.slot,
+                slot: u16::try_from(*look.binding.slot).expect("checked in `look`"),
                 mesh_flags: MESH_FLAGS,
                 group: (**group.bind_group()?).clone(),
                 camera: look.camera.clone(),
@@ -249,6 +249,7 @@ fn prepare(
         cache: &cache,
         prepass: &prepass,
         pipelines: &pipelines.meshlets,
+        recolors: shared.recolors,
     };
     for (i, set) in scene.sets.iter() {
         models.looks[i] = materials.status(&world, models, set, scene.lacks[i].as_deref());
@@ -299,6 +300,8 @@ struct World<'a> {
     cache: &'a PipelineCache,
     prepass: &'a PrepassPipeline,
     pipelines: &'a Pipelines,
+    /// Whether the app has a colour function.
+    recolors: bool,
 }
 
 impl Materials {
@@ -609,8 +612,23 @@ impl Materials {
                 ShaderDefVal::Bool(name, true) if name == "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION")
                 })
             });
+        let recolors = camera && world.recolors;
         if *fades || transmitting {
             self.fade(&mut pipeline, key.type_id, missing)?;
+        } else if recolors && let Some(fragment) = &mut pipeline.fragment {
+            // The same shader without the test for every pixel, which slows down solid surfaces.
+            // Other materials call `recolored` themselves.
+            let mut standard = self.standard.iter().flatten();
+            if standard.any(|s| *s == fragment.shader) {
+                fragment.shader = FADING;
+                fragment.shader_defs.push("LODLETS_SOLID".into());
+            }
+        }
+        if let Some(fragment) = &mut pipeline.fragment {
+            fragment.shader_defs.push("LODLETS".into());
+            if recolors {
+                fragment.shader_defs.push("LODLETS_RECOLOR".into());
+            }
         }
         let entry = match (camera, world.pipelines.unclipped) {
             (true, _) if geometry.colored => "colored_corner",

@@ -1,7 +1,7 @@
 // Writes the pairs and items of crowds, which the CPU handles as one object each. Run `pairs_of`
 // and `items_of` before anything in `pick`.
 import lodlets::layout::drawing::{Gauge, Item, Pair};
-import lodlets::scene::Row;
+import lodlets::scene::{Row, previous_world};
 
 // A view. Positions have two parts whose sum is more accurate than one number.
 struct Seer {
@@ -73,16 +73,17 @@ fn pairs_of(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) t
     let seer = seers[job.seer];
     let member = members[job.first_member + thread];
     let object = objects[member];
+    let previous = previous_world(object);
 
     // The inverse without its translation takes directions to object space.
     let away = (seer.camera.xyz - object.world[3].xyz) + seer.camera_rest.xyz;
     let eye = object.inverse * vec4f(away, 0.);
     pairs[job.first_pair + thread] = Pair(
         seer.turn * relative(object.world, seer.eye, seer.eye_rest),
-        seer.last_clip * relative(object.previous, seer.last_eye, seer.last_eye_rest),
+        seer.last_clip * relative(previous, seer.last_eye, seer.last_eye_rest),
         job.threshold, member, object.seed, job.first_share,
         Gauge(vec4f(eye.xyz, seer.camera.w), job.scale, 0., 0., 0.),
-        job.reach, job.strengths, 0u, 0u, object.world, object.previous,
+        job.reach, job.strengths, 0u, 0u, object.world, previous,
     );
 }
 
