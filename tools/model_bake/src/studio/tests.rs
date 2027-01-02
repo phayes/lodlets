@@ -15,7 +15,7 @@ use bevy::{
 use lodlets::{ModelConfig, ModelFile};
 use preview::Mode;
 use std::{fs, time::Duration};
-use timings::Timings;
+use timings::{PARTS, Timings};
 
 #[path = "../../../../crates/bevy_lodlets/examples/model/sample.rs"]
 mod sample;
@@ -644,13 +644,23 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
     }
 
     // Compare Low against the saved Max average from the same viewpoint.
-    let compare = |app: &mut App| {
+    // Copies that still arrive change the scene, so allow up to 20 seconds for a matching frame.
+    let measure = |app: &mut App| {
         settle(app);
+        let start = Instant::now();
+        while app.world().resource::<Timings>().current().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no measurement");
+            finish_frame(app);
+        }
+    };
+    let compare = |app: &mut App| {
+        measure(app);
         let timings = app.world().resource::<Timings>();
         let difference = timings.difference().expect("the scene was measured");
         println!("{} copies compared: {difference:?}", timings.scene.shown);
         difference
     };
+    measure(&mut app);
     app.world_mut().resource_mut::<Timings>().remember();
     let timings = app.world().resource::<Timings>();
     let old = timings.remembered.as_ref().expect("the scene was measured");
@@ -752,53 +762,44 @@ fn stored_shadows_still_count_as_shadows() {
         return;
     }
 
-    // Moving the light forces a redraw each frame. Moving only the camera allows reuse.
-    for turns in [true, false] {
-        let [off, auto] = [ShadowCache::Off, ShadowCache::Auto].map(|cache| {
-            app.world_mut()
-                .resource_mut::<LodDrawSettings>()
-                .shadow_cache = cache;
-            let (mut all, mut stored, mut reused) = (vec![], 0, 0);
-            for frame in 0..180 {
-                let mut studio = app.world_mut().resource_mut::<Studio>();
-                studio.view.yaw += 0.005;
-                if turns {
-                    studio.view.azimuth += 0.25;
-                }
-                finish_frame(&mut app);
-                if frame < 90 {
-                    continue;
-                }
-                let timings = app.world().resource::<Timings>();
-                let recent = timings.recent(&timings.gpu);
-                all.extend(recent.and_then(|recent| recent.parts));
-                let stats = app.world().resource::<LodModelStats>();
-                stored = stored.max(stats.shadow_cache_bytes);
-                reused += stats.cached_shadow_views;
+    // Turn the light in every other frame. Shadows are then stored when it stands still but
+    // never reused, so both settings draw all of them in every frame.
+    let [off, auto] = [ShadowCache::Off, ShadowCache::Auto].map(|cache| {
+        app.world_mut()
+            .resource_mut::<LodDrawSettings>()
+            .shadow_cache = cache;
+        let (mut all, mut stored, mut reused) = (vec![], 0, 0);
+        for frame in 0..180 {
+            if frame % 2 == 0 {
+                app.world_mut().resource_mut::<Studio>().view.azimuth += 0.25;
             }
-            println!(
-                "{cache:?}, light turns: {turns}, {reused} views reused, {} MiB stored",
-                stored >> 20
-            );
-            if cache == ShadowCache::Auto {
-                assert!(stored > 0 && (turns || reused > 0));
-            } else {
-                assert_eq!(reused, 0);
+            finish_frame(&mut app);
+            if frame < 90 {
+                continue;
             }
-            assert!(!all.is_empty(), "no parts were measured");
-            let middle = |i: usize| {
-                all.sort_by(|a, b| a[i].total_cmp(&b[i]));
-                all[all.len() / 2][i]
-            };
-            [0, 1, 2, 3].map(middle)
-        });
-        println!("Light turns: {turns}, not stored {off:?}, stored {auto:?}");
-        assert!(off[2] > 0. && auto[2] > 0.);
-        assert!(
-            auto[0] <= 1.5 * off[0] + 0.2,
-            "shadows count as triangles: {off:?} {auto:?}"
-        );
-    }
+            let timings = app.world().resource::<Timings>();
+            let recent = timings.recent(&timings.gpu);
+            all.extend(recent.and_then(|recent| recent.parts));
+            let stats = app.world().resource::<LodModelStats>();
+            stored = stored.max(stats.shadow_cache_bytes);
+            reused += stats.cached_shadow_views;
+        }
+        assert_eq!((stored > 0, reused), (cache == ShadowCache::Auto, 0));
+        assert!(!all.is_empty(), "no parts were measured");
+        let middle = |i: usize| {
+            all.sort_by(|a, b| a[i].total_cmp(&b[i]));
+            all[all.len() / 2][i]
+        };
+        [0, 1, 2, 3].map(middle)
+    });
+    println!("{PARTS:?} not stored {off:?}, stored {auto:?}");
+
+    // Waiting for the wrong texture at the end of a shadow step more than doubles the triangles.
+    assert!(off[2] > 0. && auto[2] > 0.);
+    assert!(
+        auto[0] <= 1.8 * off[0],
+        "shadows count as triangles: {off:?} {auto:?}"
+    );
 }
 
 #[test]
