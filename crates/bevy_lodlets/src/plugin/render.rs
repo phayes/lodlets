@@ -115,17 +115,22 @@ impl Canvas for Screen<'_> {
         );
     }
 
-    fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
+    fn mark(
+        &self,
+        encoder: &mut w::CommandEncoder,
+        done: &'static str,
+        view: usize,
+        layer: Option<&w::TextureView>,
+    ) {
         let Some((times, device)) = self.times else {
             return;
         };
-        // For shadow steps, prefer the first shadow map. Fall back to the camera buffer.
-        let shadow_map = self.lights.first().filter(|_| done.contains("shadow"));
-        let shadow_map = shadow_map.and_then(|(shadow, ..)| {
-            let views = &shadow.depth_attachment.depth_stencil_views;
-            views.depth_only_view()
+        // Wait for the texture that the step drew to last.
+        let shadow_map = view.checked_sub(1).and_then(|light| {
+            let views = &self.lights[light].0.depth_attachment.depth_stencil_views;
+            views.depth_only_view().map(|view| &**view)
         });
-        let after = match shadow_map {
+        let after = match layer.or(shadow_map) {
             Some(view) => draw::After::Depth(view),
             None => draw::After::Integers(&self.colors[2].texture.default_view),
         };
@@ -327,7 +332,7 @@ pub(super) fn draw_models(
     let clip = scene.drawing.opaque_depth_clipping;
     let encoder = ctx.command_encoder();
     models.budget.begin(device, encoder, textures_depth);
-    screen.mark(encoder, "start");
+    screen.mark(encoder, "start", 0, None);
     let renderer = &mut models.renderer;
     let recording = times.as_ref().map(|_| std::time::Instant::now());
     renderer.record(
@@ -342,9 +347,9 @@ pub(super) fn draw_models(
     }
 
     // Merge cached model depths into Bevy's shadow maps.
-    let mut stored = false;
+    let mut stored = None;
     for (light, layer) in frame.layers() {
-        stored = true;
+        stored = Some(light + 1);
         let shadow = lights[light].0;
         let depth = shadow.depth_attachment.get_attachment(w::StoreOp::Store);
         let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -355,8 +360,8 @@ pub(super) fn draw_models(
         shared.composite.draw(device, &mut pass, layer);
         stats.cached_shadow_views += usize::from(layer.ready);
     }
-    if stored {
-        screen.mark(encoder, "add stored shadows");
+    if let Some(view) = stored {
+        screen.mark(encoder, "add stored shadows", view, None);
     }
     stats.update_memory(renderer);
     models.budget.end(device, encoder, textures_depth);

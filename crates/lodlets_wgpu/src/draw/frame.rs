@@ -1328,7 +1328,7 @@ impl Renderer {
         let uploads = self.uploads.entry(frame.camera).or_default();
         let choosing = (&pipelines.voxels, &pipelines.share);
         frame.voxels.choose(choosing, encoder, &mut uploads.voxels);
-        canvas.mark(encoder, "choose voxels");
+        canvas.mark(encoder, "choose voxels", 0, None);
         if let Some(f) = &mut after {
             f(Stage::Selected, encoder);
         }
@@ -1358,18 +1358,24 @@ impl Renderer {
         };
         if let Some(meshlets) = meshlets {
             // Mark each switch between meshlet selection, camera drawing and shadow drawing.
-            let step = Cell::new("choose meshlets");
+            let choosing = ("choose meshlets", 0, None);
+            let step = Cell::new(choosing);
+            let turn = |e: &mut w::CommandEncoder, next: (&'static str, usize, _)| {
+                let (done, view, layer) = step.replace(next);
+                if done != next.0 {
+                    canvas.mark(e, done, view, layer);
+                }
+            };
             meshlets.record(
                 (device, &pipelines.meshlets),
                 encoder,
                 views,
+                |e| turn(e, choosing),
                 |e, view, moves| {
                     let names = ["draw camera meshlets", "draw shadow meshlets"];
-                    let next = names[usize::from(view > 0)];
-                    let done = step.replace(next);
-                    if done != next {
-                        canvas.mark(e, done);
-                    }
+                    let layer = layers[view].as_ref().filter(|_| !moves);
+                    let layer = layer.map(|layer| &layer.depth);
+                    turn(e, (names[usize::from(view > 0)], view, layer));
                     begin(target, e, view, moves)
                 },
                 |e| {
@@ -1377,7 +1383,8 @@ impl Renderer {
                     see(e);
                 },
             );
-            canvas.mark(encoder, step.get());
+            let (done, view, layer) = step.get();
+            canvas.mark(encoder, done, view, layer);
         }
 
         if let Some(f) = &mut after {
@@ -1410,7 +1417,8 @@ impl Renderer {
                 }
             }
             let names = ["draw camera voxels", "draw shadow voxels"];
-            canvas.mark(encoder, names[usize::from(view > 0)]);
+            let layer = layers[view].as_ref().map(|layer| &layer.depth);
+            canvas.mark(encoder, names[usize::from(view > 0)], view, layer);
         }
 
         if let Some(f) = &mut after {
@@ -1425,7 +1433,7 @@ impl Renderer {
                 begin(target, e, view, moves)
             });
             canvas.copy_depth(encoder);
-            canvas.mark(encoder, "draw meshlets that were hidden");
+            canvas.mark(encoder, "draw meshlets that were hidden", 0, None);
         }
         // Without fresh depth the previous view is no longer valid for visibility checks.
         uploads.meshlets.last.view = skips.map(|_| frame.seen);

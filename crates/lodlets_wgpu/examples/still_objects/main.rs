@@ -98,7 +98,8 @@ const FAR_BYTES: u64 = 24 << 30;
 const PATIENCE: Duration = Duration::from_secs(400);
 /// Frames before timing starts.
 const WARMUP: usize = 12;
-const MOST_MARKS: u32 = 64;
+/// Maximum number of steps timed per frame. The example stops with an error if there are more.
+const MOST_MARKS: u32 = 1024;
 /// Maximum number of GPU passes timed per frame.
 const MOST_PASSES: u32 = 256;
 /// Timing individual steps requires both features. Devices with only `TIMESTAMP_QUERY`
@@ -454,7 +455,13 @@ impl Canvas for Stage {
         self.screen.copy_depth(encoder);
     }
 
-    fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
+    fn mark(
+        &self,
+        encoder: &mut w::CommandEncoder,
+        done: &'static str,
+        _view: usize,
+        _layer: Option<&w::TextureView>,
+    ) {
         let mut passes = self.passes.borrow_mut();
         for (_, name) in passes.iter_mut().filter(|(_, name)| name.is_empty()) {
             *name = done;
@@ -466,8 +473,8 @@ impl Canvas for Stage {
         let row = marks.len() as u32;
         if row < MOST_MARKS {
             encoder.write_timestamp(queries, row);
-            marks.push(done);
         }
+        marks.push(done);
     }
 }
 
@@ -720,7 +727,7 @@ fn run(
         stage.screen.copy_depth(&mut encoder);
         stage.marks.take();
         stage.passes.take();
-        stage.mark(&mut encoder, "start");
+        stage.mark(&mut encoder, "start", 0, None);
         let lights = [VIEW, 2 * VIEW, 3 * VIEW, 4 * VIEW];
         let bindings = Bindings {
             offsets: [0, 0],
@@ -736,6 +743,11 @@ fn run(
         );
         lap("record");
         let (marks, passes) = (stage.marks.take(), stage.passes.take());
+        ensure!(
+            marks.len() <= MOST_MARKS as usize,
+            "this frame has {} steps, but only {MOST_MARKS} can be timed. Use longer lists",
+            marks.len()
+        );
         let ranges = [(0, marks.len()), (MOST_MARKS, 2 * passes.len())];
         for (first, used) in ranges.into_iter().filter(|(_, used)| *used > 0) {
             let queries = stage.queries.as_ref().expect("something was timed");

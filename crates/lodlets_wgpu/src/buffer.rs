@@ -86,7 +86,18 @@ pub trait Canvas {
 
     /// Called after each step of a frame with the step's name. Write a timestamp here to see how
     /// long the GPU takes for each one.
-    fn mark(&self, _encoder: &mut w::CommandEncoder, _done: &'static str) {}
+    ///
+    /// `_view` is the view that the step drew last, or 0 if it drew nothing. `_layer` is the
+    /// depth texture that received that view if it went to a stored shadow layer instead of
+    /// this canvas. Read the texture first if you need the GPU to finish the step.
+    fn mark(
+        &self,
+        _encoder: &mut w::CommandEncoder,
+        _done: &'static str,
+        _view: usize,
+        _layer: Option<&w::TextureView>,
+    ) {
+    }
 }
 
 /// What all cameras and shadow maps read about an object. Matches `Row` in `scene.wesl`.

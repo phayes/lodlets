@@ -48,8 +48,9 @@ pub struct Timer {
 #[derive(Clone)]
 struct Steps {
     times: StepTimes,
-    /// Latest GPU step report, if available, for [`Timer::steps`] to collect.
-    report: Arc<Mutex<Option<StepReport>>>,
+    /// The last frame's number and its GPU step reports, one per camera, for [`Timer::steps`]
+    /// to collect.
+    reports: Arc<Mutex<(u32, Vec<StepReport>)>>,
 }
 fn buffer(d: &w::Device, size: u64, usage: U) -> w::Buffer {
     d.create_buffer(&w::BufferDescriptor {
@@ -141,7 +142,7 @@ impl Timer {
             capture: None,
             steps: timed.then(|| Steps {
                 times: StepTimes::new(d),
-                report: default(),
+                reports: default(),
             }),
         };
         if let Some(steps) = &timer.steps {
@@ -177,7 +178,7 @@ impl Timer {
     pub fn forget_steps(&self) {
         if let Some(own) = &self.steps {
             own.times.clear();
-            *own.report.lock().unwrap() = None;
+            own.reports.lock().unwrap().1.clear();
         }
     }
     /// Returns and clears the last frame's CPU timings in milliseconds, summed by step. Call before
@@ -187,22 +188,32 @@ impl Timer {
         let own = self.steps.as_ref();
         own.map_or_else(Vec::new, |own| own.times.take_cpu())
     }
-    /// How long each step of drawing the models took in the last frame, in milliseconds. Call this
-    /// after every frame. Empty if the device can't tell.
+    /// How long each step of drawing the models took in the last frame, in milliseconds, for all
+    /// cameras together. Call this after every frame. Empty if the device can't tell.
     pub fn steps(&self, d: &w::Device, period: f32) -> Result<Vec<(&'static str, f64)>> {
         let Some(own) = &self.steps else {
             return Ok(vec![]);
         };
         own.times.clear();
-        let Some(mut report) = own.report.lock().unwrap().take() else {
-            return Ok(vec![]);
-        };
+        let mut reports = std::mem::take(&mut own.reports.lock().unwrap().1);
         ensure!(
-            report.is_complete(),
+            reports.iter().all(StepReport::is_complete),
             "too many steps to time in one frame. Use longer draw lists or a larger memory budget"
         );
         d.poll(w::PollType::wait_indefinitely())?;
-        Context::context(report.take(period)?, "the steps never arrived")
+
+        // Add up the cameras' times for each step.
+        let mut all: Vec<(&'static str, f64)> = vec![];
+        for report in &mut reports {
+            let own = Context::context(report.take(period)?, "the steps never arrived")?;
+            for (name, time) in own {
+                match all.iter_mut().find(|(other, _)| *other == name) {
+                    Some((_, sum)) => *sum += time,
+                    None => all.push((name, time)),
+                }
+            }
+        }
+        Ok(all)
     }
     /// Draws one more frame and saves it as a PNG image. Pass the size of the camera's picture.
     pub fn capture(&self, app: &mut App, d: &w::Device, size: UVec2, path: &Path) -> Result<()> {
@@ -284,7 +295,7 @@ fn begin(
 }
 fn finish(
     t: ViewQuery<&ViewTarget>,
-    timer: Res<Timer>,
+    (timer, frame): (Res<Timer>, Res<bevy::diagnostic::FrameCount>),
     d: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
@@ -303,7 +314,13 @@ fn finish(
         e.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 32);
     }
     if let Some(own) = &timer.steps {
-        *own.report.lock().unwrap() = own.times.record(d.wgpu_device(), e);
+        let report = own.times.record(d.wgpu_device(), e);
+        let (last, reports) = &mut *own.reports.lock().unwrap();
+        if *last != frame.0 {
+            *last = frame.0;
+            reports.clear();
+        }
+        reports.extend(report);
     }
     if let Some((p, b, cpu)) = &timer.capture {
         dispatch(d.wgpu_device(), e, t, p, b, None);

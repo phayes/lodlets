@@ -204,14 +204,20 @@ impl StepReport {
         let Some(stamps) = self.stamps.take::<u64>()? else {
             return Ok(None);
         };
-        // A new start marker excludes the gap between models or cameras.
-        let steps = stamps.windows(2).zip(&self.steps.names[1..]);
-        let steps = steps.filter(|&(_, &name)| name != "start");
-        Ok(Some(sums(steps.map(|(pair, &name)| {
-            let time = pair[1].saturating_sub(pair[0]) as f64 * f64::from(period) * 1e-6;
-            (name, time)
-        }))))
+        Ok(Some(durations(&self.steps.names, &stamps, period)))
     }
+}
+
+/// Returns the milliseconds from each timestamp to the one before it, added up by step name.
+/// `period` is the number of nanoseconds per tick.
+fn durations(names: &[&'static str], stamps: &[u64], period: f32) -> Vec<(&'static str, f64)> {
+    // A new start marker excludes the gap between models or cameras.
+    let steps = stamps.windows(2).zip(&names[1..]);
+    let steps = steps.filter(|&(_, &name)| name != "start");
+    sums(steps.map(|(pair, &name)| {
+        let time = pair[1].saturating_sub(pair[0]) as f64 * f64::from(period) * 1e-6;
+        (name, time)
+    }))
 }
 
 /// Add times for repeated names and keep the order in which steps first appeared.
@@ -431,6 +437,26 @@ mod tests {
                 ("draw camera meshlets", 0.5 * rounds)
             ]
         );
+    }
+
+    #[test]
+    fn each_step_lasts_from_the_timestamp_before_it_to_its_own() {
+        let names = [
+            "start",
+            "choose voxels",
+            "draw camera voxels",
+            "start",
+            "choose voxels",
+        ];
+        // The 1,000 ticks before the second start belong to no step.
+        let stamps = [5_000, 7_000, 10_000, 11_000, 15_000];
+        assert_eq!(
+            durations(&names, &stamps, 1000.),
+            [("choose voxels", 6.), ("draw camera voxels", 3.)]
+        );
+        // Clocks that run backwards count as no time.
+        assert_eq!(durations(&names[..2], &[9, 4], 1.), [("choose voxels", 0.)]);
+        assert_eq!(durations(&names[..1], &[9], 1.), []);
     }
 
     #[test]
