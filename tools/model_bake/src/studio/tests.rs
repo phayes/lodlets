@@ -15,6 +15,7 @@ use bevy::{
 use lodlets::{ModelConfig, ModelFile};
 use preview::Mode;
 use std::{fs, time::Duration};
+use timings::{PARTS, Timings};
 
 #[path = "../../../../crates/bevy_lodlets/examples/model/sample.rs"]
 mod sample;
@@ -129,6 +130,85 @@ fn only_the_original_pawn_top_uses_transmission() {
     assert_eq!(glass.thickness, 0.22);
     assert_eq!(glass.attenuation_color, Color::linear_rgb(0.8, 0.8, 0.8));
     assert_eq!(glass.attenuation_distance, f32::INFINITY);
+}
+
+#[test]
+fn copies_arrive_in_steps_and_wait_while_frames_are_slow() {
+    use bevy::time::Real;
+    use preview::crowd::{self, Crowd, Member, Progress};
+    let folder = bush("crowd");
+    let mut doc = Document::open(folder.at("bush.glb"), None).unwrap();
+    let recipe = doc.recipe.clone();
+    doc.baked = Some(doc.source.as_ref().unwrap().bake(&recipe).unwrap());
+    let single = preview::placement(&doc);
+    let mut studio = Studio::default();
+    studio.doc = Some(Box::new(doc));
+    studio.bake_id = 1;
+    studio.view.crowd.copies = 1000;
+    let mut app = App::new();
+    app.insert_resource(studio)
+        .init_resource::<Time<Real>>()
+        .init_resource::<Progress>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<bevy_lodlets::LodModelAsset>>()
+        .add_systems(Update, (preview::upload, crowd::fill).chain());
+    let frames = |app: &mut App, count, seconds| {
+        for _ in 0..count {
+            let mut time = app.world_mut().resource_mut::<Time<Real>>();
+            time.update_with_duration(Duration::from_secs_f32(seconds));
+            app.update();
+        }
+        let mut members = app.world_mut().query::<(&Member, &Transform)>();
+        let members = members.iter(app.world()).map(|(m, place)| (m.0, *place));
+        let mut members: Vec<_> = members.collect();
+        members.sort_by_key(|(i, _)| *i);
+        assert!(members.iter().zip(0..).all(|((i, _), n)| *i == n));
+        members
+    };
+
+    // A copy count applies only to the baked preview.
+    assert_eq!(frames(&mut app, 3, 0.016).len(), 1);
+    app.world_mut().resource_mut::<Studio>().view.baked = true;
+    assert_eq!(frames(&mut app, 1, 0.016).len(), 2);
+    let some = frames(&mut app, 30, 0.016);
+    // A single slow frame is enough to stop, and it stays that way while they are slow.
+    assert_eq!(frames(&mut app, 1, 0.3).len(), some.len());
+    assert!(app.world().resource::<Progress>().slow());
+    assert_eq!(frames(&mut app, 20, 0.3).len(), some.len());
+    let all = frames(&mut app, 60, 0.016);
+    assert_eq!(all.len(), 1000);
+
+    // Growing the crowd preserves every placement, including the original centre position.
+    assert_eq!(all[..some.len()], some[..]);
+    assert_eq!(all[0].1, single);
+    let studio = app.world().resource::<Studio>();
+    let bounds = studio.doc.as_ref().unwrap().bounds;
+    for (i, place) in &all {
+        let foot = place.transform_point(bounds.0).y;
+        assert!((foot - single.transform_point(bounds.0).y).abs() < 1e-3);
+        assert!((place.scale.x / single.scale.x - 1.).abs() <= 0.15 + 1e-4);
+        assert!(*i < 2 || place.rotation != single.rotation);
+    }
+
+    // Restoring the default layout should reproduce the first five placements.
+    app.world_mut().resource_mut::<Studio>().view.crowd = Crowd {
+        copies: 1000,
+        spacing: 0.5,
+        aligned: true,
+    };
+    let aligned = frames(&mut app, 1, 0.016);
+    assert!(aligned.iter().all(|(_, p)| p.rotation == single.rotation));
+    app.world_mut().resource_mut::<Studio>().view.crowd = Crowd {
+        copies: 5,
+        ..default()
+    };
+    assert_eq!(frames(&mut app, 1, 0.016), all[..5]);
+
+    // Changing the preview layout should leave the bake up to date.
+    let doc = app.world().resource::<Studio>().doc.as_ref().unwrap();
+    assert!(doc.recipe == recipe && !doc.dirty());
 }
 
 #[test]
@@ -451,17 +531,8 @@ fn compare_representations(app: &mut App, image: &Handle<Image>) {
     app.world_mut().resource_mut::<Studio>().view = original;
 }
 
-#[test]
-#[ignore = "uses a native GPU and Bevy's render world"]
-fn compare_bake_and_reopen() {
-    let folder = bush("gpu-studio");
-    // These rules never match. They cannot be recovered from the resolved parts.
-    let recipe = format!(
-        "{}  Twig.*: {{ preset: twigs }}\n  '*_bark': {{ preset: wood }}\n",
-        sample::CONFIG
-    );
-    fs::write(folder.at("bush.lodrecipe.yml"), &recipe).unwrap();
-    let recipe = ModelConfig::from_yaml(&recipe).unwrap();
+/// Start Studio without a window and return the app and its preview image handle.
+fn offscreen() -> (App, Handle<Image>) {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -492,6 +563,257 @@ fn compare_bake_and_reopen() {
             commands.entity(*camera).insert(output.clone());
         },
     );
+    (app, image)
+}
+
+/// Draw one frame and wait for GPU completion. Panics if polling fails.
+fn finish_frame(app: &mut App) {
+    app.update();
+    let device = app
+        .world()
+        .resource::<bevy::render::renderer::RenderDevice>();
+    let wait = wgpu::PollType::wait_indefinitely();
+    device.wgpu_device().poll(wait).unwrap();
+}
+
+/// Draw for at least 1.5 seconds to let old samples leave the one-second average.
+fn settle(app: &mut App) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        finish_frame(app);
+    }
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn a_crowd_stays_usable_from_inside_above_and_far_away() {
+    use preview::crowd::{self, Progress};
+    let folder = bush("gpu-crowd");
+    let (mut app, image) = offscreen();
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    picture(&mut app, &image, "crowd-one");
+    app.world_mut().resource_mut::<Timings>().shown = true;
+
+    // Allow up to 20 seconds for copies to appear before letting the timings settle.
+    let fill = |app: &mut App, copies| {
+        app.world_mut().resource_mut::<Studio>().view.crowd.copies = copies;
+        let start = Instant::now();
+        let mut slow = None;
+        loop {
+            finish_frame(app);
+            let progress = app.world().resource::<Progress>();
+            if progress.slow() {
+                slow = Some(Instant::now());
+            }
+            if progress.shown == copies || start.elapsed() > Duration::from_secs(20) {
+                break;
+            }
+        }
+        let waited = slow.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        settle(app);
+        let (progress, timings) = (
+            app.world().resource::<Progress>(),
+            app.world().resource::<Timings>(),
+        );
+        println!(
+            "{} of {copies} copies, waited: {waited}, GPU {:?}, frame {:?}",
+            progress.shown,
+            timings.recent(&timings.gpu),
+            timings.recent(&timings.frame)
+        );
+        // Allow fewer copies only if frames were still slow in the last second of waiting.
+        assert!(progress.shown == copies || waited);
+        assert_eq!(timings.scene.shown, progress.shown);
+    };
+    fill(&mut app, 400);
+    picture(&mut app, &image, "crowd-inside");
+    for (name, pitch, spacing) in [
+        ("crowd-far", 0.18, 1.),
+        ("crowd-above", 1.5, 1.),
+        ("crowd-dense", 0.5, 0.3),
+    ] {
+        let studio = &mut *app.world_mut().resource_mut::<Studio>();
+        studio.view.crowd.spacing = spacing;
+        studio.view.pitch = pitch;
+        studio.view.fit(studio.doc.as_ref().unwrap(), false);
+        settle(&mut app);
+        picture(&mut app, &image, name);
+    }
+
+    // Compare Low against the saved Max average from the same viewpoint.
+    // Copies that still arrive change the scene, so allow up to 20 seconds for a matching frame.
+    let measure = |app: &mut App| {
+        settle(app);
+        let start = Instant::now();
+        while app.world().resource::<Timings>().current().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no measurement");
+            finish_frame(app);
+        }
+    };
+    let compare = |app: &mut App| {
+        measure(app);
+        let timings = app.world().resource::<Timings>();
+        let difference = timings.difference().expect("the scene was measured");
+        println!("{} copies compared: {difference:?}", timings.scene.shown);
+        difference
+    };
+    measure(&mut app);
+    app.world_mut().resource_mut::<Timings>().remember();
+    let timings = app.world().resource::<Timings>();
+    let old = timings.remembered.as_ref().expect("the scene was measured");
+    assert!(old.whole > 0. && old.scene.size.min_element() > 0);
+    app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::LOW;
+    assert!(!compare(&mut app).moved);
+    picture(&mut app, &image, "crowd-compared");
+    app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::MAX;
+
+    app.world_mut().resource_mut::<Studio>().view.crowd.spacing = 1.;
+    fill(&mut app, crowd::MOST);
+    let studio = &mut *app.world_mut().resource_mut::<Studio>();
+    studio.view.pitch = 0.3;
+    studio.view.fit(studio.doc.as_ref().unwrap(), false);
+    assert!(compare(&mut app).moved);
+    picture(&mut app, &image, "crowd-most");
+    let stats = app.world().resource::<bevy_lodlets::LodModelStats>();
+    assert!(stats.failed == 0 && stats.missed == 0, "{stats:?}");
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn timings_measure_the_preview_only_while_shown() {
+    let folder = bush("gpu-timings");
+    let (mut app, image) = offscreen();
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    picture(&mut app, &image, "timings-hidden");
+
+    // Check that opening and closing Timings adds and removes the step timers.
+    let timed = |app: &App| {
+        let render = app.sub_app(bevy::render::RenderApp).world();
+        render.contains_resource::<bevy_lodlets::StepTimes>()
+    };
+    assert!(!timed(&app));
+    app.world_mut().resource_mut::<Timings>().shown = true;
+    settle(&mut app);
+    assert!(timed(&app));
+    let timings = app.world().resource::<Timings>();
+    let recent = |series: &timings::Series| timings.recent(series).map_or(0., |r| r.mean);
+    assert!(recent(&timings.frame) > 0. && recent(&timings.cpu) > 0.);
+    println!(
+        "GPU {} ms, frame {} ms, CPU {} ms",
+        recent(&timings.gpu),
+        recent(&timings.frame),
+        recent(&timings.cpu)
+    );
+    if timings.unsupported {
+        return;
+    }
+    assert!(recent(&timings.gpu) > 0.);
+    assert!(timings.recent(&timings.gpu).unwrap().parts.is_none());
+    picture(&mut app, &image, "timings");
+
+    // Allow the three GPU averages together to exceed the total by at most 5%.
+    app.world_mut().resource_mut::<Timings>().split = true;
+    settle(&mut app);
+    let timings = app.world().resource::<Timings>();
+    let recent = timings.recent(&timings.gpu).unwrap();
+    println!("Split {recent:?}");
+    let parts = recent.parts.unwrap();
+    assert!(parts[0] > 0. && parts[..3].iter().sum::<f32>() <= 1.05 * recent.mean);
+    picture(&mut app, &image, "timings-split");
+
+    // A GPU time limit should suspend Split and clear the previous breakdown.
+    let mut settings = app
+        .world_mut()
+        .resource_mut::<bevy_lodlets::LodModelSettings>();
+    settings.budget.target_ms = Some(10.);
+    settle(&mut app);
+    let timings = app.world().resource::<Timings>();
+    assert!(timings.recent(&timings.gpu).unwrap().parts.is_none());
+    picture(&mut app, &image, "timings-budget");
+    app.world_mut().resource_mut::<Timings>().shown = false;
+    settle(&mut app);
+    assert!(!timed(&app));
+}
+
+/// Check that GPU time for stored shadows still appears under Shadows instead of Triangles.
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn stored_shadows_still_count_as_shadows() {
+    use bevy_lodlets::{LodDrawSettings, LodModelStats, ShadowCache};
+    let folder = bush("gpu-shadow-times");
+    let (mut app, _) = offscreen();
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    let studio = &mut *app.world_mut().resource_mut::<Studio>();
+    studio.view.crowd.copies = 400;
+    studio.view.fit(studio.doc.as_ref().unwrap(), false);
+    let mut timings = app.world_mut().resource_mut::<Timings>();
+    (timings.shown, timings.split) = (true, true);
+    settle(&mut app);
+    if app.world().resource::<Timings>().unsupported {
+        return;
+    }
+
+    // Turn the light in every other frame. Shadows are then stored when it stands still but
+    // never reused, so both settings draw all of them in every frame.
+    let [off, auto] = [ShadowCache::Off, ShadowCache::Auto].map(|cache| {
+        app.world_mut()
+            .resource_mut::<LodDrawSettings>()
+            .shadow_cache = cache;
+        let (mut all, mut stored, mut reused) = (vec![], 0, 0);
+        for frame in 0..180 {
+            if frame % 2 == 0 {
+                app.world_mut().resource_mut::<Studio>().view.azimuth += 0.25;
+            }
+            finish_frame(&mut app);
+            if frame < 90 {
+                continue;
+            }
+            let timings = app.world().resource::<Timings>();
+            let recent = timings.recent(&timings.gpu);
+            all.extend(recent.and_then(|recent| recent.parts));
+            let stats = app.world().resource::<LodModelStats>();
+            stored = stored.max(stats.shadow_cache_bytes);
+            reused += stats.cached_shadow_views;
+        }
+        assert_eq!((stored > 0, reused), (cache == ShadowCache::Auto, 0));
+        assert!(!all.is_empty(), "no parts were measured");
+        let middle = |i: usize| {
+            all.sort_by(|a, b| a[i].total_cmp(&b[i]));
+            all[all.len() / 2][i]
+        };
+        [0, 1, 2, 3].map(middle)
+    });
+    println!("{PARTS:?} not stored {off:?}, stored {auto:?}");
+
+    // Waiting for the wrong texture at the end of a shadow step more than doubles the triangles.
+    assert!(off[2] > 0. && auto[2] > 0.);
+    assert!(
+        auto[0] <= 1.8 * off[0],
+        "shadows count as triangles: {off:?} {auto:?}"
+    );
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn compare_bake_and_reopen() {
+    let folder = bush("gpu-studio");
+    // These rules never match. They cannot be recovered from the resolved parts.
+    let recipe = format!(
+        "{}  Twig.*: {{ preset: twigs }}\n  '*_bark': {{ preset: wood }}\n",
+        sample::CONFIG
+    );
+    fs::write(folder.at("bush.lodrecipe.yml"), &recipe).unwrap();
+    let recipe = ModelConfig::from_yaml(&recipe).unwrap();
+    let (mut app, image) = offscreen();
     picture(&mut app, &image, "welcome");
     compare_glass(&mut app, &image);
     let mut studio = app.world_mut().resource_mut::<Studio>();

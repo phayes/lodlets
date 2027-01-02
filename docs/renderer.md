@@ -427,6 +427,9 @@ arrive asynchronously. Up to eight measurements can be in flight. When
 the queue fills, recording pauses until results arrive. Check
 `Timing::unsupported` and `Timing::met()`.
 
+To only measure a frame, use `draw::GpuTimer`. It brackets commands in the same way
+and returns the milliseconds a few frames later, without changing the quality.
+
 Both entry points restore detail whenever measured work leaves enough room.
 For optional [Sharpen](budgets.md#sharpen), set `budget.sharpen.enabled` and
 call `begin_frame_with_views(device, queue, budget, work, views, Some(&scene))`

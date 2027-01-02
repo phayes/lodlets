@@ -84,9 +84,21 @@ pub trait Canvas {
     /// Copies the camera's depth to [`Targets::depth`].
     fn copy_depth(&self, encoder: &mut w::CommandEncoder);
 
-    /// Called after each step of a frame with the step's name. Write a timestamp here to see how
-    /// long the GPU takes for each one.
-    fn mark(&self, _encoder: &mut w::CommandEncoder, _done: &'static str) {}
+    /// Called after recording each step. Write a GPU timestamp to `_encoder` here to time
+    /// the step named by `_done`.
+    ///
+    /// `_view` identifies the last view drawn. Zero means the camera or a step that drew
+    /// nothing. If the step drew that view into a stored shadow, `_layer` gives its depth
+    /// texture. To wait for drawing to finish, read that texture or the corresponding
+    /// canvas texture before writing the timestamp.
+    fn mark(
+        &self,
+        _encoder: &mut w::CommandEncoder,
+        _done: &'static str,
+        _view: usize,
+        _layer: Option<&w::TextureView>,
+    ) {
+    }
 }
 
 /// What all cameras and shadow maps read about an object. Matches `Row` in `scene.wesl`.

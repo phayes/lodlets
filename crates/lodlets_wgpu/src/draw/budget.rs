@@ -1,7 +1,6 @@
 //! Asynchronous GPU time measurements for all passes sharing a frame budget.
 mod sharpen;
-use super::{Budget, FrameView, Scene};
-use crate::readback::Readback;
+use super::{After, Budget, Elapsed, FrameView, GpuTimer, Scene};
 use lodlets::budget::{Controller, Sample, SharpenFrame, Timing};
 use std::collections::VecDeque;
 use wgpu as w;
@@ -12,7 +11,7 @@ use wgpu as w;
 #[derive(Default)]
 pub struct FrameBudget {
     control: Controller,
-    timer: Option<Timer>,
+    timer: Option<GpuTimer>,
     pending: VecDeque<Frame>,
     recording: Option<Frame>,
     target: Option<f32>,
@@ -20,19 +19,11 @@ pub struct FrameBudget {
     pressure: f32,
     late_seconds: f32,
 }
-struct Timer {
-    queries: w::QuerySet,
-    resolve: w::Buffer,
-    boundary: w::ComputePipeline,
-    deferred: std::sync::OnceLock<w::ComputePipeline>,
-    hdr: std::sync::OnceLock<w::ComputePipeline>,
-    fence: w::Buffer,
-}
 #[derive(Default)]
 struct Frame {
     sample: Sample,
     pressure: f32,
-    pending: VecDeque<Readback>,
+    pending: VecDeque<Elapsed>,
     invalid: bool,
 }
 
@@ -87,14 +78,16 @@ impl FrameBudget {
         if target.is_none() {
             return Timing::default();
         }
-        if !device.features().contains(w::Features::TIMESTAMP_QUERY) {
+        if self.timer.is_none() {
+            self.timer = GpuTimer::new(device);
+        }
+        if self.timer.is_none() {
             return Timing {
                 target_ms: target,
                 unsupported: true,
                 ..Default::default()
             };
         }
-        self.timer.get_or_insert_with(|| Timer::new(device));
         if let Some(frame) = self.recording.take() {
             self.pending.push_back(frame);
         }
@@ -184,7 +177,7 @@ impl FrameBudget {
         depth: &w::TextureView,
     ) {
         if let (Some(timer), Some(_)) = (&self.timer, &self.recording) {
-            timer.stamp(device, encoder, depth, 0, &timer.boundary);
+            timer.begin(device, encoder, After::Depth(depth));
         }
     }
 
@@ -196,7 +189,7 @@ impl FrameBudget {
         gbuffer: &w::TextureView,
     ) {
         if let (Some(timer), Some(_)) = (&self.timer, &self.recording) {
-            timer.stamp(device, encoder, gbuffer, 0, timer.deferred(device));
+            timer.begin(device, encoder, After::Integers(gbuffer));
         }
     }
 
@@ -207,7 +200,7 @@ impl FrameBudget {
         encoder: &mut w::CommandEncoder,
         gbuffer: &w::TextureView,
     ) {
-        self.finish(device, encoder, gbuffer, |timer| timer.deferred(device));
+        self.finish(device, encoder, After::Integers(gbuffer));
     }
 
     /// Start an interval at the current filterable HDR colour attachment.
@@ -218,7 +211,7 @@ impl FrameBudget {
         color: &w::TextureView,
     ) {
         if let (Some(timer), Some(_)) = (&self.timer, &self.recording) {
-            timer.stamp(device, encoder, color, 0, timer.hdr(device));
+            timer.begin(device, encoder, After::Color(color));
         }
     }
 
@@ -229,7 +222,7 @@ impl FrameBudget {
         encoder: &mut w::CommandEncoder,
         color: &w::TextureView,
     ) {
-        self.finish(device, encoder, color, |timer| timer.hdr(device));
+        self.finish(device, encoder, After::Color(color));
     }
 
     /// End the interval and queue a 32-byte asynchronous readback.
@@ -239,24 +232,13 @@ impl FrameBudget {
         encoder: &mut w::CommandEncoder,
         depth: &w::TextureView,
     ) {
-        self.finish(device, encoder, depth, |timer| &timer.boundary);
+        self.finish(device, encoder, After::Depth(depth));
     }
 
-    fn finish(
-        &mut self,
-        device: &w::Device,
-        encoder: &mut w::CommandEncoder,
-        view: &w::TextureView,
-        boundary: impl FnOnce(&Timer) -> &w::ComputePipeline,
-    ) {
-        let (Some(timer), Some(frame)) = (&self.timer, &mut self.recording) else {
-            return;
-        };
-        timer.stamp(device, encoder, view, 2, boundary(timer));
-        encoder.resolve_query_set(&timer.queries, 0..4, &timer.resolve, 0);
-        frame
-            .pending
-            .push_back(Readback::record(device, encoder, &timer.resolve));
+    fn finish(&mut self, device: &w::Device, encoder: &mut w::CommandEncoder, after: After) {
+        if let (Some(timer), Some(frame)) = (&self.timer, &mut self.recording) {
+            frame.pending.push_back(timer.end(device, encoder, after));
+        }
     }
 }
 
@@ -359,113 +341,14 @@ fn a_full_queue_preserves_the_measurements_in_flight() {
 
 impl Frame {
     fn complete(&mut self, period: f32) -> bool {
-        while let Some(read) = self.pending.front_mut() {
-            match read.take::<u64>() {
+        while let Some(elapsed) = self.pending.front_mut() {
+            match elapsed.take(period) {
                 Ok(None) => return false,
-                Ok(Some(ts)) if ts[3] > ts[0] && ts[0] != 0 => {
-                    self.sample.milliseconds += (ts[3] - ts[0]) as f32 * period * 1e-6;
-                }
-                _ => self.invalid = true,
+                Ok(Some(ms)) => self.sample.milliseconds += ms,
+                Err(_) => self.invalid = true,
             }
             self.pending.pop_front();
         }
         true
-    }
-}
-impl Timer {
-    fn new(d: &w::Device) -> Self {
-        let label = Some("LODlets GPU time");
-        let queries = d.create_query_set(&w::QuerySetDescriptor {
-            label,
-            ty: w::QueryType::Timestamp,
-            count: 4,
-        });
-        let resolve = d.create_buffer(&w::BufferDescriptor {
-            label,
-            size: 32,
-            usage: w::BufferUsages::QUERY_RESOLVE | w::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let fence = d.create_buffer(&w::BufferDescriptor {
-            label,
-            size: 4,
-            usage: w::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        Self {
-            queries,
-            resolve,
-            boundary: Self::boundary(d, "texture_depth_2d", ""),
-            deferred: Default::default(),
-            hdr: Default::default(),
-            fence,
-        }
-    }
-    fn deferred(&self, d: &w::Device) -> &w::ComputePipeline {
-        self.deferred
-            .get_or_init(|| Self::boundary(d, "texture_2d<u32>", ".x"))
-    }
-    fn hdr(&self, d: &w::Device) -> &w::ComputePipeline {
-        self.hdr
-            .get_or_init(|| Self::boundary(d, "texture_2d<f32>", ".x"))
-    }
-    fn boundary(d: &w::Device, kind: &str, channel: &str) -> w::ComputePipeline {
-        let label = Some("LODlets timing boundary");
-        let module = d.create_shader_module(w::ShaderModuleDescriptor {
-            label,
-            source: w::ShaderSource::Wgsl(
-                format!(
-                    r#"
-            @group(0) @binding(0) var attachment_tex:{kind};
-            @group(0) @binding(1) var<storage,read_write> marker:u32;
-            @compute @workgroup_size(1)
-            fn mark(){{marker+=bitcast<u32>(textureLoad(attachment_tex,vec2i(0),0){channel});}}
-            "#
-                )
-                .into(),
-            ),
-        });
-        d.create_compute_pipeline(&w::ComputePipelineDescriptor {
-            label,
-            layout: None,
-            module: &module,
-            entry_point: Some("mark"),
-            compilation_options: Default::default(),
-            cache: None,
-        })
-    }
-    fn stamp(
-        &self,
-        device: &w::Device,
-        encoder: &mut w::CommandEncoder,
-        depth: &w::TextureView,
-        index: u32,
-        pipeline: &w::ComputePipeline,
-    ) {
-        let group = device.create_bind_group(&w::BindGroupDescriptor {
-            label: Some("LODlets timestamp inputs"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                w::BindGroupEntry {
-                    binding: 0,
-                    resource: w::BindingResource::TextureView(depth),
-                },
-                w::BindGroupEntry {
-                    binding: 1,
-                    resource: self.fence.as_entire_binding(),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_compute_pass(&w::ComputePassDescriptor {
-            label: Some("LODlets timing boundary"),
-            timestamp_writes: Some(w::ComputePassTimestampWrites {
-                query_set: &self.queries,
-                beginning_of_pass_write_index: Some(index),
-                end_of_pass_write_index: Some(index + 1),
-            }),
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
     }
 }

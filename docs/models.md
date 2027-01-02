@@ -118,6 +118,63 @@ cells at the levels drawn for the voxel parts, including hidden cells and parts
 in transition. The GPU reports these counts a few frames late. The totals on
 the left cover the original triangles and all stored levels.
 
+#### See how long a frame takes
+
+Turn on **Timings** below the viewer, then move a setting and watch the numbers and the graph.
+Each number is the average of the last second, with the slowest frame of that second beside it.
+Nothing is measured while the timings are hidden.
+
+| Number | What it covers |
+| --- | --- |
+| GPU | Drawing the preview, including Bevy's lighting, sky and effects. It leaves out Studio's own panels and the GPU work to load detail, build far meshes and merge world chunks. |
+| Frame | The time from one frame to the next, and the frames per second. It includes waiting for the screen, so it often stays the same when a setting gets cheaper. |
+| LODlets CPU | What LODlets does on the CPU to load detail and prepare the frame. |
+
+**Split** estimates how the GPU time divides into triangles, voxels, shadows and the rest.
+On Apple GPUs, measuring the parts makes each one wait for the one before, so the whole frame can
+take a little longer. The time to choose what to draw can also count towards the next part there.
+
+Studio pauses the split while **Limit GPU time** is on, because the extra work would count towards
+the limit. If a frame has too many steps to time them all, Studio says that the split is incomplete
+and hides its times. The GPU total above it is still right.
+
+To compare two settings, wait a second and choose **Remember**. Then change the setting, for example
+from **Max** to **Low**. Studio shows the difference with its sign, such as “−6.20 ms (−51%)”.
+Both times only count frames of exactly the scene on screen, so you can't compare while the camera
+or the turntable moves or copies arrive. Frames in which the baked model was still loading don't
+count.
+
+You can change the quality, the thresholds, **LOD bias**, **Meshlets** or **Voxlets**, the budgets
+and the world chunks. Studio says “The scene changed too” if something else is different:
+
+- the model or its bake
+- the number of copies shown, their number in the **Copies** slider, or their layout
+- the camera, the view mode, the ground, the light or the shadows
+- the size of the preview
+- **Split**
+
+If the GPU can't measure time, Studio says so and only shows the other two numbers. A GPU can also
+slow itself down to save power when it has little to do. Small differences in a light scene may come
+from that. To publish numbers, use the
+[benchmarking rules](../.claude/skills/benchmarking/SKILL.md) instead.
+
+#### Fill the scene with copies
+
+Settings matter most in a busy scene. In **Baked**, open **Copies** on the left and raise
+**Copies**, up to 10,000. They are only for viewing. The recipe and the exported file stay the same.
+
+- **Spacing** is the distance between neighbours in widths of the model. Below 1× they overlap,
+  which is the hardest case for voxels.
+- Copies turn at random and vary in size by up to 15%. **Line up** makes them all alike. The
+  arrangement is always the same, so you can compare two settings, and adding copies never moves the
+  ones that are there.
+- **F** shows the whole crowd, and **W A S D** moves through it. Drag to look from above.
+
+Studio adds copies in small steps. It stops while frames take longer than 100 ms and carries on when
+you choose cheaper settings or look at a smaller part.
+
+#### Change the detail
+
 **Pixel thresholds** shows **Camera** and **Shadows** together.
 The [quality presets](#choose-a-quality) set both groups. **LOD bias** multiplies
 only the four camera thresholds, measured in screen pixels.

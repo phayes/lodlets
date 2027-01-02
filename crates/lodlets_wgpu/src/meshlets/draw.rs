@@ -1139,6 +1139,7 @@ impl Frame {
     /// Records camera and shadow draws. If [`Self::skips`] is true, draw the remaining
     /// objects that can hide meshlets, update depth, then call [`Self::record_hidden`].
     ///
+    /// Calls `choose` before each round of selecting meshlets to draw, so it may run several times.
     /// Let `target` open a render pass for the requested view, possibly several times. For
     /// shadow maps, its last argument tells whether the pass draws objects that move. They never
     /// share a pass with those that stay still. Use `see` to refresh [`Uploads::last`] with the
@@ -1150,6 +1151,7 @@ impl Frame {
         (device, pipelines): (&w::Device, &Pipelines),
         encoder: &mut w::CommandEncoder,
         views: Views,
+        choose: impl Fn(&mut w::CommandEncoder),
         target: impl for<'e> Fn(&'e mut w::CommandEncoder, usize, bool) -> w::RenderPass<'e>,
         see: impl Fn(&mut w::CommandEncoder),
     ) {
@@ -1167,6 +1169,7 @@ impl Frame {
             }
         }
         for (r, round) in self.rounds.iter().enumerate() {
+            choose(encoder);
             self.choose(pipelines, encoder, round);
             let mut start = round.batches.start;
             let together =

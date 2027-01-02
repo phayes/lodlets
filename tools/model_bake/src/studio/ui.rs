@@ -1,12 +1,17 @@
 //! The view controls and recipe stay visible while switching render modes.
 mod inspect;
 mod recipe;
+mod timings;
 
+use super::timings::Timings;
 use super::{
     Action, Studio,
     document::{self, Document},
     parts,
-    preview::{Canvas, Mode, View},
+    preview::{
+        Canvas, Mode, View,
+        crowd::{self, Crowd},
+    },
 };
 use bevy::prelude::{Assets, Image as BevyImage, Local, Res, ResMut, Single, Time, With};
 use bevy_egui::{EguiContext, PrimaryEguiContext, egui::*};
@@ -20,6 +25,14 @@ const SUB: Color32 = Color32::from_rgb(154, 174, 174);
 const MINT: Color32 = Color32::from_rgb(159, 231, 176);
 const HIGHLIGHT: Color32 = Color32::from_rgb(46, 75, 65);
 const GOLD: Color32 = Color32::from_rgb(247, 191, 111);
+
+/// Quality choices shown in the preview and used to label saved timings.
+const PRESETS: [(&str, ViewQuality); 4] = [
+    ("Max", ViewQuality::MAX),
+    ("High", ViewQuality::HIGH),
+    ("Medium", ViewQuality::MEDIUM),
+    ("Low", ViewQuality::LOW),
+];
 
 #[derive(Default)]
 pub struct Editor {
@@ -353,6 +366,7 @@ fn canvas(
     canvas: &Canvas,
     images: &mut Assets<BevyImage>,
     icon: TextureId,
+    timings: &mut Timings,
 ) {
     let Some(doc) = studio.doc.as_deref() else {
         ui.add_space((ui.available_height() * 0.44 - 115.).max(0.));
@@ -402,13 +416,15 @@ fn canvas(
     ui.horizontal(|ui| {
         if ui
             .button("Fit")
-            .on_hover_text("Frame the whole model  ·  F")
+            .on_hover_text("Frame everything in view  ·  F")
             .clicked()
         {
             view.fit(doc, false);
         }
         ui.toggle_value(&mut view.spin, "Turntable")
             .on_hover_text("Space");
+        ui.toggle_value(&mut timings.shown, "Timings")
+            .on_hover_text("Show how long each frame takes");
         if ui.available_width() > 380. {
             ui.weak("Drag to orbit   ·   Right drag to pan   ·   Scroll to zoom");
         }
@@ -462,12 +478,7 @@ fn runtime_shader(ui: &mut Ui, view: &mut View, baked: &document::Baked) {
     section(ui, "Runtime Shader");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().button_padding.x = 5.;
-        for (name, preset) in [
-            ("Max", ViewQuality::MAX),
-            ("High", ViewQuality::HIGH),
-            ("Medium", ViewQuality::MEDIUM),
-            ("Low", ViewQuality::LOW),
-        ] {
+        for (name, preset) in PRESETS {
             ui.selectable_value(&mut view.quality, preset, name);
         }
     });
@@ -629,6 +640,12 @@ fn shortcuts(ctx: &Context, studio: &mut Studio) {
     if pressed(Key::Space) {
         v.spin ^= true;
     }
+    if v.reach(doc) > 0. {
+        let held = |key| f32::from(u8::from(ctx.input(|i| i.key_down(key))));
+        let right = held(Key::D) - held(Key::A);
+        let forward = held(Key::W) - held(Key::S);
+        v.walk(right, forward, ctx.input(|i| i.stable_dt));
+    }
     if pressed(Key::Escape) {
         v.selected = None;
         v.isolate = false;
@@ -646,9 +663,11 @@ fn shortcuts(ctx: &Context, studio: &mut Studio) {
 }
 
 pub fn draw(
-    (mut settings, stats): (
+    (mut settings, stats, mut timings, progress): (
         ResMut<bevy_lodlets::LodModelSettings>,
         Res<bevy_lodlets::LodModelStats>,
+        ResMut<Timings>,
+        Res<crowd::Progress>,
     ),
     mut context: Single<&mut EguiContext, With<PrimaryEguiContext>>,
     mut studio: ResMut<Studio>,
@@ -687,6 +706,19 @@ pub fn draw(
         .exact_size(34.)
         .resizable(false)
         .show(&mut root, |ui| bottom(ui, studio, &stats));
+    if timings.shown && studio.doc.is_some() {
+        Panel::bottom("timings")
+            .frame(
+                Frame::NONE
+                    .fill(BASE)
+                    .inner_margin(Margin::symmetric(14, 7)),
+            )
+            .exact_size(timings::HEIGHT)
+            .resizable(false)
+            .show(&mut root, |ui| {
+                timings::strip(ui, &mut timings, studio.view.baked, &settings.budget)
+            });
+    }
     if let Some(error) = &studio.error {
         let mut close = false;
         Panel::top("error")
@@ -713,6 +745,10 @@ pub fn draw(
             .show(&mut root, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
                     left(ui, studio);
+                    let doc = studio.doc.as_ref();
+                    if studio.view.baked && doc.is_some_and(|d| d.baked.is_some()) {
+                        ui.collapsing("Copies", |ui| copies(ui, &mut studio.view.crowd, &progress));
+                    }
                     ui.collapsing("Rendering budgets", |ui| {
                         budgets(ui, &mut settings.budget, &stats)
                     });
@@ -735,7 +771,7 @@ pub fn draw(
                                 t.ready,
                                 t.bytes as f64 / 1048576.
                             ));
-                            ui.label("Needs several static copies with whole-model voxels.");
+                            ui.label("Needs several copies with whole-model voxels.");
                         } else {
                             settings.chunks = None;
                         }
@@ -758,9 +794,50 @@ pub fn draw(
                 .inner_margin(Margin::symmetric(10, 8)),
         )
         .show(&mut root, |ui| {
-            canvas(ui, studio, &canvas_image, &mut images, welcome.id())
+            canvas(
+                ui,
+                studio,
+                &canvas_image,
+                &mut images,
+                welcome.id(),
+                &mut timings,
+            )
         });
     recipe::modal(ctx, studio);
+}
+
+fn copies(ui: &mut Ui, crowd: &mut Crowd, progress: &crowd::Progress) {
+    ui.spacing_mut().slider_width = (ui.available_width() - 130.).clamp(44., 134.);
+    ui.add(
+        Slider::new(&mut crowd.copies, 1..=crowd::MOST)
+            .logarithmic(true)
+            .text("Copies"),
+    )
+    .on_hover_text("Only for viewing. The recipe and the exported file stay the same.");
+    ui.add_enabled_ui(crowd.copies > 1, |ui| {
+        ui.add(
+            Slider::new(&mut crowd.spacing, 0.2..=4.)
+                .logarithmic(true)
+                .max_decimals(2)
+                .suffix("×")
+                .text("Spacing"),
+        )
+        .on_hover_text("Distance between copies in widths of the model. They overlap below 1×.");
+        ui.checkbox(&mut crowd.aligned, "Line up")
+            .on_hover_text("Give all copies the same size and direction");
+    });
+    if progress.shown < crowd.copies {
+        ui.label(format!("Showing {} copies so far", progress.shown));
+        if progress.slow() {
+            ui.weak(format!(
+                "The rest wait until frames take less than {:.0} ms.",
+                crowd::SLOWEST * 1e3
+            ));
+        }
+    }
+    if crowd.copies > 1 {
+        ui.weak("W A S D moves through the copies. F shows all of them.");
+    }
 }
 
 fn budgets(ui: &mut Ui, budget: &mut bevy_lodlets::LodBudget, stats: &bevy_lodlets::LodModelStats) {

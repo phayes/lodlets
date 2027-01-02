@@ -2,19 +2,163 @@ use super::*;
 use bevy::core_pipeline::prepass::{
     DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
 };
+use lodlets_wgpu::{draw::Stamp, readback::Readback};
 use std::time::Duration;
 
-/// Insert this resource in the render world to benchmark individual loading and drawing steps.
+/// The most GPU timestamps per frame. This is the largest query set that wgpu allows.
+const MOST_STEPS: u32 = w::QUERY_SET_MAX_QUERIES;
+/// The most timestamps per frame if each one needs a pass of its own. Every pass adds to the
+/// unsubmitted command buffers, and Metal only allows a limited number of those.
+const MOST_STAMPS: u32 = 64;
+
+/// Add this resource to Bevy's render world to time loading and drawing. At the end of each
+/// frame, collect CPU times with [`Self::take_cpu`] and request GPU times with [`Self::record`].
 #[doc(hidden)]
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, Default)]
 pub struct StepTimes {
-    /// GPU timestamp queries. Use `None` for CPU timing alone if the device lacks
-    /// `TIMESTAMP_QUERY_INSIDE_ENCODERS`.
-    pub queries: Option<w::QuerySet>,
-    /// The step that ended at each timestamp of this frame. Empty it after every frame.
-    pub steps: Arc<Mutex<Vec<&'static str>>>,
-    /// CPU duration of each step in this frame, including repeated steps. Clear after each frame.
-    pub cpu: Arc<Mutex<Vec<(&'static str, Duration)>>>,
+    /// `None` collects CPU times only.
+    gpu: Option<GpuSteps>,
+    steps: Arc<Mutex<Steps>>,
+    /// Individual CPU measurements before repeated steps are added together.
+    cpu: Arc<Mutex<Vec<(&'static str, Duration)>>>,
+}
+
+/// The GPU steps of one frame.
+#[derive(Default)]
+struct Steps {
+    /// Step names in the order their GPU timestamps were recorded.
+    names: Vec<&'static str>,
+    /// Some steps had no room for a timestamp.
+    dropped: bool,
+}
+
+impl Steps {
+    /// Adds a step and returns the row for its timestamp, or `None` if all `most` rows are used.
+    fn add(&mut self, done: &'static str, most: u32) -> Option<u32> {
+        let row = self.names.len() as u32;
+        if row >= most {
+            self.dropped = true;
+            return None;
+        }
+        self.names.push(done);
+        Some(row)
+    }
+}
+
+/// Records GPU timestamps for one frame at a time.
+#[derive(Clone)]
+struct GpuSteps {
+    queries: w::QuerySet,
+    resolve: w::Buffer,
+    /// Used when the GPU can only record timestamps inside a pass.
+    stamp: Option<Arc<Stamp>>,
+}
+
+impl GpuSteps {
+    fn new(d: &w::Device, stamp: Option<Arc<Stamp>>) -> Self {
+        let label = Some("LODlets steps");
+        let most = match stamp {
+            Some(_) => MOST_STAMPS,
+            None => MOST_STEPS,
+        };
+        Self {
+            queries: d.create_query_set(&w::QuerySetDescriptor {
+                label,
+                ty: w::QueryType::Timestamp,
+                count: most,
+            }),
+            resolve: d.create_buffer(&w::BufferDescriptor {
+                label,
+                size: 8 * u64::from(most),
+                usage: w::BufferUsages::QUERY_RESOLVE | w::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            stamp,
+        }
+    }
+}
+
+impl StepTimes {
+    /// Measure CPU time on every device. GPU timing requires both `TIMESTAMP_QUERY` and
+    /// `TIMESTAMP_QUERY_INSIDE_ENCODERS` to be enabled.
+    pub fn new(device: &w::Device) -> Self {
+        let needed = w::Features::TIMESTAMP_QUERY | w::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let able = device.features().contains(needed);
+        Self {
+            gpu: able.then(|| GpuSteps::new(device, None)),
+            ..default()
+        }
+    }
+
+    /// Like [`Self::new`], but also measures drawing on GPUs with only `TIMESTAMP_QUERY` enabled.
+    /// On those devices extra passes can slow drawing, and GPU loading times are omitted.
+    pub fn with_stamps(device: &w::Device) -> Self {
+        let mut times = Self::new(device);
+        if times.gpu.is_none() && device.features().contains(w::Features::TIMESTAMP_QUERY) {
+            let stamp = Arc::new(Stamp::new(device));
+            times.gpu = Some(GpuSteps::new(device, Some(stamp)));
+        }
+        times
+    }
+
+    /// Returns whether GPU timing is enabled.
+    pub fn times_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Mark the end of `done` on the GPU. A separate timing pass reads `after` if needed.
+    pub(super) fn done(
+        &self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        done: &'static str,
+        after: draw::After,
+    ) {
+        let Some(gpu) = &self.gpu else { return };
+        let most = gpu.queries.count();
+        let Some(row) = self.steps.lock().unwrap().add(done, most) else {
+            return;
+        };
+        match &gpu.stamp {
+            Some(stamp) => stamp.write(device, encoder, &gpu.queries, after, [None, Some(row)]),
+            None => encoder.write_timestamp(&gpu.queries, row),
+        }
+    }
+
+    /// Return CPU milliseconds since the last collection or reset, then clear them.
+    /// Each name appears once with the total for all its calls.
+    pub fn take_cpu(&self) -> Vec<(&'static str, f64)> {
+        let all = std::mem::take(&mut *self.cpu.lock().unwrap());
+        sums(all.iter().map(|&(name, t)| (name, t.as_secs_f64() * 1e3)))
+    }
+
+    /// Request this frame's GPU results and start a fresh list of steps. Submit the encoder
+    /// after the work it measures. Returns `None` if no GPU timestamps were recorded.
+    pub fn record(
+        &self,
+        device: &w::Device,
+        encoder: &mut w::CommandEncoder,
+    ) -> Option<StepReport> {
+        let gpu = self.gpu.as_ref()?;
+        let steps = std::mem::take(&mut *self.steps.lock().unwrap());
+        let count = steps.names.len() as u32;
+        if count == 0 {
+            return None;
+        }
+        encoder.resolve_query_set(&gpu.queries, 0..count, &gpu.resolve, 0);
+        let bytes = 8 * u64::from(count);
+        let stamps = Readback::record_with(device, encoder, bytes, |encoder, staging| {
+            encoder.copy_buffer_to_buffer(&gpu.resolve, 0, staging, 0, bytes);
+        });
+        Some(StepReport { steps, stamps })
+    }
+
+    /// Discard uncollected CPU and GPU measurements before starting a new frame.
+    /// Reports already returned by [`Self::record`] remain available.
+    pub fn clear(&self) {
+        *self.steps.lock().unwrap() = Steps::default();
+        self.cpu.lock().unwrap().clear();
+    }
 }
 
 impl draw::Watch for StepTimes {
@@ -23,14 +167,70 @@ impl draw::Watch for StepTimes {
     }
 
     fn gpu(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
-        let Some(queries) = &self.queries else { return };
-        let mut steps = self.steps.lock().unwrap();
-        let row = steps.len() as u32;
-        if row < queries.count() {
+        let Some(GpuSteps {
+            queries,
+            stamp: None,
+            ..
+        }) = &self.gpu
+        else {
+            return;
+        };
+        let row = self.steps.lock().unwrap().add(done, queries.count());
+        if let Some(row) = row {
             encoder.write_timestamp(queries, row);
-            steps.push(done);
         }
     }
+}
+
+/// One frame's GPU measurements, ready to check on a later frame.
+#[doc(hidden)]
+pub struct StepReport {
+    steps: Steps,
+    stamps: Readback,
+}
+
+impl StepReport {
+    /// Returns false if the frame had more steps than can be timed, so that the times leave some
+    /// out. This happens when a small memory budget splits drawing into many rounds.
+    pub fn is_complete(&self) -> bool {
+        !self.steps.dropped
+    }
+
+    /// Pass the nanoseconds per tick from [`wgpu::Queue::get_timestamp_period`]. Returns total
+    /// milliseconds per step name, or `Ok(None)` while waiting. Poll the device between calls.
+    ///
+    /// Returns an error if the readback fails or the results were already taken.
+    pub fn take(&mut self, period: f32) -> anyhow::Result<Option<Vec<(&'static str, f64)>>> {
+        let Some(stamps) = self.stamps.take::<u64>()? else {
+            return Ok(None);
+        };
+        Ok(Some(durations(&self.steps.names, &stamps, period)))
+    }
+}
+
+/// Totals milliseconds by step name. Each step ends at its named timestamp and begins
+/// at the previous one. Pass matching names and timestamps starting with `start`, and
+/// the GPU's nanoseconds per tick as `period`.
+fn durations(names: &[&'static str], stamps: &[u64], period: f32) -> Vec<(&'static str, f64)> {
+    // Skip the gap before each new model or camera.
+    let steps = stamps.windows(2).zip(&names[1..]);
+    let steps = steps.filter(|&(_, &name)| name != "start");
+    sums(steps.map(|(pair, &name)| {
+        let time = pair[1].saturating_sub(pair[0]) as f64 * f64::from(period) * 1e-6;
+        (name, time)
+    }))
+}
+
+/// Add times for repeated names and keep the order in which steps first appeared.
+fn sums(times: impl Iterator<Item = (&'static str, f64)>) -> Vec<(&'static str, f64)> {
+    let mut steps: Vec<(&'static str, f64)> = vec![];
+    for (name, time) in times {
+        match steps.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, sum)) => *sum += time,
+            None => steps.push((name, time)),
+        }
+    }
+    steps
 }
 
 /// Model loading, drawing and GPU memory statistics in Bevy's render world.
@@ -212,6 +412,52 @@ mod tests {
         stats.memory.lighting.unused = 30;
         stats.streaming.temporary_bytes = 10;
         stats
+    }
+
+    #[test]
+    fn many_rounds_stop_at_the_limit_and_leave_the_report_incomplete() {
+        let mut steps = Steps::default();
+        for round in 0..MOST_STAMPS / 2 {
+            assert_eq!(
+                steps.add("draw shadow meshlets", MOST_STAMPS),
+                Some(2 * round)
+            );
+            assert!(steps.add("draw camera meshlets", MOST_STAMPS).is_some());
+        }
+        assert!(!steps.dropped);
+        assert_eq!(steps.add("draw camera meshlets", MOST_STAMPS), None);
+        assert!(steps.dropped && steps.names.len() == MOST_STAMPS as usize);
+
+        // Repeated steps add up under one name.
+        let times = steps.names.iter().map(|&name| (name, 0.5));
+        let rounds = f64::from(MOST_STAMPS / 2);
+        assert_eq!(
+            sums(times),
+            [
+                ("draw shadow meshlets", 0.5 * rounds),
+                ("draw camera meshlets", 0.5 * rounds)
+            ]
+        );
+    }
+
+    #[test]
+    fn each_step_lasts_from_the_timestamp_before_it_to_its_own() {
+        let names = [
+            "start",
+            "choose voxels",
+            "draw camera voxels",
+            "start",
+            "choose voxels",
+        ];
+        // Skip the 1,000 ticks between the last draw and the next start.
+        let stamps = [5_000, 7_000, 10_000, 11_000, 15_000];
+        assert_eq!(
+            durations(&names, &stamps, 1000.),
+            [("choose voxels", 6.), ("draw camera voxels", 3.)]
+        );
+        // An end time earlier than the start gives a duration of zero.
+        assert_eq!(durations(&names[..2], &[9, 4], 1.), [("choose voxels", 0.)]);
+        assert_eq!(durations(&names[..1], &[9], 1.), []);
     }
 
     #[test]

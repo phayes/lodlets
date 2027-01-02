@@ -1,6 +1,6 @@
 //! Timestamp boundaries are ordered by the shared storage and view textures.
 //! The optional full-size readback runs on an extra, untimed frame.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bevy::{
     core_pipeline::{Core3d, Core3dSystems as S},
     pbr::{EARLY_SHADOW_PASS, per_view_shadow_pass},
@@ -13,8 +13,11 @@ use bevy::{
     prelude::*,
     render::{RenderApp, renderer::RenderDevice},
 };
-use bevy_lodlets::{LodQuality, StepTimes};
-use std::path::Path;
+use bevy_lodlets::{LodQuality, StepReport, StepTimes};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use wgpu::{self as w, BufferUsages as U};
 
 const KERNEL: &str = r#"
@@ -45,31 +48,8 @@ pub struct Timer {
 #[derive(Clone)]
 struct Steps {
     times: StepTimes,
-    resolve: w::Buffer,
-    read: w::Buffer,
-}
-const MOST_STEPS: u32 = 64;
-impl Steps {
-    fn new(d: &w::Device) -> Self {
-        let needed = w::Features::TIMESTAMP_QUERY | w::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let queries = d.features().contains(needed).then(|| {
-            d.create_query_set(&w::QuerySetDescriptor {
-                label: Some("steps"),
-                ty: w::QueryType::Timestamp,
-                count: MOST_STEPS,
-            })
-        });
-        let bytes = 8 * u64::from(MOST_STEPS);
-        Self {
-            times: StepTimes {
-                queries,
-                steps: default(),
-                cpu: default(),
-            },
-            resolve: buffer(d, bytes, U::QUERY_RESOLVE | U::COPY_SRC),
-            read: buffer(d, bytes, U::COPY_DST | U::MAP_READ),
-        }
-    }
+    /// Latest frame number and one pending GPU timing report per camera.
+    reports: Arc<Mutex<(u32, Vec<StepReport>)>>,
 }
 fn buffer(d: &w::Device, size: u64, usage: U) -> w::Buffer {
     d.create_buffer(&w::BufferDescriptor {
@@ -159,7 +139,10 @@ impl Timer {
             mark: pipeline(d, "boundary"),
             shared: buffer(d, 4, U::STORAGE),
             capture: None,
-            steps: timed.then(|| Steps::new(d)),
+            steps: timed.then(|| Steps {
+                times: StepTimes::new(d),
+                reports: default(),
+            }),
         };
         if let Some(steps) = &timer.steps {
             let render = app.sub_app_mut(RenderApp);
@@ -193,41 +176,43 @@ impl Timer {
     /// Call this before a frame if [`Self::steps`] wasn't called after the last one.
     pub fn forget_steps(&self) {
         if let Some(own) = &self.steps {
-            own.times.steps.lock().unwrap().clear();
-            own.times.cpu.lock().unwrap().clear();
+            own.times.clear();
+            own.reports.lock().unwrap().1.clear();
         }
     }
     /// Returns and clears the last frame's CPU timings in milliseconds, summed by step. Call before
     /// [`Self::steps`], which clears these timings too.
     #[allow(dead_code)]
     pub fn cpu_steps(&self) -> Vec<(&'static str, f64)> {
-        let Some(own) = &self.steps else {
-            return vec![];
-        };
-        let all = std::mem::take(&mut *own.times.cpu.lock().unwrap());
-        sums(all.iter().map(|&(name, t)| (name, t.as_secs_f64() * 1e3)))
+        let own = self.steps.as_ref();
+        own.map_or_else(Vec::new, |own| own.times.take_cpu())
     }
-    /// How long each step of drawing the models took in the last frame, in milliseconds. Call this
-    /// after every frame. Empty if the device can't tell.
+    /// Call after each frame with the rendering device and its timestamp period in nanoseconds
+    /// per tick. Waits for the GPU and totals milliseconds per step across all cameras.
+    /// Returns an empty list without reports and an error if a report is incomplete or unreadable.
     pub fn steps(&self, d: &w::Device, period: f32) -> Result<Vec<(&'static str, f64)>> {
         let Some(own) = &self.steps else {
             return Ok(vec![]);
         };
-        own.times.cpu.lock().unwrap().clear();
-        let names = std::mem::take(&mut *own.times.steps.lock().unwrap());
-        if names.is_empty() {
-            return Ok(vec![]);
+        own.times.clear();
+        let mut reports = std::mem::take(&mut own.reports.lock().unwrap().1);
+        ensure!(
+            reports.iter().all(StepReport::is_complete),
+            "too many steps to time in one frame. Use longer draw lists or a larger memory budget"
+        );
+        d.poll(w::PollType::wait_indefinitely())?;
+
+        let mut all: Vec<(&'static str, f64)> = vec![];
+        for report in &mut reports {
+            let own = Context::context(report.take(period)?, "the steps never arrived")?;
+            for (name, time) in own {
+                match all.iter_mut().find(|(other, _)| *other == name) {
+                    Some((_, sum)) => *sum += time,
+                    None => all.push((name, time)),
+                }
+            }
         }
-        let bytes = read(d, &own.read)?;
-        let stamps: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
-        // Skip the interval before each `start` marker so gaps between models or cameras do not
-        // count as work.
-        let steps = stamps.windows(2).zip(&names[1..]);
-        let steps = steps.filter(|&(_, &name)| name != "start");
-        Ok(sums(steps.map(|(pair, &name)| {
-            let time = pair[1].saturating_sub(pair[0]) as f64 * f64::from(period) * 1e-6;
-            (name, time)
-        })))
+        Ok(all)
     }
     /// Draws one more frame and saves it as a PNG image. Pass the size of the camera's picture.
     pub fn capture(&self, app: &mut App, d: &w::Device, size: UVec2, path: &Path) -> Result<()> {
@@ -250,17 +235,6 @@ impl Timer {
         png.write_header()?.write_image_data(&pixels)?;
         Ok(())
     }
-}
-/// Totals durations by step name, preserving the order of first appearance.
-fn sums(times: impl Iterator<Item = (&'static str, f64)>) -> Vec<(&'static str, f64)> {
-    let mut steps: Vec<(&'static str, f64)> = vec![];
-    for (name, time) in times {
-        match steps.iter_mut().find(|(other, _)| *other == name) {
-            Some((_, sum)) => *sum += time,
-            None => steps.push((name, time)),
-        }
-    }
-    steps
 }
 fn dispatch(
     d: &w::Device,
@@ -320,7 +294,7 @@ fn begin(
 }
 fn finish(
     t: ViewQuery<&ViewTarget>,
-    timer: Res<Timer>,
+    (timer, frame): (Res<Timer>, Res<bevy::diagnostic::FrameCount>),
     d: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
@@ -338,14 +312,14 @@ fn finish(
         e.resolve_query_set(q, 0..4, &timer.resolve, 0);
         e.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 32);
     }
-    if let Some(own) = &timer.steps
-        && let Some(queries) = &own.times.queries
-    {
-        let count = own.times.steps.lock().unwrap().len() as u32;
-        if count > 0 {
-            e.resolve_query_set(queries, 0..count, &own.resolve, 0);
-            e.copy_buffer_to_buffer(&own.resolve, 0, &own.read, 0, own.read.size());
+    if let Some(own) = &timer.steps {
+        let report = own.times.record(d.wgpu_device(), e);
+        let (last, reports) = &mut *own.reports.lock().unwrap();
+        if *last != frame.0 {
+            *last = frame.0;
+            reports.clear();
         }
+        reports.extend(report);
     }
     if let Some((p, b, cpu)) = &timer.capture {
         dispatch(d.wgpu_device(), e, t, p, b, None);
