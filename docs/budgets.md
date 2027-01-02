@@ -199,6 +199,13 @@ Index storage can run out, in which case the
 renderer draws directly. A single placement still has to fit. Occupied voxel boxes keep their full allocation.
 The check example compares the rendered result even with a one-byte target. Only the checks go below the minimum.
 
+The memory counter covers model buffers including streamed triangles,
+textures and voxels, lists, cached shadow maps, far meshes, lighting and other
+renderer tables. Peaks include loading. Driver storage and short-lived
+scratch are outside this estimate. The target is shared by cameras and
+replaces the separate streaming and far mesh allowances when set. The
+original settings remain available with memory control off.
+
 ### Most selection rounds
 
 **All cameras of a frame share 128 selection rounds.** If a camera needs more than its share,
@@ -206,8 +213,10 @@ LODlets makes the selection lists longer. The image stays the same. This also ap
 `list_bytes` that your app sets, and on every graphics backend.
 
 **Longer lists can exceed the memory budget.** They count in `memory.lists`, so models get less
-room for detail from the next frame on. The lists stay longer until the list size that the budget
-allows changes, or a camera is added or removed.
+room for detail from the next frame on. Each list can grow up to the most that the device can bind
+at once, which is the smaller of wgpu's `max_storage_buffer_binding_size` and `max_buffer_size`.
+The lists stay longer until the list size that the budget allows changes, or a camera is added or
+removed.
 
 **Without this limit, an app on macOS could lose its GPU device.** Metal needs a command buffer for
 every pass and another one in front of it. wgpu allows 4,096 that haven't been submitted yet, and
@@ -229,12 +238,10 @@ cameras appear in the same frame, they can therefore exceed 128 together.
 your app. If you draw dozens of cameras, submit your work in several parts. Bevy hides wgpu's
 warning about this. To see it, set `RUST_LOG=wgpu_hal=warn,bevy_render=info`.
 
-The memory counter covers model buffers including streamed triangles,
-textures and voxels, lists, cached shadow maps, far meshes, lighting and other
-renderer tables. Peaks include loading. Driver storage and short-lived
-scratch are outside this estimate. The target is shared by cameras and
-replaces the separate streaming and far mesh allowances when set. The
-original settings remain available with memory control off.
+**So can an extremely large scene.** If the lists are as long as the device allows and a camera
+still needs more than its share of rounds, LODlets draws it anyway and logs one warning. Draw fewer
+objects or lower the quality then. Without Bevy, you can also request a device with a higher
+`max_storage_buffer_binding_size`.
 
 ### Lighting
 

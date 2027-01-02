@@ -433,6 +433,13 @@ impl Pipelines {
         }
     }
 
+    /// Returns the number of placements, groups and meshlets to plan for one round.
+    /// Pass a target size in bytes per list up to the device's binding limit. A separate
+    /// table with one row per placement can further limit how many placements fit.
+    pub fn capacity(&self, device: &w::Device, bytes: u64) -> Lengths {
+        capacity(bytes, self.placement_stride, binding_limit(device))
+    }
+
     /// Compiles a shader's pipelines for the camera and for shadow maps before the first draw
     /// of this kind. Otherwise that draw waits for them.
     pub fn warm(&self, device: &w::Device, shader: &Shader, kind: Kind) {
@@ -522,6 +529,18 @@ impl Pipelines {
             })
         })
     }
+}
+
+/// Calculates each list's capacity from its target size in bytes, allowing at least one
+/// entry per list. Pass the row size of the optional [`PlacementTable`] as `stride`.
+/// The table has its own buffer, so its rows share the device's full binding limit
+/// (`most` bytes) even when the list target is smaller.
+fn capacity(bytes: u64, stride: Option<u32>, most: u64) -> Lengths {
+    let mut entries = ENTRIES.map(|entry| bytes / entry);
+    if let Some(stride) = stride {
+        entries[0] = entries[0].min(most / u64::from(stride.max(1)));
+    }
+    entries.map(|count| count.max(1))
 }
 
 /// The lists that choosing fills. Views and rounds take turns using them.
@@ -1458,6 +1477,24 @@ impl Totals {
         totals.hidden -= totals.late;
         (totals, rest)
     }
+}
+
+#[test]
+fn wide_placement_rows_still_fit_in_a_binding() {
+    const MOST: u64 = 128 << 20;
+    let [placements, groups, meshlets] = ENTRIES.map(|entry| MOST / entry);
+    // Rows no wider than a 400-byte placement entry leave the list capacity unchanged.
+    for stride in [None, Some(176), Some(400)] {
+        assert_eq!(capacity(MOST, stride, MOST), [placements, groups, meshlets]);
+    }
+    for stride in [404, 1000, 4096] {
+        let wide = capacity(MOST, Some(stride), MOST);
+        assert!(wide[0] < placements && wide[0] * u64::from(stride) <= MOST);
+        assert_eq!(wide[1..], [groups, meshlets]);
+        // The table can hold all ten rows even at 4,096 bytes per row.
+        assert_eq!(capacity(4000, Some(stride), MOST), [10, 500, 250]);
+    }
+    assert_eq!(capacity(1, Some(1000), MOST), [1; 3]);
 }
 
 #[test]

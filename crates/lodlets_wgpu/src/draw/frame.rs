@@ -2,7 +2,7 @@
 use super::{
     bounds::Shape,
     covers,
-    draw::{self, ENTRIES, Lists, Material},
+    draw::{self, Lists, Material},
     gpu::{Bindings, Canvas, Growing, Targets, binding_limit},
     groups::{Away, Groups, Subject},
     handoff::{self, Fill, FillLimits},
@@ -303,6 +303,11 @@ impl Renderer {
     /// Frees the buffers of cameras for which `exists` is false. Cameras that drew no models
     /// since the last call lose their stored shadows. After 30 such calls, they want no voxels
     /// either.
+    ///
+    /// Wait until you've submitted every camera in the frame before calling this method.
+    /// It resets the [selection round count](FrameSettings::list_bytes) for all cameras.
+    /// If cameras have joined or left, it may also release enlarged lists so the next frame
+    /// can use smaller ones.
     pub fn collect(&mut self, exists: impl Fn(ViewId) -> bool) -> Vec<Totals> {
         let mut totals = vec![];
         let wants = &mut self.wants;
@@ -1215,7 +1220,7 @@ impl Renderer {
         // If the camera and its shadows need more than their share of rounds, try larger lists.
         let lengths = (list_bytes, binding_limit(device));
         let plan = self.rounds.plan((camera, most_rounds), lengths, |bytes| {
-            let most = ENTRIES.map(|entry| (bytes / entry).max(1));
+            let most = pipelines.meshlets.capacity(device, bytes);
             let plan = Plan::new(plan_views.iter().copied(), &placed, most);
             let rounds = plan.rounds.len();
             (plan, rounds)

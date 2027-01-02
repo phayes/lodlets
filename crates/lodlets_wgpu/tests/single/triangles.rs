@@ -413,7 +413,8 @@ fn tiny_lists_need_no_more_rounds_than_one_submission_allows() {
             assert!(rounds.iter().sum::<usize>() <= 128, "{rounds:?}");
             let differ = whole.iter().zip(&image).filter(|(a, b)| a != b).count();
             assert!(compare(&whole, &image)[0] > 50_000);
-            // Triangles at the same depth can win in a different order.
+            // Allow a few pixels to differ where triangles overlap at the same depth.
+            // Splitting the draw into rounds can change which triangle draws last.
             assert!(differ <= 4, "{differ} pixels differ");
         }
     }

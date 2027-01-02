@@ -18,6 +18,8 @@ pub struct Rounds {
     longer: u64,
     /// Whether a new camera has appeared this frame.
     grown: bool,
+    /// Whether this renderer has already warned that a camera exceeded its share of rounds.
+    warned: bool,
 }
 
 impl Rounds {
@@ -59,6 +61,7 @@ impl Rounds {
     ///
     /// If the count exceeds `share`, retries with larger lists until the plan fits or the
     /// lists reach `most`. The final count can still exceed the camera's share.
+    /// The renderer logs a warning only for the first such camera across all frames.
     pub fn plan<T>(
         &mut self,
         (camera, share): (ViewId, usize),
@@ -69,6 +72,15 @@ impl Rounds {
         loop {
             let (made, rounds) = plan(bytes);
             if rounds <= share || bytes >= most {
+                if rounds > share && !std::mem::replace(&mut self.warned, true) {
+                    tracing::warn!(
+                        "a camera needs {rounds} rounds to draw its meshlets, and its share is \
+                         {share}. The lists are as long as this device allows. Frames can be \
+                         slow, and on Metal the device can be lost. Draw fewer objects, lower \
+                         the quality, or request a device with a higher \
+                         `max_storage_buffer_binding_size`."
+                    );
+                }
                 self.used.push((camera, rounds));
                 return made;
             }
@@ -101,12 +113,12 @@ mod tests {
     fn cameras_share_the_rounds_of_a_frame() {
         for cameras in [1, 2, 3, 4, 8, 16] {
             let mut own = Rounds::default();
-            // Preparing the first camera again starts the next frame without calling `end_frame`.
-            for _ in 0..2 {
-                let rounds = frame(&mut own, cameras, cameras, 1 << 24);
-                assert!(rounds.iter().sum::<usize>() <= FRAME, "{rounds:?}");
-                assert!(rounds.iter().all(|&n| n > 1), "{rounds:?}");
-            }
+            let rounds = frame(&mut own, cameras, cameras, 1 << 24);
+            assert!(rounds.iter().sum::<usize>() <= FRAME, "{rounds:?}");
+            assert!(rounds.iter().all(|&n| n > 1), "{rounds:?}");
+            // Even without `end_frame`, the same cameras should get the same round counts
+            // when the first camera starts the next frame.
+            assert_eq!(frame(&mut own, cameras, cameras, 1 << 24), rounds);
         }
     }
 
@@ -142,7 +154,9 @@ mod tests {
     fn planning_ends_at_the_longest_list_that_a_device_allows() {
         let mut own = Rounds::default();
         let id = ViewId([0; 3]);
-        let rounds = own.plan((id, 8), (1, 1000), |bytes| (bytes, 50));
-        assert_eq!(rounds, 1000);
+        let bytes = own.plan((id, 50), (1000, 1000), |bytes| (bytes, 50));
+        assert!(bytes == 1000 && !own.warned, "50 rounds are allowed");
+        let bytes = own.plan((id, 8), (1, 1000), |bytes| (bytes, 50));
+        assert!(bytes == 1000 && own.warned, "50 rounds are too many");
     }
 }
