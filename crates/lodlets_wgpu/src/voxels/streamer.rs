@@ -8,7 +8,7 @@
 //! 4. Call [`Streamer::update`] once per frame, before drawing.
 use crate::buffer::binding_limit;
 use crate::draw::{
-    pages::{self, Geometry},
+    pages::{self, Geometry, Mover},
     textures::Chain,
 };
 use crate::voxels::{
@@ -61,13 +61,20 @@ pub struct Settings {
     /// The coarsest geometry, voxels and textures of each model always stay loaded, even if they need more than this.
     /// So do models that were baked on the GPU.
     ///
-    /// This budget excludes unused space in shared GPU buffers. Growing a buffer typically
-    /// leaves about 25% extra space. Small allocations and unloading voxels can leave more.
+    /// This budget excludes unused space in shared GPU buffers. A new buffer for
+    /// triangles has 25 to 50% extra space, but is never larger than the whole model. Small
+    /// allocations and unloading can leave more.
     pub memory_bytes: u64,
-    /// Bytes to hand to the GPU per frame. The default is 16 MiB. Levels are never
-    /// split up, so a frame can exceed this with a single large one. Zero stops all uploads.
+    /// Per-frame upload budget in bytes. Defaults to 16 MiB. The first level can exceed the
+    /// budget because each level uploads in full.
+    ///
+    /// Moving triangle pages and clearing replacement buffers share a separate budget of the
+    /// same size, but at least four bytes. The first whole page moved can exceed that budget. New detail may have to
+    /// wait for space. Set this to zero to stop both uploads and moves.
     pub upload_bytes: u64,
-    /// How many levels to load at the same time, at least one. The default is 32.
+    /// Concurrent load limit across all models. Defaults to 32 and treats zero as one. Ready
+    /// triangle pages waiting for space or coarser pages count toward `Stats::jobs` but release
+    /// their load slots. A model with this many waiting pages pauses new triangle reads.
     pub jobs: usize,
     /// Memory for levels on their way to the GPU, in bytes. Levels that need more than this are
     /// never loaded. The default is 128 MiB.
@@ -110,6 +117,22 @@ pub struct Stats {
     pub triangle_bytes: u64,
     /// GPU bytes that would be used by exactly the pages wanted now and selection tables.
     pub triangle_wanted_bytes: u64,
+    /// Most GPU bytes allocated to triangle page buffers during this update, including unused
+    /// space and temporary buffers.
+    pub triangle_buffer_bytes: u64,
+    /// GPU bytes used by temporary triangle buffers at the end of this update. Memory use can
+    /// exceed the budget while pages move. New loads can wait for this space so existing detail
+    /// stays visible.
+    pub temporary_bytes: u64,
+    /// Total bytes copied to rearrange or resize triangle buffers. Counts each page move once
+    /// and excludes uploads and clears.
+    pub moved_bytes: u64,
+    /// Total number of times a larger triangle buffer took over from a smaller one.
+    pub buffers_grown: u64,
+    /// Total number of times a smaller triangle buffer took over from a larger one.
+    pub buffers_shrunk: u64,
+    /// Number of times packing began because no single gap could hold a waiting triangle page.
+    pub buffers_packed: u64,
     /// Decoded bytes of ready fields from streamed voxel sources.
     pub voxel_bytes: u64,
     /// Ready texture chains including the retained fallback for a higher resolution image.
@@ -133,6 +156,17 @@ pub struct Stats {
     pub failed: u64,
     /// Levels with damaged data. They are never loaded again.
     pub damaged: u64,
+}
+
+/// Receives CPU timings and GPU timing markers for streaming benchmarks.
+#[doc(hidden)]
+pub trait Watch {
+    /// Reports CPU time for one occurrence of a step. A step may repeat in an update.
+    fn cpu(&self, step: &'static str, time: Duration);
+
+    /// Record a timestamp after the commands for `done`. The `start` marker begins a new sequence
+    /// of measurements.
+    fn gpu(&self, encoder: &mut w::CommandEncoder, done: &'static str);
 }
 
 type PageRanks = HashMap<(u64, usize), usize>;
@@ -272,6 +306,10 @@ pub struct Streamer {
     fixed: Memory,
     /// Memory of voxels that can be dropped, or are being loaded.
     streamed: Memory,
+    /// Tracks temporary GPU allocations while triangle pages move or buffers change size.
+    moving: Memory,
+    /// Total GPU memory for triangle page buffers, including unused space and temporary buffers.
+    page_buffers: Memory,
 }
 
 struct State {
@@ -283,6 +321,8 @@ struct State {
     done: Receiver<Done>,
     reply: Sender<Done>,
     stats: Stats,
+    /// Shares the page movement budget across models.
+    mover: Mover,
 }
 
 struct Model {
@@ -297,6 +337,17 @@ struct Model {
 }
 
 impl Model {
+    /// Counts each loaded or requested triangle page once, in bytes. The caller accounts for
+    /// pages that always stay loaded separately.
+    fn page_bytes(&self) -> u64 {
+        let parts = self.parts.iter().flatten();
+        let pages = parts.filter_map(|part| match &part.stored {
+            Stored::Page(page) if part.loaded == 0 || part.target == 0 => Some(page.gpu_bytes()),
+            _ => None,
+        });
+        pages.sum()
+    }
+
     /// A parent that is waiting to retry must have room to restart. Otherwise a full
     /// queue of children waiting for that parent could block the retry indefinitely.
     fn can_start(&self, p: usize) -> bool {
@@ -355,6 +406,8 @@ struct Running {
     cancel: Arc<Cancel>,
     /// The loaded voxels, still mapped, and when they arrived.
     ready: Option<(w::Buffer, u64)>,
+    /// The page is ready but needs buffer space or a coarser page before it can be drawn.
+    waits: bool,
 }
 
 impl Drop for Running {
@@ -382,6 +435,7 @@ impl Streamer {
             })
         };
         let (reply, done) = channel();
+        let [moving, page_buffers] = [(); 2].map(|_| Memory::default());
         Self {
             state: Mutex::new(State {
                 models: BTreeMap::new(),
@@ -390,17 +444,26 @@ impl Streamer {
                 done,
                 reply,
                 stats: Stats::default(),
+                mover: Mover::new(page_buffers.clone(), moving.clone()),
             }),
             spawn: spawn.unwrap_or_else(threads),
             fixed: Memory::default(),
             streamed: Memory::default(),
+            moving,
+            page_buffers,
         }
     }
 
-    /// GPU bytes reserved for all models, including loads in progress. Excludes unused
-    /// space in shared buffers. See [`Settings::memory_bytes`].
+    /// Returns the shared memory counter for all triangle page buffers.
+    pub(crate) fn page_buffers(&self) -> &Memory {
+        &self.page_buffers
+    }
+
+    /// Returns GPU bytes reserved across all models, including pending loads and temporary
+    /// buffers for triangle page moves. Unused capacity in shared buffers is excluded from this
+    /// count and from [`Settings::memory_bytes`].
     pub fn bytes(&self) -> u64 {
-        self.fixed.bytes() + self.streamed.bytes()
+        self.fixed.bytes() + self.streamed.bytes() + self.moving.bytes()
     }
 
     pub fn pinned_bytes(&self) -> u64 {
@@ -546,14 +609,23 @@ impl Streamer {
     }
 
     /// Loads and drops voxels and texture levels according to what the views want. Call this once per frame, before
-    /// drawing anything, and submit work to the GPU afterwards.
+    /// drawing anything, and submit work to the GPU afterwards. This also updates triangle pages.
+    /// Pass `None` for `watch` unless benchmarking individual steps.
     pub fn update(
         &self,
-        device: &w::Device,
-        pipelines: &Pipelines,
+        (device, pipelines): (&w::Device, &Pipelines),
         wants: &mut Wants,
         settings: &Settings,
+        watch: Option<&dyn Watch>,
     ) -> Stats {
+        let mut last = Instant::now();
+        let mut lap = |step| {
+            let now = Instant::now();
+            if let Some(watch) = watch {
+                watch.cpu(step, now - last);
+            }
+            last = now;
+        };
         let mut state = lock(&self.state);
         let state = &mut *state;
         state.models.retain(|_, m| m.voxels.strong_count() > 0);
@@ -577,18 +649,36 @@ impl Streamer {
         let merged = wants.merge();
         let order = state.aim(&merged, room, (binding_limit(device), settings));
         state.cancel();
+        lap("load: choose");
 
         state.publish(pipelines, settings.upload_bytes);
+        lap("load: hand over arrivals");
         let spare = state.trim(room);
         if !settings.paused {
             self.start(state, device, &order, room, settings, spare);
         }
+        lap("load: start reads");
 
+        // All models share one budget for moving pages, separate from the upload budget.
+        // A nonzero copy budget must allow at least one 32-bit word.
+        let most = match settings.upload_bytes {
+            0 => 0,
+            most => most.max(4),
+        };
+        let free = room.saturating_sub(self.streamed.bytes());
+        let models = state.models.values().filter_map(|model| {
+            let g = model.geometry.upgrade()?;
+            let bytes = g.pinned + model.page_bytes();
+            Some((g, bytes))
+        });
+        let mut models: Vec<_> = models.collect();
+        let used = state
+            .mover
+            .update(&mut state.stats, (most, free), &mut models, watch);
         let mut stats = state.stats;
+        stats.triangle_buffer_bytes = used.peak;
+        stats.temporary_bytes = self.moving.bytes();
         for model in state.models.values() {
-            if let Some(g) = model.geometry.upgrade() {
-                g.flush();
-            }
             stats.pages_loaded += model.pinned_pages;
             stats.pages_wanted += model.pinned_pages;
             stats.triangle_bytes += model.triangle_bytes;
@@ -660,8 +750,17 @@ impl Streamer {
         mut spare: Vec<Spare>,
     ) {
         let now = Instant::now();
-        let running = state.parts().filter(|(.., part)| part.job.is_some());
-        let mut jobs = running.count();
+        let most_jobs = settings.jobs.max(1);
+
+        // Count waiting pages per model so other models can use the available slots.
+        let (mut jobs, mut waiting) = (0, HashMap::<_, usize>::new());
+        for (model, _, part) in state.parts() {
+            match &part.job {
+                Some(job) if job.waits => *waiting.entry(model).or_default() += 1,
+                Some(_) => jobs += 1,
+                None => {}
+            }
+        }
         let flying = state.parts().map(|(.., part)| part.in_flight());
         let (mut staging, mut compressed) =
             flying.fold((0, 0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
@@ -674,6 +773,11 @@ impl Streamer {
             if part.loaded <= level || part.job.is_some() || waits {
                 continue;
             }
+            // Pause triangle reads for this model once its waiting pages reach the job limit.
+            let held = waiting.get(&model).copied().unwrap_or(0);
+            if matches!(part.stored, Stored::Page(_)) && held >= most_jobs {
+                continue;
+            }
 
             // Keep the order, instead of filling the gap with something less urgent.
             let bytes = part.staging(level);
@@ -683,11 +787,17 @@ impl Streamer {
             }
             let unread = part.unread(level);
             let stored = part.stored.clone();
-            if jobs >= settings.jobs.max(1)
+            if jobs >= most_jobs
                 || staging + bytes > settings.staging_bytes
                 || compressed + unread > settings.compressed_bytes
             {
                 break;
+            }
+            // Defer new loads while temporary buffers take up space so existing detail can stay
+            // visible.
+            let moving = self.moving.bytes();
+            if moving > 0 && self.streamed.bytes() + moving + cost > room {
+                return;
             }
             while self.streamed.bytes() + cost > room {
                 // Frames can hold on to dropped voxels a little longer. Try again later.
@@ -706,6 +816,7 @@ impl Streamer {
                 memory: Some(self.streamed.reserve(cost)),
                 cancel: cancel.clone(),
                 ready: None,
+                waits: false,
             });
             state.next += 1;
             jobs += 1;
@@ -945,6 +1056,10 @@ impl State {
                         .as_ref()
                         .is_some_and(|p| p.loaded != 0)
                 }) {
+                    // Free the read slot while the coarser page waits to load.
+                    if let Some(job) = &mut self.part(model, p).job {
+                        job.waits = true;
+                    }
                     continue;
                 }
             }
@@ -957,6 +1072,16 @@ impl State {
             let Some(mut job) = part.job.take() else {
                 continue;
             };
+            // Keep the upload ready for another attempt. Draw coarser detail until the page
+            // fits.
+            if matches!(part.stored, Stored::Page(_))
+                && let Some(g) = &geometry
+                && !g.place(p - g.feedback.first)
+            {
+                job.waits = true;
+                part.job = Some(job);
+                continue;
+            }
             let (Some((buffer, _)), Some(memory)) = (job.ready.take(), job.memory.take()) else {
                 continue;
             };
@@ -970,7 +1095,7 @@ impl State {
                 }
                 Stored::Page(_) => {
                     let g = geometry.unwrap();
-                    g.change(p - g.feedback.first, Some((buffer, memory)));
+                    g.load(p - g.feedback.first, buffer, memory);
                     0
                 }
                 Stored::Texture(chain) => {
@@ -989,14 +1114,9 @@ impl State {
         let mut spare = vec![];
         let mut pressure = HashMap::new();
         for (&id, model) in &self.models {
-            let mut bytes = 0;
+            let bytes = model.page_bytes();
             for (p, part) in model.parts.iter().enumerate() {
                 let Some(part) = part else { continue };
-                if let Stored::Page(page) = &part.stored
-                    && (part.loaded == 0 || part.target == 0)
-                {
-                    bytes += page.gpu_bytes();
-                }
                 for level in part.loaded..part.target {
                     if part.bytes(level) > 0 {
                         spare.push((self.clock - part.used[level], id, p, Reverse(level)));
@@ -1044,7 +1164,7 @@ impl State {
             (Stored::Voxels(_), Some(voxels)) => replace(&voxels, p, level, None),
             (Stored::Page(_), Some(_)) => {
                 if let Some(g) = geometry {
-                    g.change(p - g.feedback.first, None);
+                    g.evict(p - g.feedback.first);
                 }
                 1
             }

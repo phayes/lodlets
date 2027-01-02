@@ -436,6 +436,85 @@ fn detail(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Res
     Ok(())
 }
 
+/// Checks that moving triangles to a larger GPU buffer preserves loaded detail
+/// and cached lighting data, even when the move briefly puts memory use over budget.
+fn moves(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Result<()> {
+    let model = rock(75, false).bake_with(baker, &joined::settings("meshlets"))?;
+    let file = streamed::save(baker, &model)?;
+    drop(model);
+    let view = check.camera;
+
+    // With a generous budget, measure peak usage excluding temporary buffers.
+    // Use that peak as the second budget. Limit copying so the move spans several frames.
+    let mut budget = 1 << 30;
+    for tight in [false, true] {
+        limit(check, Some(budget));
+        let mut settings = check.app.world_mut().resource_mut::<LodModelSettings>();
+        settings.streaming.upload_bytes = 256 << 10;
+        let opened = bevy::tasks::block_on(ModelFile::open(file.clone()))?;
+        let asset = LodModelAsset::from(opened).with_residency(bevy_lodlets::LodResidency::Stream);
+        let asset = check.add(asset);
+        check.look(&joined::away(shots().remove(1), 1.3));
+        let entity = streamed::spawn(check, &asset, HandoffMode::Mesh);
+        let world = check.app.world_mut();
+        world.get_mut::<LodModel>(entity).unwrap().error_scale = 1e6;
+        for effects in [BOTH, NEITHER] {
+            light(check, &[view], &effects.lighting(scene));
+            check.wait()?;
+            check.stream()?;
+        }
+        let before = check.stats();
+        let unused = before.memory.lighting.unused;
+        ensure!(unused > 0, "no unused lighting: {before:?}");
+
+        // Request more detail and check each frame until loading and copying finish.
+        let world = check.app.world_mut();
+        world.get_mut::<LodModel>(entity).unwrap().error_scale = 1.;
+        let (mut pages, mut most, mut least, mut over) = (0, 0, 0, 0);
+        let mut calm = 0;
+        for _ in 0..2000 {
+            check.app.update();
+            check.read()?;
+            let stats = check.stats();
+            let streaming = stats.streaming;
+            let (total, moving) = (stats.memory.total(), streaming.temporary_bytes);
+            ensure!(
+                stats.memory.lighting.unused == unused,
+                "a move freed unused lighting: {stats:?}"
+            );
+            ensure!(streaming.pages_loaded >= pages, "detail was dropped");
+            pages = streaming.pages_loaded;
+            most = most.max(total);
+            least = least.max(total - moving);
+            over += usize::from(total > budget && moving > 0);
+            let done = streaming.jobs == 0 && streaming.coarse_parts == 0 && moving == 0;
+            calm = if done { calm + 1 } else { 0 };
+            if calm == 12 {
+                break;
+            }
+        }
+        ensure!(calm == 12, "the triangles never arrived");
+        ensure!(
+            pages > before.streaming.pages_loaded && most > least,
+            "no buffer grew: {most} and {least} bytes, {:?}",
+            [before.streaming, check.stats().streaming]
+        );
+        ensure!(
+            (over > 0) == tight,
+            "{over} frames over a budget of {budget}"
+        );
+        budget = least;
+
+        let world = check.app.world_mut();
+        world.entity_mut(view).remove::<LodLighting>();
+        world.despawn(entity);
+        joined::remove(check, &asset);
+        run(check, 6)?;
+    }
+    println!("  Growing triangle buffers keep unused lighting and loaded detail.");
+    Ok(())
+}
+
 /// Compares each combination of effects with its reference image under two budgets.
 fn images(check: &mut Check, baker: &ModelBaker, scene: &Arc<LightScene>) -> Result<()> {
     limit(check, None);
@@ -509,6 +588,7 @@ pub(super) fn verify(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     changes(check, &scene)?;
     custom_lighting(check, &scene)?;
     detail(check, baker, &scene)?;
+    moves(check, baker, &scene)?;
     images(check, baker, &scene)?;
     limit(check, None);
     run(check, 2)?;

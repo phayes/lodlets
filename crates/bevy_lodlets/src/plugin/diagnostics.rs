@@ -2,23 +2,32 @@ use super::*;
 use bevy::core_pipeline::prepass::{
     DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
 };
+use std::time::Duration;
 
-/// Times each step of drawing on the GPU. Insert it in the render world. For benchmarks only.
+/// Insert this resource in the render world to benchmark individual loading and drawing steps.
 #[doc(hidden)]
 #[derive(Resource, Clone)]
 pub struct StepTimes {
-    /// Timestamps. The device needs `TIMESTAMP_QUERY_INSIDE_ENCODERS`.
-    pub queries: w::QuerySet,
+    /// GPU timestamp queries. Use `None` for CPU timing alone if the device lacks
+    /// `TIMESTAMP_QUERY_INSIDE_ENCODERS`.
+    pub queries: Option<w::QuerySet>,
     /// The step that ended at each timestamp of this frame. Empty it after every frame.
     pub steps: Arc<Mutex<Vec<&'static str>>>,
+    /// CPU duration of each step in this frame, including repeated steps. Clear after each frame.
+    pub cpu: Arc<Mutex<Vec<(&'static str, Duration)>>>,
 }
 
-impl StepTimes {
-    pub(super) fn mark(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
+impl draw::Watch for StepTimes {
+    fn cpu(&self, step: &'static str, time: Duration) {
+        self.cpu.lock().unwrap().push((step, time));
+    }
+
+    fn gpu(&self, encoder: &mut w::CommandEncoder, done: &'static str) {
+        let Some(queries) = &self.queries else { return };
         let mut steps = self.steps.lock().unwrap();
         let row = steps.len() as u32;
-        if row < self.queries.count() {
-            encoder.write_timestamp(&self.queries, row);
+        if row < queries.count() {
+            encoder.write_timestamp(queries, row);
             steps.push(done);
         }
     }
@@ -124,6 +133,70 @@ impl LodModelStats {
             extra: self.hidden_bytes + renderer.auxiliary_bytes(),
         };
         self.peak_bytes = self.peak_bytes.max(self.memory.total());
+    }
+
+    /// Returns the total budget in bytes for world chunks (merged distant models),
+    /// including the `own` bytes they already use. Chunks can reuse memory held for
+    /// disabled lighting effects. Moving triangles to a new buffer doesn't reduce this budget.
+    pub(super) fn room_for_chunks(&self, limit: u64, own: u64) -> u64 {
+        let free = own + self.memory.lighting.unused + self.streaming.temporary_bytes;
+        limit.saturating_sub(self.memory.total().saturating_sub(free))
+    }
+
+    /// Returns whether to free data for disabled lighting effects. Keep it if
+    /// temporary triangle buffers alone account for the excess over budget.
+    pub(super) fn needs_unused_lighting(&self, limit: u64) -> bool {
+        self.memory.lighting.unused > 0 && self.memory.over(limit) > self.streaming.temporary_bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Simulates 100 bytes of GPU memory use. The tests count 10 bytes as temporary
+    /// triangle buffers, 20 as world chunks and 30 as cached data for disabled effects.
+    fn stats() -> LodModelStats {
+        let mut stats = LodModelStats::default();
+        stats.memory.models = 50;
+        stats.memory.lists = 10;
+        stats.memory.lighting.grids = 40;
+        stats.memory.lighting.unused = 30;
+        stats.streaming.temporary_bytes = 10;
+        stats
+    }
+
+    #[test]
+    fn moving_pages_keeps_unused_lighting() {
+        let mut stats = stats();
+        for (limit, needed) in [
+            (100, false),
+            (99, false),
+            (90, false),
+            (89, true),
+            (0, true),
+        ] {
+            assert_eq!(stats.needs_unused_lighting(limit), needed, "{limit}");
+        }
+
+        // With no temporary buffers, all 100 bytes count toward the limit.
+        stats.streaming.temporary_bytes = 0;
+        assert!(stats.needs_unused_lighting(99) && !stats.needs_unused_lighting(100));
+        stats.memory.lighting.unused = 0;
+        assert!(!stats.needs_unused_lighting(0));
+    }
+
+    #[test]
+    fn chunks_keep_their_room_while_pages_move() {
+        let mut stats = stats();
+        assert_eq!(stats.room_for_chunks(100, 20), 60);
+        assert_eq!(stats.room_for_chunks(50, 20), 10);
+        assert_eq!(stats.room_for_chunks(40, 20), 0);
+
+        // Freeing the temporary buffer should leave the chunk budget unchanged.
+        stats.memory.models -= stats.streaming.temporary_bytes;
+        stats.streaming.temporary_bytes = 0;
+        assert_eq!(stats.room_for_chunks(100, 20), 60);
     }
 }
 

@@ -92,6 +92,7 @@ pub(super) fn load(
     mut lights: ResMut<sky::Views>,
     views: CameraViews,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
+    times: Option<Res<StepTimes>>,
 ) {
     let models = &mut *models;
     models.timed_views.clear();
@@ -236,7 +237,8 @@ pub(super) fn load(
         streaming.memory_bytes = next.memory.for_models(limit);
     }
     let (loader, wants) = (&models.shared.loader, &mut models.renderer.wants);
-    next.streaming = loader.update(device.wgpu_device(), wants, &streaming);
+    let watch = times.as_deref().map(|times| times as &dyn Watch);
+    next.streaming = loader.update_timed(device.wgpu_device(), wants, &streaming, watch);
     next.resident_bytes = loader.resident_bytes();
     next.update_memory(&models.renderer);
     models.kept.update(&mut scene);
@@ -264,9 +266,7 @@ pub(super) fn load(
             }
         }
         let spare = memory_limit.map_or(settings.bytes, |limit| {
-            // World fields can reuse their current space and reclaim unused lighting memory.
-            let replaced = stats.chunks.bytes + next.memory.lighting.unused;
-            limit.saturating_sub(next.memory.total().saturating_sub(replaced))
+            next.room_for_chunks(limit, stats.chunks.bytes)
         });
         if let Some(ms) = timing.target_ms {
             let avg = stats.chunks.build_ms / stats.chunks.builds.max(1) as f32;
@@ -289,11 +289,10 @@ pub(super) fn load(
         models.chunks = None;
     }
 
-    // Keep unused lighting data for reuse while it fits. If draw lists grow later in this frame,
-    // the extra memory counts only in the next frame. The total can exceed the budget for one
-    // frame.
-    let unused = next.memory.lighting.unused > 0;
-    if unused && memory_limit.is_some_and(|n| next.memory.over(n) > 0) {
+    // Keep data for disabled lighting effects so they can restart quickly.
+    // If the list of objects to draw grows later this frame, memory use can
+    // exceed the budget until the next frame's check.
+    if memory_limit.is_some_and(|limit| next.needs_unused_lighting(limit)) {
         lights.release_unused();
         next.memory.lighting = lights.memory();
     }

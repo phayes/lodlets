@@ -226,7 +226,8 @@ detail to load. Each camera with `LodLighting` has its own copy of everything be
   images doesn't allocate it again and again. `unused` says how much that is. Models can
   use that space: all unused lighting is freed if the total exceeds the budget when a frame
   loads its models. Draw lists can grow after that, so the total can stay over the budget
-  until the next frame. Without a budget, unused lighting stays until the camera or its
+  until the next frame. [Moving triangle pages](triangle-pages.md) briefly needs extra
+  buffers, and those never push out unused lighting. Without a budget, unused lighting stays until the camera or its
   `LodLighting` goes away.
 - **Sun shadows need Bevy's deferred lighting pass.** A camera with `SkipDeferredLighting`
   doesn't draw them or set memory aside for them.

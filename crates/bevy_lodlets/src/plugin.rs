@@ -40,7 +40,7 @@ use bevy::{
 use lodlets_wgpu::draw::{
     self, Bindings, Canvas, DrawModel, FarGroup, Formats, FrameSettings, FrameView, GroupId,
     Loader, Loading, Look, Member, Pattern, Program, Programs, Renderer, ShadowProgram,
-    StreamStats as LodStreamStats, Streaming as LodStreaming, Targets, Update, ViewId,
+    StreamStats as LodStreamStats, Streaming as LodStreaming, Targets, Update, ViewId, Watch,
 };
 use std::{
     borrow::Cow,

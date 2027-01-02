@@ -176,6 +176,7 @@ impl DrawModel {
                     model,
                     pages,
                     appearance.as_ref().unwrap().0.clone(),
+                    streamer.page_buffers(),
                 )
             })
             .transpose()?;

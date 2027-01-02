@@ -28,15 +28,14 @@ Unlike a model that lives entirely in voxels, a mixed model always retains
 its coarsest triangles. This covers triangle-only parts, forced mesh views
 and fast camera jumps. Models whose geometry fits one page load it inline.
 In-memory bakes and complete file reads also keep their triangle buffers.
-A streamed model uses one growing buffer plus a block directory. Moving
+A streamed model uses one buffer plus a block directory. Moving
 pages updates meshlet offsets and the directory without rounding positions
-again. Incoming data uses the smallest free gap that fits. When no gap fits
-or the buffer falls below half full, repacking can still copy the whole
-live set in one frame outside the upload limit. The per-model buffer
+again. A new page uses the smallest free gap that fits. One that comes back
+[can get its old place again](#how-pages-move). The per-model buffer
 must fit one storage binding. If the entire model exceeds the binding limit,
 the streamer normally leaves one eighth of the available space for turnover.
-Such a model cannot reach full residency on that device. A resize may
-temporarily keep both buffers, and the allocator normally leaves 25% spare.
+Such a model cannot reach full residency on that device. See
+[how pages move](#how-pages-move) for what happens when no gap fits.
 The triangle numbers count resident data, selection tables and page feedback.
 They exclude spare capacity, temporary uploads, draw lists, shadows,
 textures and voxels. Draw lists alone reached 342 MB at Pines.
@@ -51,6 +50,81 @@ keep their requests by view ID. Once selection reports which models needed
 pages in a layer, unrelated updates stop invalidating that layer. Refreshes
 use the existing staggered redraws.
 The feedback mask groups shadow views from the 64th onward, so scenes with many lights may retain extra pages.
+
+## How pages move
+
+A page that arrives can need more room than any gap offers. Making room is
+spread over several frames. All models together move at most `upload_bytes`
+per frame, in addition to the same amount of uploads. The default is 16 MiB.
+A single page larger than the limit still moves in one frame. Everything that
+is loaded stays drawable. New pages that don't fit yet wait in memory, and
+their coarser replacements stay visible. Setting `upload_bytes` to zero stops
+moves as well as uploads. Models take turns, so one that keeps moving pages
+can't hold up the others. Waiting pages don't use up
+`LodStreaming::jobs`, so other models can go on reading.
+
+A page that was dropped and comes back gets its old place again if that is
+still free. Pages can then leave and return in any order without moves. Once
+pages have moved within a buffer, its old places are forgotten, and pages that
+come back use the smallest gap that fits.
+
+- **Growing:** Once the wanted pages would fill more than seven eighths of the
+  buffer, a new one is filled in the background. It has 50% to spare, up to
+  16 MiB, or 25% if that is more. It is never larger than the whole model. Pages
+  keep their offsets, so the switch only changes bindings. This starts when a
+  view asks for the pages, often before they arrive. If the larger buffer
+  doesn't fit the memory budget, it starts only once the wanted pages would
+  overflow the current one. Filling pauses when the pages are no longer
+  wanted, and the new buffer is dropped after eight such updates.
+- **Packing:** A buffer at the binding limit can't grow, and a large page can
+  also miss every gap in a smaller one. Then the fewest possible bytes move
+  within the buffer to join neighbouring gaps. Later pages wait their turn, so
+  a large page isn't passed over.
+- **Shrinking:** A buffer shrinks after 120 updates in a row in which a new one,
+  with its spare room, would be at most five eighths as large. If the wanted
+  pages no longer fit the smaller buffer comfortably, the shrink stops at once
+  and the count starts again.
+
+Both buffers exist while one grows or shrinks. Across all models, only one
+large replacement exists at a time. Several can overlap if they add up to at
+most 8 MiB and fit the memory budget. The others wait in turn. A page that
+arrives in the part that was already copied is copied again, within the same
+limit. Packing uses one small temporary buffer for all models.
+`resident_bytes` counts the temporary memory until the GPU is done with
+it, so the figure can briefly exceed the budget. New loads wait during that
+time instead of dropping other detail. The spare room in the current buffer
+isn't counted. `LodModelStats::streaming` lists the most that existed during
+each update in `triangle_buffer_bytes`, together with totals of moved bytes and how often
+buffers grew, shrank or packed.
+
+Some work still depends on the size of the model. Each frame with arrivals or
+evictions goes once through the model's list of pages and meshlets on the CPU.
+Switching buffers creates new bindings for every mesh of the model.
+
+### Moves in Ridge
+
+These counts are from one run of each [camera path](#replay-a-camera-path) at
+1920 × 1080, with files in memory, on the M1 Max. MB means a million bytes.
+"Before" copied all loaded pages at once. Both versions loaded the same pages
+within 1.5%. After a jump, all wanted pages were there in 15 to 24 frames
+before, and in 14 to 20 after.
+
+| Path | Frames with moves | Most moved in a frame, MB | Moved in total, MB | Grown / shrunk / packed | Peak page buffers, MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Jumps | 64 → 2 | 38.8 → 10.4 | 681 → 11 | 64 / 15 / 0 → 2 / 0 / 0 | 93.3 → 83.8 |
+| Turns | 36 → 0 | 24.8 → 0 | 268 → 0 | 26 / 10 / 0 → 0 / 0 / 0 | 85.3 → 73.7 |
+| Flight | 34 → 19 | 41.7 → 16.8 | 407 → 111 | 22 / 12 / 2 → 8 / 3 / 1 | 112.4 → 125.0 |
+| Jumps, 192 MiB budget | 64 → 2 | 24.0 → 10.4 | 658 → 11 | 62 / 15 / 0 → 2 / 0 / 0 | 84.4 → 83.8 |
+
+The first three paths ran one after another, so turns and the flight start with
+the buffers that the path before them left. That is why the turns move nothing.
+
+Large buffers can cost more memory than before while they are replaced, because
+both exist for several frames instead of one. In the flight, all memory for
+models peaked at 172 MB instead of 130 MB. Jumps reach their peak in the first
+frames, when the buffers first grow, and then stay at 73.7 MB.
+
+**No frame times have been measured for this change yet.**
 
 ## Choices and caveats
 
@@ -89,7 +163,8 @@ The machine never reached the quiet conditions in #39. Another renderer
 used about one CPU core, background GPU activity was 9–19%, and backup
 software was active during earlier runs. These are single-run diagnostics
 for finding regressions. They cannot establish a speedup. These runs precede
-two review fixes that reuse free gaps and skip unrelated shadow updates. The table gives
+two review fixes that reuse free gaps and skip unrelated shadow updates, and
+the limit on [moving pages](#how-pages-move). The table gives
 whole-frame GPU median / p95 / maximum in ms over 32 settled frames.
 
 | Configuration | Overlook | Pines | Settling after jump to Pines | Slowest GPU frame during jump |
@@ -143,3 +218,39 @@ gtimeout 240 target/release/examples/ridge --wooded --paused --no-hud \
 Set `LODLETS_PAGE_TRIALS` to an empty directory when running `pages` to
 save all three sets of repacked files. Place a set in `bakes/ridge` under
 a separate `--root` with the same tree assets.
+
+### Replay a camera path
+
+`--replay` moves the camera along fixed paths after the last view. Each path has
+480 frames. `flight` goes from Overlook to Pines and back, `turns` makes quick
+half turns in the pines, and `jumps` alternates between the two views every 48
+frames. Every path writes a file such as `replay-flight.csv` with one line per
+frame: CPU and GPU time,
+bytes loaded and moved, why buffers changed, memory and missing pages. Add
+`--in-memory` to leave out the time for reading the disk.
+
+More columns tell which step took the time. `cpu load: hand over arrivals`
+prepares new data, `cpu load: copy pages` records and submits all copies, and
+`cpu load: publish pages` tells the shaders where the pages are.
+`cpu prepare: stored shadows` works out which shadows to draw again. Columns
+that start with `gpu` only exist on devices that can put timestamps between
+copies. Apple GPUs can't. There, `gpu_ms` covers the frame from its first pass
+to post-processing and leaves out the copies, which come earlier.
+
+```sh
+gtimeout 200 target/release/examples/ridge --wooded --paused --no-hud \
+    --size 1920x1080 --view overlook --in-memory \
+    --replay jumps,turns,flight --capture /tmp/ridge-replay
+```
+
+### Cost of one small arrival
+
+Each arrival goes once through all pages and meshlets of its model on the CPU,
+however small the page is. This prints the time of such an update for a small
+model and for a large one. It also prints the time without any changes:
+
+```sh
+LODLETS_PAGE_MODEL=$PWD/bakes/ridge/scenery.lodlets \
+    gtimeout 300 cargo test --release --locked -p lodlets_wgpu --lib -- \
+    --ignored --nocapture report_the_cost_of_one_small_arrival
+```
