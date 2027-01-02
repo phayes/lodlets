@@ -902,7 +902,7 @@ fn shadows_that_stay_the_same_are_stored() {
     let mut app = start(&device, &queue);
     let mut trees = forest(30);
     // How many frames draw the shadows again.
-    let mut redrawn = |trees: &[Mat4], frames: u32, turn: f64| {
+    let redraws = |app: &mut App, trees: &[Mat4], frames: u32, turn: f64| {
         let mut count = 0;
         for i in 0..frames {
             let angle = turn * f64::from(i);
@@ -923,6 +923,7 @@ fn shadows_that_stay_the_same_are_stored() {
         assert!(app.counts.crowds > 0 && app.counts.objects > 0);
         count
     };
+    let mut redrawn = |trees: &[Mat4], frames, turn| redraws(&mut app, trees, frames, turn);
     // Voxels may still load in the first frames.
     redrawn(&trees, 10, 0.);
     assert_eq!(redrawn(&trees, 100, 0.), 0, "a still camera");
@@ -935,6 +936,12 @@ fn shadows_that_stay_the_same_are_stored() {
         trees[i].w_axis.x += 0.5;
         assert_eq!(redrawn(&trees, 10, 0.), count, "tree {i} moves");
     }
+
+    // New custom values keep the shadows of all trees until the look gets a new version.
+    app.mark = 1;
+    assert_eq!(redraws(&mut app, &trees, 10, 0.), 0, "new custom values");
+    app.look_version = 1;
+    assert_eq!(redraws(&mut app, &trees, 10, 0.), 1, "a new look version");
 }
 
 #[test]

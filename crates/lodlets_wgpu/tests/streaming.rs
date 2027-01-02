@@ -1084,7 +1084,7 @@ fn world_chunks_keep_the_originals_until_ready() {
         Object, ObjectId, StoredVoxels,
         voxels::{Density, Grid, Level, Voxels},
     };
-    use lodlets_wgpu::draw::{ChunkSettings, ChunkView, Chunks, Formats, Loader};
+    use lodlets_wgpu::draw::{ChunkSettings, ChunkView, Chunks, Formats, Loader, Look};
     let (d, q) = open();
     let loader = Loader::new(
         Formats {
@@ -1257,4 +1257,20 @@ fn world_chunks_keep_the_originals_until_ready() {
     let (_, customs, count) = tick(&mut scene, 1);
     assert_eq!(count, 0, "another object changed");
     assert_eq!(sorted(customs), [[9, 0, 0, 1], [53, 0, 0, 2]]);
+
+    // Stored shadows of the chunk go by its look version, so it must follow that of the source.
+    let version = |chunks: &Chunks, version| {
+        let source = looks[0].clone().map(|model| Look {
+            model,
+            materials: vec![],
+            version,
+        });
+        let mut all = vec![source];
+        chunks.prepare(&scene, &mut all);
+        let chunk = all.iter().skip(1).flatten().next();
+        chunk.expect("the chunk is drawn").version
+    };
+    let old = version(&chunks, 1);
+    assert_eq!(version(&chunks, 1), old);
+    assert_ne!(version(&chunks, 2), old);
 }

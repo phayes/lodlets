@@ -22,6 +22,8 @@ pub struct Entry {
     pub born: u64,
     /// The object as the last frame showed it, or `None` if it's new.
     shown: Option<Object>,
+    /// Whether the object's custom values are all that changed in the last frame that changed it.
+    recolored: bool,
     /// Whether the slot is already in [`Scene::edited`].
     edited: bool,
 }
@@ -91,6 +93,7 @@ impl Scene {
             last_mode: object.mode,
             born: self.frame + 1,
             shown: None,
+            recolored: false,
             edited: true,
         });
         self.edited.push(slot);
@@ -159,6 +162,7 @@ impl Scene {
             let shown = own.shown.replace(now);
             let last = shown.unwrap_or(now);
             let old_previous = std::mem::replace(&mut own.previous, last.world);
+            let old_last = (own.last_strength, own.last_mode);
             (own.last_strength, own.last_mode) = (last.strength, last.mode);
             let moved = last.world != now.world;
             if moved || (last.strength, last.mode) != (now.strength, now.mode) {
@@ -173,11 +177,20 @@ impl Scene {
             if reshaped || last.custom != now.custom {
                 self.redrawn.push(slot);
             }
+            let alike = Object {
+                custom: now.custom,
+                ..last
+            };
+            own.recolored = last.custom != now.custom
+                && alike == now
+                && !reshaped
+                && old_last == (last.strength, last.mode);
         }
     }
 
-    /// Returns views that might see a change since the last frame. Calls `see` with each changed
-    /// object's current and previous transforms. Adding or removing an object selects all views.
+    /// Returns views whose shadows might differ from the last frame. Calls `see` with each changed
+    /// object's current and previous transforms. Skips objects where only the custom values
+    /// changed. Adding or removing an object selects all views.
     pub fn touched(&self, see: impl Fn(&Object, Mat4) -> Seen) -> Seen {
         let mut all = Seen::NONE;
         for &slot in &self.changed {
@@ -185,6 +198,9 @@ impl Scene {
             let Some(own) = own.filter(|_| all != Seen::ALL) else {
                 return Seen::ALL;
             };
+            if own.recolored {
+                continue;
+            }
             all = all.or(see(&own.object, own.object.world));
             if own.previous != own.object.world {
                 all = all.or(see(&own.object, own.previous));
@@ -361,6 +377,36 @@ mod tests {
         scene.remove(ObjectId(1));
         scene.advance();
         assert_eq!((scene.redrawn(), scene.reshaped()), (&[1][..], &[1][..]));
+    }
+
+    #[test]
+    fn new_custom_values_touch_no_shadows() {
+        let mut scene = scene(2);
+        let id = ObjectId(1);
+        let touched = |scene: &mut Scene| {
+            scene.advance();
+            scene.touched(|_, _| Seen::which(1, |_| true)) != Seen::NONE
+        };
+        assert!(!touched(&mut scene));
+        scene.edit(id, |own| own.custom[3] = 1);
+        assert!(!touched(&mut scene));
+
+        // Any other change counts, also together with new values.
+        scene.edit(id, |own| own.shadows = false);
+        assert!(touched(&mut scene));
+        scene.edit(id, |own| (own.custom[3], own.error_scale) = (2, 2.));
+        assert!(touched(&mut scene));
+
+        // These two affect the next frame as well, even if the values change in that one.
+        let changes: [fn(&mut Object); 2] = [|own| own.world = at(5.), |own| own.strength = 0.5];
+        for change in changes {
+            scene.edit(id, change);
+            assert!(touched(&mut scene));
+            scene.edit(id, |own| own.custom[3] += 1);
+            assert!(touched(&mut scene));
+            scene.edit(id, |own| own.custom[3] += 1);
+            assert!(!touched(&mut scene));
+        }
     }
 
     #[test]

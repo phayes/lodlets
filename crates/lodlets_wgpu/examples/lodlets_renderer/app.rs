@@ -73,6 +73,11 @@ pub struct App {
     pub streamed: StreamStats,
     /// How much memory far meshes may use, in bytes.
     pub far_bytes: u64,
+    /// The second custom value of every tree. The example's own shaders don't read it.
+    pub mark: u32,
+    /// Change this when the custom values alter the shape of shadows, so that stored ones are
+    /// drawn again.
+    pub look_version: u64,
     /// What the last frame drew.
     pub counts: Counts,
     /// True if the last frame reused shadows from an earlier frame.
@@ -184,6 +189,8 @@ impl App {
             streaming: Streaming::default(),
             streamed: StreamStats::default(),
             far_bytes: 512 << 20,
+            mark: 0,
+            look_version: 0,
             counts: Counts::default(),
             stored: false,
             other: None,
@@ -257,7 +264,7 @@ impl App {
             reach: scene.sway,
             strength: scene.wind,
             // A shader could write this ID to a texture to identify the tree under the cursor.
-            custom: [id as u32, 0, 0, 0],
+            custom: [id as u32, self.mark, 0, 0],
         });
         let objects: Vec<_> = objects.collect();
         for &object in &objects {
@@ -306,7 +313,7 @@ impl App {
             Look {
                 model: self.model.clone(),
                 materials: materials.collect(),
-                version: 0,
+                version: self.look_version,
             }
         };
         let depth_view = self.screen.depth_copy.create_view(&Default::default());

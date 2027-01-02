@@ -335,6 +335,8 @@ pub struct Chunks {
 struct Active {
     look: usize,
     slots: Vec<u32>,
+    /// The looks of the objects in this patch, each listed once in increasing order.
+    sources: Vec<usize>,
     /// Shared shader values for all objects in this patch.
     combined: Combined,
 }
@@ -571,10 +573,28 @@ impl Chunks {
                 Active {
                     look: next,
                     slots: p.slots.clone(),
+                    sources: vec![],
                     combined: Combined::default(),
                 },
             );
             next += 1;
+        }
+
+        // List the looks of each new patch, and of those with a changed object.
+        let changed = scene.changed().iter();
+        let changed = changed.filter_map(|slot| self.membership.slots.get(slot));
+        let changed: HashSet<_> = changed.collect();
+        for (key, patch) in &mut self.active {
+            if !patch.sources.is_empty() && !changed.contains(&key.0) {
+                continue;
+            }
+            let looks = patch.slots.iter().filter_map(|&slot| scene.get(slot));
+            patch.sources.clear();
+            patch
+                .sources
+                .extend(looks.filter_map(|own| own.object.look));
+            patch.sources.sort_unstable();
+            patch.sources.dedup();
         }
 
         // Compute each patch's shared values from its current members.
@@ -650,10 +670,16 @@ impl Chunks {
         looks.resize_with(end, || None);
         for (key, p) in &self.active {
             let model = &self.ready[key].model;
+            // A new version of any source look can change the shadow of the whole chunk.
+            let mut version = DefaultHasher::new();
+            for &source in &p.sources {
+                let look = looks[source].as_ref();
+                look.map(|look| look.version).hash(&mut version);
+            }
             looks[p.look] = Some(Look {
                 model: model.clone(),
                 materials: vec![],
-                version: model.id,
+                version: version.finish(),
             });
         }
         &self.result

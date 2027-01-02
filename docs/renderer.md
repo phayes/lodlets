@@ -271,8 +271,9 @@ async fn open_model(
 
 Make one `Loader` for your app, and call `start` with a model on a background thread. Then call
 `advance` once per frame until it returns the model. Nothing waits for the GPU in between. The
-first call of `start` compiles your shaders. If one is wrong, that call and all later ones return
-the error.
+first call of `start` compiles your shaders. If one isn't valid WGSL, that call and all later ones
+return the error. Pipelines for triangles and far meshes are made when something is first drawn
+with them. `start` doesn't notice a wrong entry point or binding there, and wgpu reports it then.
 
 A model comes from a `.lodlets` file, or from `ModelBaker` if your app makes its own triangles.
 
