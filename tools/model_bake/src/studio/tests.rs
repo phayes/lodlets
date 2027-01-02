@@ -634,6 +634,21 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
         settle(&mut app);
         picture(&mut app, &image, name);
     }
+
+    // Remember the best quality, then see what the lowest one saves.
+    {
+        let studio = app.world().resource::<Studio>();
+        let scene = timings::Scene::new(studio.opened, false, &studio.view);
+        let mut timings = app.world_mut().resource_mut::<Timings>();
+        timings.remember("Max, 400 copies".into(), scene.clone());
+        app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::LOW;
+        settle(&mut app);
+        let difference = app.world().resource::<Timings>().difference(&scene);
+        println!("Low compared with Max: {difference:?}");
+        picture(&mut app, &image, "crowd-compared");
+        app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::MAX;
+    }
+
     app.world_mut().resource_mut::<Studio>().view.crowd.spacing = 1.;
     fill(&mut app, crowd::MOST);
     let studio = &mut *app.world_mut().resource_mut::<Studio>();

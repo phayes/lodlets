@@ -26,6 +26,14 @@ const MINT: Color32 = Color32::from_rgb(159, 231, 176);
 const HIGHLIGHT: Color32 = Color32::from_rgb(46, 75, 65);
 const GOLD: Color32 = Color32::from_rgb(247, 191, 111);
 
+/// The quality presets and their names.
+const PRESETS: [(&str, ViewQuality); 4] = [
+    ("Max", ViewQuality::MAX),
+    ("High", ViewQuality::HIGH),
+    ("Medium", ViewQuality::MEDIUM),
+    ("Low", ViewQuality::LOW),
+];
+
 #[derive(Default)]
 pub struct Editor {
     pub rule: Option<String>,
@@ -470,12 +478,7 @@ fn runtime_shader(ui: &mut Ui, view: &mut View, baked: &document::Baked) {
     section(ui, "Runtime Shader");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().button_padding.x = 5.;
-        for (name, preset) in [
-            ("Max", ViewQuality::MAX),
-            ("High", ViewQuality::HIGH),
-            ("Medium", ViewQuality::MEDIUM),
-            ("Low", ViewQuality::LOW),
-        ] {
+        for (name, preset) in PRESETS {
             ui.selectable_value(&mut view.quality, preset, name);
         }
     });
@@ -714,7 +717,7 @@ pub fn draw(
             .exact_size(timings::HEIGHT)
             .resizable(false)
             .show(&mut root, |ui| {
-                timings::strip(ui, &mut timings, studio.view.baked, limited)
+                timings::strip(ui, &mut timings, studio.opened, &studio.view, limited)
             });
     }
     if let Some(error) = &studio.error {

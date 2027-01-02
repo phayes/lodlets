@@ -1,4 +1,5 @@
 //! Measures how long the preview takes to draw. Nothing is measured while the times are hidden.
+use super::preview::View;
 use bevy::{
     core_pipeline::{Core3d, Core3dSystems},
     pbr::{EARLY_SHADOW_PASS, per_view_shadow_pass},
@@ -11,6 +12,7 @@ use bevy::{
     time::Real,
 };
 use bevy_lodlets::{LodModelSettings, StepReport, StepTimes};
+use lodlets::{HandoffMode, ViewQuality};
 use lodlets_wgpu::draw::{After, Elapsed, GpuTimer};
 use std::collections::VecDeque;
 
@@ -105,6 +107,55 @@ pub struct Timings {
     pub cpu: Series,
     /// GPU times of triangles, voxels and shadows, in the order of [`PARTS`].
     pub parts: [Series; 3],
+    pub remembered: Option<Remembered>,
+}
+
+/// Times to compare later ones with, in milliseconds.
+pub struct Remembered {
+    /// The settings that were measured, in words.
+    pub label: String,
+    scene: Scene,
+    pub whole: f32,
+    /// In the order of [`PARTS`]. `None` if they weren't measured.
+    pub parts: Option<[f32; 3]>,
+}
+
+/// Everything that changes the time besides the settings to compare.
+#[derive(Clone, PartialEq)]
+pub struct Scene {
+    opened: u64,
+    split: bool,
+    view: View,
+}
+
+impl Scene {
+    /// Pass [`Studio::opened`](super::Studio) to tell models apart.
+    pub fn new(opened: u64, split: bool, view: &View) -> Self {
+        // Leave out what people compare.
+        let view = View {
+            quality: ViewQuality::MAX,
+            detail: 1.,
+            handoff: HandoffMode::Auto,
+            paint: false,
+            selected: None,
+            ..view.clone()
+        };
+        Self {
+            opened,
+            split,
+            view,
+        }
+    }
+}
+
+/// How much longer the current frames take than the remembered ones, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Difference {
+    pub whole: f32,
+    pub percent: f32,
+    pub parts: Option<[f32; 3]>,
+    /// The camera, the light, the copies or the model changed too, not just the settings.
+    pub moved: bool,
 }
 
 /// Names of [`Timings::parts`].
@@ -121,6 +172,51 @@ fn part(step: &str) -> Option<usize> {
 }
 
 impl Timings {
+    /// The main number with its name. That is the GPU time, or the time between frames if the GPU
+    /// can't measure its own.
+    pub fn main(&self) -> (&'static str, &Series) {
+        if self.unsupported {
+            ("Frame", &self.frame)
+        } else {
+            ("GPU", &self.gpu)
+        }
+    }
+
+    fn means(&self) -> Option<(f32, Option<[f32; 3]>)> {
+        let mean = |series: &Series| series.recent(self.now).map(|recent| recent.mean);
+        let parts = match self.parts.each_ref().map(mean) {
+            [Some(a), Some(b), Some(c)] => Some([a, b, c]),
+            _ => None,
+        };
+        Some((mean(self.main().1)?, parts))
+    }
+
+    /// Keeps the averages of the last second for [`Self::difference`]. Does nothing if nothing has
+    /// been measured yet.
+    pub fn remember(&mut self, label: String, scene: Scene) {
+        if let Some((whole, parts)) = self.means() {
+            self.remembered = Some(Remembered {
+                label,
+                scene,
+                whole,
+                parts,
+            });
+        }
+    }
+
+    /// Compares the last second with the remembered times. Returns `None` if either is missing.
+    pub fn difference(&self, scene: &Scene) -> Option<Difference> {
+        let old = self.remembered.as_ref()?;
+        let (whole, parts) = self.means()?;
+        let parts = parts.zip(old.parts);
+        Some(Difference {
+            whole: whole - old.whole,
+            percent: 100. * (whole / old.whole.max(1e-6) - 1.),
+            parts: parts.map(|(new, old)| std::array::from_fn(|i| new[i] - old[i])),
+            moved: old.scene != *scene,
+        })
+    }
+
     fn add_parts(&mut self, steps: &[(&'static str, f64)]) {
         let mut sums = [0.; 3];
         for &(step, ms) in steps {
@@ -203,8 +299,11 @@ fn exchange(
         if probe.is_some() {
             commands.remove_resource::<Probe>();
             commands.remove_resource::<StepTimes>();
-            let split = timings.split;
-            *timings = Timings { split, ..default() };
+            *timings = Timings {
+                split: timings.split,
+                remembered: timings.remembered.take(),
+                ..default()
+            };
         }
         return;
     }
@@ -301,6 +400,33 @@ mod tests {
         // The graph forgets what is older than its span.
         assert_eq!(series.points(10.).count(), 3);
         assert_eq!(series.points(10.).next(), Some((1., 50.)));
+    }
+
+    #[test]
+    fn remembered_times_compare_settings_and_notice_other_changes() {
+        let mut view = View::default();
+        let scene = |view: &View| Scene::new(1, false, view);
+        let mut timings = Timings::default();
+        timings.remember("nothing yet".into(), scene(&view));
+        assert!(timings.remembered.is_none() && timings.difference(&scene(&view)).is_none());
+
+        timings.gpu.push(0., 12.);
+        timings.remember("Max".into(), scene(&view));
+        timings.now = 2.;
+        timings.gpu.push(2., 9.);
+        view.quality = ViewQuality::LOW;
+        let mut expected = Difference {
+            whole: -3.,
+            percent: -25.,
+            parts: None,
+            moved: false,
+        };
+        assert_eq!(timings.difference(&scene(&view)), Some(expected));
+
+        // More copies aren't a fair comparison.
+        view.crowd.copies = 9;
+        expected.moved = true;
+        assert_eq!(timings.difference(&scene(&view)), Some(expected));
     }
 
     #[test]

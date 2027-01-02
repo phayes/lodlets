@@ -1,8 +1,8 @@
 use super::*;
-use crate::studio::timings::{PARTS, Recent, SPAN, Series, Timings};
+use crate::studio::timings::{PARTS, Recent, SPAN, Scene, Series, Timings};
 
 /// Height of the strip that [`strip`] fills.
-pub(super) const HEIGHT: f32 = 84.;
+pub(super) const HEIGHT: f32 = 98.;
 
 /// Writes milliseconds with more digits for short times.
 fn ms(value: f32) -> String {
@@ -10,9 +10,40 @@ fn ms(value: f32) -> String {
     format!("{value:.digits$} ms")
 }
 
+/// Writes a difference with its sign, so that it doesn't depend on colour.
+fn change(value: f32) -> String {
+    let sign = match value {
+        _ if value.abs() < 0.005 => "±",
+        _ if value < 0. => "−",
+        _ => "+",
+    };
+    format!("{sign}{}", ms(value.abs()))
+}
+
+/// Names the settings that people compare.
+fn settings(view: &View) -> String {
+    if !view.baked {
+        return "Original".into();
+    }
+    let preset = PRESETS.iter().find(|(_, own)| *own == view.quality);
+    let mut text = preset.map_or("Custom", |(name, _)| name).to_string();
+    match view.handoff {
+        HandoffMode::Auto => {}
+        HandoffMode::Mesh => text += ", meshlets",
+        HandoffMode::Voxels => text += ", voxlets",
+    }
+    if view.detail > 1. {
+        text += &format!(", bias {:.1}×", view.detail);
+    }
+    if view.crowd.copies > 1 {
+        text += &format!(", {} copies", view.crowd.copies);
+    }
+    text
+}
+
 /// Shows the times of the last second on the left and a graph of the last few seconds on the
-/// right. Set `baked` while the baked model is in view and `limited` while a GPU time limit is on.
-pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
+/// right. Set `limited` while a GPU time limit is on.
+pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View, limited: bool) {
     let graph_width = (ui.available_width() * 0.34).clamp(160., 420.);
     ui.horizontal(|ui| {
         let size = vec2(
@@ -22,8 +53,10 @@ pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bo
         ui.allocate_ui_with_layout(size, Layout::top_down(Align::LEFT), |ui| {
             ui.set_width(size.x);
             ui.spacing_mut().item_spacing.y = 3.;
+            ui.spacing_mut().button_padding.y = 3.;
             ui.horizontal(|ui| totals(ui, timings));
-            ui.horizontal(|ui| split(ui, timings, baked, limited));
+            ui.horizontal(|ui| split(ui, timings, view.baked, limited));
+            ui.horizontal(|ui| compare(ui, timings, opened, view));
         });
         graph(ui, timings, vec2(graph_width, HEIGHT - 14.));
     });
@@ -104,6 +137,42 @@ fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
     }
 }
 
+fn compare(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View) {
+    let scene = Scene::new(opened, timings.split, view);
+    if ui
+        .button("Remember")
+        .on_hover_text(
+            "Keep the averages of the last second and show the difference to them. \
+             Wait a second after changing a setting.",
+        )
+        .clicked()
+    {
+        timings.remember(settings(view), scene.clone());
+    }
+    let (Some(old), Some(new)) = (&timings.remembered, timings.difference(&scene)) else {
+        return;
+    };
+    ui.strong(format!("{} ({:+.0}%)", change(new.whole), new.percent));
+    ui.weak(format!(
+        "{} since {}, which took {}",
+        timings.main().0,
+        old.label,
+        ms(old.whole)
+    ));
+    if new.moved {
+        ui.colored_label(GOLD, "The scene changed too")
+            .on_hover_text(
+                "The camera, light, copies, model or Split isn't the same as when you chose \
+                 Remember, so the difference isn't only about the settings.",
+            );
+    } else if let Some(parts) = new.parts.filter(|_| ui.available_width() > 330.) {
+        for (name, value) in PARTS.into_iter().zip(parts) {
+            ui.weak(name);
+            ui.label(change(value));
+        }
+    }
+}
+
 /// Returns the smallest of 1, 2 or 5 times a power of ten that is at least `most`.
 fn round_up(most: f32) -> f32 {
     let power = 10f32.powf(most.max(0.1).log10().floor());
@@ -112,11 +181,7 @@ fn round_up(most: f32) -> f32 {
 }
 
 fn graph(ui: &mut Ui, timings: &Timings, size: Vec2) {
-    let (name, series) = if timings.unsupported {
-        ("Frame", &timings.frame)
-    } else {
-        ("GPU", &timings.gpu)
-    };
+    let (name, series) = timings.main();
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.on_hover_text(format!(
         "{name} time of every frame in the last {SPAN:.0} seconds"
@@ -153,6 +218,24 @@ fn graph(ui: &mut Ui, timings: &Timings, size: Vec2) {
         let inset = if align == Align2::LEFT_TOP { 6. } else { -6. };
         painter.text(corner + vec2(inset, 2.), align, text, font.clone(), SUB);
     }
+}
+
+#[test]
+fn differences_show_their_sign_and_name_the_settings() {
+    assert_eq!(change(-6.2), "−6.20 ms");
+    assert_eq!(change(12.34), "+12.3 ms");
+    assert_eq!(change(0.001), "±0.00 ms");
+    let mut view = View {
+        baked: true,
+        ..View::default()
+    };
+    assert_eq!(settings(&view), "Max");
+    view.quality = ViewQuality::LOW;
+    view.crowd.copies = 400;
+    assert_eq!(settings(&view), "Low, 400 copies");
+    view.quality.voxel_size += 1.;
+    view.handoff = HandoffMode::Voxels;
+    assert_eq!(settings(&view), "Custom, voxlets, 400 copies");
 }
 
 #[test]

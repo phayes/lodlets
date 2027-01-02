@@ -135,6 +135,10 @@ On Apple GPUs, measuring the parts makes each one wait for the one before, so th
 take a little longer. Studio pauses the split while **Limit GPU time** is on, because the extra work
 would count towards the limit.
 
+To compare two settings, wait a second and choose **Remember**. Then change the setting, for example
+from **Max** to **Low**. Studio shows the difference with its sign, such as “−6.20 ms (−51%)”. Keep
+the camera, the light and the copies as they are. Studio tells you if they changed too.
+
 If the GPU can't measure time, Studio says so and only shows the other two numbers. A GPU can also
 slow itself down to save power when it has little to do. Small differences in a light scene may come
 from that. To publish numbers, use the
