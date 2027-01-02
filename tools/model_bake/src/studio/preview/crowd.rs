@@ -231,6 +231,7 @@ mod tests {
             }
         }
         // These two camera positions fall within the same shadow ranges.
-        assert_eq!(shadows(20., 9.).bounds, shadows(20.5, 9.).bounds);
+        assert_eq!(shadows(100., 9.).bounds, shadows(101., 9.).bounds);
+        assert_ne!(shadows(100., 9.).bounds, shadows(200., 9.).bounds);
     }
 }

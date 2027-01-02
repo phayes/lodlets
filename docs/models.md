@@ -126,19 +126,32 @@ Nothing is measured while the timings are hidden.
 
 | Number | What it covers |
 | --- | --- |
-| GPU | Drawing the preview, including Bevy's lighting, sky and effects. Studio's own panels are left out. |
+| GPU | Drawing the preview, including Bevy's lighting, sky and effects. It leaves out Studio's own panels and the GPU work to load detail, build far meshes and merge world chunks. |
 | Frame | The time from one frame to the next, and the frames per second. It includes waiting for the screen, so it often stays the same when a setting gets cheaper. |
 | LODlets CPU | What LODlets does on the CPU to load detail and prepare the frame. |
 
 **Split** divides the GPU time of the baked model into triangles, voxels, shadows and the rest.
 On Apple GPUs, measuring the parts makes each one wait for the one before, so the whole frame can
-take a little longer. Studio pauses the split while **Limit GPU time** is on, because the extra work
-would count towards the limit. If a frame has too many steps to time them all, Studio says
-that the split is incomplete and hides its times. The GPU total above it is still right.
+take a little longer. The time to choose what to draw can also count towards the next part there, so
+take small differences between the parts as estimates.
+
+Studio pauses the split while **Limit GPU time** is on, because the extra work would count towards
+the limit. If a frame has too many steps to time them all, Studio says that the split is incomplete
+and hides its times. The GPU total above it is still right.
 
 To compare two settings, wait a second and choose **Remember**. Then change the setting, for example
-from **Max** to **Low**. Studio shows the difference with its sign, such as “−6.20 ms (−51%)”. Keep
-the camera, the light and the copies as they are. Studio tells you if they changed too.
+from **Max** to **Low**. Studio shows the difference with its sign, such as “−6.20 ms (−51%)”.
+Both times only count frames of exactly the scene on screen, so **Remember** is greyed out while the
+camera moves or copies arrive.
+
+You can change the quality, the thresholds, **LOD bias**, **Meshlets** or **Voxlets**, the budgets
+and the world chunks. Studio says “The scene changed too” if something else is different:
+
+- the model or its bake
+- the number of copies shown, their number in the **Copies** slider, or their layout
+- the camera, the view mode, the ground, the light or the shadows
+- the size of the preview
+- **Split**
 
 If the GPU can't measure time, Studio says so and only shows the other two numbers. A GPU can also
 slow itself down to save power when it has little to do. Small differences in a light scene may come

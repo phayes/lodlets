@@ -601,9 +601,11 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
     let fill = |app: &mut App, copies| {
         app.world_mut().resource_mut::<Studio>().view.crowd.copies = copies;
         let start = Instant::now();
+        let mut waited = false;
         loop {
             finish_frame(app);
             let progress = app.world().resource::<Progress>();
+            waited |= progress.slow();
             if progress.shown == copies || start.elapsed() > Duration::from_secs(20) {
                 break;
             }
@@ -614,13 +616,14 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
             app.world().resource::<Timings>(),
         );
         println!(
-            "{} of {copies} copies, slow: {}, GPU {:?}, frame {:?}",
+            "{} of {copies} copies, waited: {waited}, GPU {:?}, frame {:?}",
             progress.shown,
-            progress.slow(),
-            timings.gpu.recent(timings.now),
-            timings.frame.recent(timings.now)
+            timings.recent(&timings.gpu),
+            timings.recent(&timings.frame)
         );
-        assert!(progress.shown == copies || progress.slow());
+        // Only slow frames may keep copies from arriving.
+        assert!(progress.shown == copies || waited);
+        assert_eq!(timings.scene.shown, progress.shown);
     };
     fill(&mut app, 400);
     picture(&mut app, &image, "crowd-inside");
@@ -638,25 +641,28 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
     }
 
     // Compare Low against the saved Max average from the same viewpoint.
-    {
-        let studio = app.world().resource::<Studio>();
-        let scene = timings::Scene::new(studio.opened, false, &studio.view);
-        let mut timings = app.world_mut().resource_mut::<Timings>();
-        timings.remember("Max, 400 copies".into(), scene.clone());
-        app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::LOW;
-        settle(&mut app);
-        let difference = app.world().resource::<Timings>().difference(&scene);
-        println!("Low compared with Max: {difference:?}");
-        picture(&mut app, &image, "crowd-compared");
-        app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::MAX;
-    }
+    let compare = |app: &mut App| {
+        settle(app);
+        let timings = app.world().resource::<Timings>();
+        let difference = timings.difference().expect("the scene was measured");
+        println!("{} copies compared: {difference:?}", timings.scene.shown);
+        difference
+    };
+    app.world_mut().resource_mut::<Timings>().remember();
+    let timings = app.world().resource::<Timings>();
+    let old = timings.remembered.as_ref().expect("the scene was measured");
+    assert!(old.whole > 0. && old.scene.size.min_element() > 0);
+    app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::LOW;
+    assert!(!compare(&mut app).moved);
+    picture(&mut app, &image, "crowd-compared");
+    app.world_mut().resource_mut::<Studio>().view.quality = lodlets::ViewQuality::MAX;
 
     app.world_mut().resource_mut::<Studio>().view.crowd.spacing = 1.;
     fill(&mut app, crowd::MOST);
     let studio = &mut *app.world_mut().resource_mut::<Studio>();
     studio.view.pitch = 0.3;
     studio.view.fit(studio.doc.as_ref().unwrap(), false);
-    settle(&mut app);
+    assert!(compare(&mut app).moved);
     picture(&mut app, &image, "crowd-most");
     let stats = app.world().resource::<bevy_lodlets::LodModelStats>();
     assert!(stats.failed == 0 && stats.missed == 0, "{stats:?}");
@@ -683,8 +689,7 @@ fn timings_measure_the_preview_only_while_shown() {
     settle(&mut app);
     assert!(timed(&app));
     let timings = app.world().resource::<Timings>();
-    let now = timings.now;
-    let recent = |series: &timings::Series| series.recent(now).map_or(0., |r| r.mean);
+    let recent = |series: &timings::Series| timings.recent(series).map_or(0., |r| r.mean);
     assert!(recent(&timings.frame) > 0. && recent(&timings.cpu) > 0.);
     println!(
         "GPU {} ms, frame {} ms, CPU {} ms",
@@ -696,18 +701,17 @@ fn timings_measure_the_preview_only_while_shown() {
         return;
     }
     assert!(recent(&timings.gpu) > 0.);
-    assert!(timings.parts[0].recent(now).is_none());
+    assert!(timings.recent(&timings.gpu).unwrap().parts.is_none());
     picture(&mut app, &image, "timings");
 
     // Allow the three GPU averages together to exceed the total by at most 5%.
     app.world_mut().resource_mut::<Timings>().split = true;
     settle(&mut app);
     let timings = app.world().resource::<Timings>();
-    let now = timings.now;
-    let recent = |series: &timings::Series| series.recent(now).unwrap().mean;
-    let parts = timings.parts.each_ref().map(recent);
-    println!("Split {parts:?} of {} ms", recent(&timings.gpu));
-    assert!(parts[0] > 0. && parts.iter().sum::<f32>() <= 1.05 * recent(&timings.gpu));
+    let recent = timings.recent(&timings.gpu).unwrap();
+    println!("Split {recent:?}");
+    let parts = recent.parts.unwrap();
+    assert!(parts[0] > 0. && parts[..3].iter().sum::<f32>() <= 1.05 * recent.mean);
     picture(&mut app, &image, "timings-split");
 
     // A GPU time limit should suspend Split and clear the previous breakdown.
@@ -717,11 +721,74 @@ fn timings_measure_the_preview_only_while_shown() {
     settings.budget.target_ms = Some(10.);
     settle(&mut app);
     let timings = app.world().resource::<Timings>();
-    assert!(timings.parts[0].recent(timings.now).is_none());
+    assert!(timings.recent(&timings.gpu).unwrap().parts.is_none());
     picture(&mut app, &image, "timings-budget");
     app.world_mut().resource_mut::<Timings>().shown = false;
     settle(&mut app);
     assert!(!timed(&app));
+}
+
+/// Storing shadows must not move their GPU time to the triangles.
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn stored_shadows_still_count_as_shadows() {
+    use bevy_lodlets::{LodDrawSettings, LodModelStats, ShadowCache};
+    let folder = bush("gpu-shadow-times");
+    let (mut app, _) = offscreen();
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    let studio = &mut *app.world_mut().resource_mut::<Studio>();
+    studio.view.crowd.copies = 400;
+    studio.view.fit(studio.doc.as_ref().unwrap(), false);
+    let mut timings = app.world_mut().resource_mut::<Timings>();
+    (timings.shown, timings.split) = (true, true);
+    settle(&mut app);
+
+    // Turn the light a little in every frame so stored shadows are drawn again each time.
+    // Then only the camera moves, and they can be reused.
+    for turns in [true, false] {
+        let [off, auto] = [ShadowCache::Off, ShadowCache::Auto].map(|cache| {
+            app.world_mut()
+                .resource_mut::<LodDrawSettings>()
+                .shadow_cache = cache;
+            let mut all = vec![];
+            for frame in 0..180 {
+                let mut studio = app.world_mut().resource_mut::<Studio>();
+                studio.view.yaw += 0.005;
+                if turns {
+                    studio.view.azimuth += 0.25;
+                }
+                finish_frame(&mut app);
+                let timings = app.world().resource::<Timings>();
+                let recent = timings.recent(&timings.gpu);
+                if let Some(parts) = recent.and_then(|recent| recent.parts)
+                    && frame >= 90
+                {
+                    all.push(parts);
+                }
+            }
+            let stats = app.world().resource::<LodModelStats>();
+            println!(
+                "{cache:?}, light turns: {turns}, {} views reused, {} MiB stored",
+                stats.cached_shadow_views,
+                stats.shadow_cache_bytes >> 20
+            );
+            assert!(!all.is_empty(), "no parts were measured");
+            let middle = |i: usize| {
+                all.sort_by(|a, b| a[i].total_cmp(&b[i]));
+                all[all.len() / 2][i]
+            };
+            [0, 1, 2, 3].map(middle)
+        });
+        println!("Light turns: {turns}, not stored {off:?}, stored {auto:?}");
+        assert!(off[2] > 0. && auto[2] > 0.);
+        assert!(
+            auto[0] <= 1.5 * off[0] + 0.2,
+            "shadows count as triangles: {off:?} {auto:?}"
+        );
+    }
 }
 
 #[test]

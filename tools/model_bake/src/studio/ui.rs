@@ -707,7 +707,6 @@ pub fn draw(
         .resizable(false)
         .show(&mut root, |ui| bottom(ui, studio, &stats));
     if timings.shown && studio.doc.is_some() {
-        let limited = settings.budget.target().is_some();
         Panel::bottom("timings")
             .frame(
                 Frame::NONE
@@ -717,7 +716,7 @@ pub fn draw(
             .exact_size(timings::HEIGHT)
             .resizable(false)
             .show(&mut root, |ui| {
-                timings::strip(ui, &mut timings, studio.opened, &studio.view, limited)
+                timings::strip(ui, &mut timings, studio.view.baked, &settings.budget)
             });
     }
     if let Some(error) = &studio.error {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::studio::timings::{PARTS, Recent, SPAN, Scene, Series, Timings};
+use bevy_lodlets::LodBudget;
 
 /// Height of the Timings panel in UI points.
 pub(super) const HEIGHT: f32 = 98.;
@@ -20,8 +21,9 @@ fn change(value: f32) -> String {
     format!("{sign}{}", ms(value.abs()))
 }
 
-/// Describe the preview settings saved with Remember.
-fn settings(view: &View) -> String {
+/// Describe the settings of a measured scene and how many copies it really had.
+fn settings(scene: &Scene) -> String {
+    let view = &scene.view;
     if !view.baked {
         return "Original".into();
     }
@@ -35,15 +37,24 @@ fn settings(view: &View) -> String {
     if view.detail > 1. {
         text += &format!(", bias {:.1}×", view.detail);
     }
-    if view.crowd.copies > 1 {
-        text += &format!(", {} copies", view.crowd.copies);
+    if scene.budget.target().is_some() {
+        text += ", time limit";
+    }
+    if scene.budget.memory_bytes.is_some() {
+        text += ", memory limit";
+    }
+    if scene.chunks.is_some() {
+        text += ", world chunks";
+    }
+    if scene.shown > 1 {
+        text += &format!(", {} copies", scene.shown);
     }
     text
 }
 
 /// Show one-second averages, a comparison and five seconds of history.
-/// Set `limited` to disable Split while a GPU time limit is active.
-pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View, limited: bool) {
+/// Set `baked` while the baked model is shown, because only that one can be split.
+pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, baked: bool, budget: &LodBudget) {
     let graph_width = (ui.available_width() * 0.34).clamp(160., 420.);
     ui.horizontal(|ui| {
         let size = vec2(
@@ -55,18 +66,17 @@ pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View
             ui.spacing_mut().item_spacing.y = 3.;
             ui.spacing_mut().button_padding.y = 3.;
             ui.horizontal(|ui| totals(ui, timings));
-            ui.horizontal(|ui| split(ui, timings, view.baked, limited));
-            ui.horizontal(|ui| compare(ui, timings, opened, view, limited));
+            ui.horizontal(|ui| split(ui, timings, baked, budget));
+            ui.horizontal(|ui| compare(ui, timings));
         });
         graph(ui, timings, vec2(graph_width, HEIGHT - 14.));
     });
 }
 
 fn totals(ui: &mut Ui, timings: &Timings) {
-    let now = timings.now;
     let value = |ui: &mut Ui, name: &str, series: &Series, more: &dyn Fn(Recent) -> String| {
         ui.weak(name);
-        match series.recent(now) {
+        match timings.recent(series) {
             Some(recent) => {
                 ui.strong(ms(recent.mean));
                 ui.weak(format!("{}slowest {}", more(recent), ms(recent.slowest)))
@@ -78,7 +88,8 @@ fn totals(ui: &mut Ui, timings: &Timings) {
         ui.colored_label(GOLD, "This GPU can't measure its own time.");
     } else {
         value(ui, "GPU", &timings.gpu, &|_| String::new()).on_hover_text(
-            "Time the GPU takes to draw the preview, without Studio's panels. \
+            "Time the GPU takes to draw the preview. It leaves out Studio's panels and the work \
+             to load detail, build far meshes and merge world chunks. \
              The average and the slowest frame of the last second.",
         );
         ui.separator();
@@ -96,17 +107,19 @@ fn totals(ui: &mut Ui, timings: &Timings) {
     }
 }
 
-fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
+fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, budget: &LodBudget) {
     if timings.unsupported {
         return;
     }
+    let limited = budget.target().is_some();
     ui.add_enabled(
         baked && !limited,
         Checkbox::new(&mut timings.split, "Split"),
     )
     .on_hover_text(
         "Measure triangles, voxels and shadows separately. \
-         This can make the whole frame a little slower.",
+         This can make the whole frame a little slower. \
+         On Apple GPUs, time to choose what to draw can count towards the next part.",
     )
     .on_disabled_hover_text(if limited {
         "Turn off Limit GPU time first. Measuring the parts would change what the limit measures."
@@ -117,27 +130,26 @@ fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
         return;
     }
 
-    if timings.incomplete {
+    if timings.incomplete() {
+        let advice = if budget.memory_bytes.is_some() {
+            "Raise or turn off the GPU memory limit, or show fewer copies, to see the parts."
+        } else {
+            "Show fewer copies to see the parts."
+        };
         ui.colored_label(GOLD, "Incomplete: too many steps to time")
-            .on_hover_text(
-                "LODlets draws this scene in many rounds because its draw lists are short. \
-                 Raise the GPU memory limit or show fewer copies to see the parts.",
-            );
+            .on_hover_text(format!(
+                "LODlets draws this scene in many rounds because it doesn't fit in the draw lists. \
+                 {advice}"
+            ));
         return;
     }
 
-    // Estimate Rest by subtracting the three groups from the total GPU time.
-    let recent = |series: &Series| series.recent(timings.now).map(|recent| recent.mean);
-    let parts = timings.parts.each_ref().map(recent);
-    let (Some(whole), [Some(triangles), Some(voxels), Some(shadows)]) =
-        (recent(&timings.gpu), parts)
-    else {
+    let recent = timings.recent(&timings.gpu);
+    let Some(parts) = recent.and_then(|recent| recent.parts) else {
         ui.weak("measuring…");
         return;
     };
-    let rest = (whole - triangles - voxels - shadows).max(0.);
-    let names = PARTS.into_iter().chain(["Rest"]);
-    for (name, value) in names.zip([triangles, voxels, shadows, rest]) {
+    for (name, value) in PARTS.into_iter().zip(parts) {
         ui.weak(name);
         let label = ui.label(ms(value));
         if name == "Rest" {
@@ -146,36 +158,42 @@ fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
     }
 }
 
-fn compare(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View, limited: bool) {
-    let scene = Scene::new(opened, timings.split && !limited, view);
+fn compare(ui: &mut Ui, timings: &mut Timings) {
+    let still = timings.current().is_some();
     if ui
-        .button("Remember")
+        .add_enabled(still, Button::new("Remember"))
         .on_hover_text(
             "Keep the averages of the last second and show the difference to them. \
              Wait a second after changing a setting.",
         )
+        .on_disabled_hover_text("Wait until the camera stands still and no more copies arrive")
         .clicked()
     {
-        timings.remember(settings(view), scene.clone());
+        timings.remember();
     }
-    let (Some(old), Some(new)) = (&timings.remembered, timings.difference(&scene)) else {
+    let Some(old) = &timings.remembered else {
+        return;
+    };
+    let label = settings(&old.scene);
+    let Some(new) = timings.difference() else {
+        ui.weak(format!("Remembered {label}. Measuring…"));
         return;
     };
     ui.strong(format!("{} ({:+.0}%)", change(new.whole), new.percent));
     ui.weak(format!(
-        "{} since {}, which took {}",
+        "{} since {label}, which took {}",
         timings.main().0,
-        old.label,
         ms(old.whole)
     ));
     if new.moved {
         ui.colored_label(GOLD, "The scene changed too")
             .on_hover_text(
-                "The camera, light, copies, model or Split isn't the same as when you chose \
-                 Remember, so the difference isn't only about the settings.",
+                "The difference isn't only about the settings. Something else changed since you \
+                 chose Remember: the model or its bake, the number or layout of the copies, \
+                 the camera, the view mode, the light, the size of the preview, or Split.",
             );
     } else if let Some(parts) = new.parts.filter(|_| ui.available_width() > 330.) {
-        for (name, value) in PARTS.into_iter().zip(parts) {
+        for (name, value) in PARTS.into_iter().zip(parts).take(3) {
             ui.weak(name);
             ui.label(change(value));
         }
@@ -234,17 +252,23 @@ fn differences_show_their_sign_and_name_the_settings() {
     assert_eq!(change(-6.2), "−6.20 ms");
     assert_eq!(change(12.34), "+12.3 ms");
     assert_eq!(change(0.001), "±0.00 ms");
-    let mut view = View {
-        baked: true,
-        ..View::default()
-    };
-    assert_eq!(settings(&view), "Max");
-    view.quality = ViewQuality::LOW;
-    view.crowd.copies = 400;
-    assert_eq!(settings(&view), "Low, 400 copies");
-    view.quality.voxel_size += 1.;
-    view.handoff = HandoffMode::Voxels;
-    assert_eq!(settings(&view), "Custom, voxlets, 400 copies");
+    let mut scene = Scene::default();
+    assert_eq!(settings(&scene), "Original");
+    scene.view.baked = true;
+    assert_eq!(settings(&scene), "Max");
+
+    // The name tells how many copies were there, not how many were asked for.
+    scene.view.quality = ViewQuality::LOW;
+    scene.view.crowd.copies = 10_000;
+    scene.shown = 400;
+    assert_eq!(settings(&scene), "Low, 400 copies");
+    scene.view.quality.voxel_size += 1.;
+    scene.view.handoff = HandoffMode::Voxels;
+    scene.budget.memory_bytes = Some(1 << 30);
+    assert_eq!(
+        settings(&scene),
+        "Custom, voxlets, memory limit, 400 copies"
+    );
 }
 
 #[test]
