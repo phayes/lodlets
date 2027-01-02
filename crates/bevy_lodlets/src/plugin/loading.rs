@@ -292,7 +292,8 @@ pub(super) fn load(
     // Keep data for disabled lighting effects so they can restart quickly.
     // If the list of objects to draw grows later this frame, memory use can
     // exceed the budget until the next frame's check.
-    if memory_limit.is_some_and(|limit| next.needs_unused_lighting(limit)) {
+    let needed = |limit| next.needs_unused_lighting(limit, streaming.upload_bytes);
+    if memory_limit.is_some_and(needed) {
         lights.release_unused();
         next.memory.lighting = lights.memory();
     }

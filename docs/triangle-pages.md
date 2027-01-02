@@ -91,7 +91,7 @@ most 8 MiB and fit the memory budget. The others wait in turn. A page that
 arrives in the part that was already copied is copied again, within the same
 limit. Packing uses one small temporary buffer for all models.
 `resident_bytes` counts the temporary memory until the GPU is done with
-it, so the figure can briefly exceed the budget. New loads wait during that
+it, so the figure can exceed the budget until the move finishes. New loads wait during that
 time instead of dropping other detail. The spare room in the current buffer
 isn't counted. `LodModelStats::streaming` lists the most that existed during
 each update in `triangle_buffer_bytes`, together with totals of moved bytes and how often
