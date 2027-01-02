@@ -60,10 +60,18 @@ fn install(app: &mut App, path: Option<PathBuf>) {
             ..default()
         })
         .insert_resource(studio)
+        .init_resource::<preview::crowd::Progress>()
         .add_systems(Startup, preview::setup)
         .add_systems(
             Update,
-            (work, preview::upload, preview::show, preview::light).chain(),
+            (
+                work,
+                preview::upload,
+                preview::crowd::fill,
+                preview::show,
+                preview::light,
+            )
+                .chain(),
         )
         .add_systems(EguiPrimaryContextPass, ui::draw)
         .init_resource::<bevy_lodlets::LodModelStats>();

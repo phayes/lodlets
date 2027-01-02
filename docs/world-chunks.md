@@ -10,7 +10,7 @@ groups and mixed models. Merging sparse trees can make rays much slower.
 
 In Studio, open **World chunks** in the preview controls. Enable merging
 and turn on the orange debug colour. A single copy of a model will stay
-unchanged. In Bevy, set `LodModelSettings.chunks` to `Some(LodChunks::default())`
+unchanged, so add more under **Copies**. In Bevy, set `LodModelSettings.chunks` to `Some(LodChunks::default())`
 and read `LodModelStats.chunks` in the render world.
 
 For wgpu, retain one `draw::Chunks` per scene and device. Call `update`

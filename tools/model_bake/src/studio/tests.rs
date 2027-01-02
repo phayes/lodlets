@@ -133,6 +133,83 @@ fn only_the_original_pawn_top_uses_transmission() {
 }
 
 #[test]
+fn copies_arrive_in_steps_and_wait_while_frames_are_slow() {
+    use bevy::time::Real;
+    use preview::crowd::{self, Crowd, Member, Progress};
+    let folder = bush("crowd");
+    let mut doc = Document::open(folder.at("bush.glb"), None).unwrap();
+    let recipe = doc.recipe.clone();
+    doc.baked = Some(doc.source.as_ref().unwrap().bake(&recipe).unwrap());
+    let single = preview::placement(&doc);
+    let mut studio = Studio::default();
+    studio.doc = Some(Box::new(doc));
+    studio.bake_id = 1;
+    studio.view.crowd.copies = 1000;
+    let mut app = App::new();
+    app.insert_resource(studio)
+        .init_resource::<Time<Real>>()
+        .init_resource::<Progress>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<bevy_lodlets::LodModelAsset>>()
+        .add_systems(Update, (preview::upload, crowd::fill).chain());
+    let frames = |app: &mut App, count, seconds| {
+        for _ in 0..count {
+            let mut time = app.world_mut().resource_mut::<Time<Real>>();
+            time.update_with_duration(Duration::from_secs_f32(seconds));
+            app.update();
+        }
+        let mut members = app.world_mut().query::<(&Member, &Transform)>();
+        let members = members.iter(app.world()).map(|(m, place)| (m.0, *place));
+        let mut members: Vec<_> = members.collect();
+        members.sort_by_key(|(i, _)| *i);
+        assert!(members.iter().zip(0..).all(|((i, _), n)| *i == n));
+        members
+    };
+
+    // The original is only ever shown once.
+    assert_eq!(frames(&mut app, 3, 0.016).len(), 1);
+    app.world_mut().resource_mut::<Studio>().view.baked = true;
+    let few = frames(&mut app, 1, 0.016);
+    assert_eq!(few.len(), 17);
+    let some = frames(&mut app, 20, 0.5);
+    assert!(some.len() < 100 && app.world().resource::<Progress>().slow());
+    let all = frames(&mut app, 60, 0.016);
+    assert_eq!(all.len(), 1000);
+
+    // Later copies never move earlier ones, and the first one stands where a single model does.
+    assert_eq!(all[..some.len()], some[..]);
+    assert_eq!(all[0].1, single);
+    let studio = app.world().resource::<Studio>();
+    let bounds = studio.doc.as_ref().unwrap().bounds;
+    for (i, place) in &all {
+        let foot = place.transform_point(bounds.0).y;
+        assert!((foot - single.transform_point(bounds.0).y).abs() < 1e-3);
+        assert!((place.scale.x / single.scale.x - 1.).abs() <= 0.15 + 1e-4);
+        assert!(*i < 2 || place.rotation != single.rotation);
+    }
+
+    // The arrangement can change, and comes back exactly as it was.
+    app.world_mut().resource_mut::<Studio>().view.crowd = Crowd {
+        copies: 1000,
+        spacing: 0.5,
+        aligned: true,
+    };
+    let aligned = frames(&mut app, 1, 0.016);
+    assert!(aligned.iter().all(|(_, p)| p.rotation == single.rotation));
+    app.world_mut().resource_mut::<Studio>().view.crowd = Crowd {
+        copies: 5,
+        ..default()
+    };
+    assert_eq!(frames(&mut app, 1, 0.016), all[..5]);
+
+    // Copies leave the recipe and the bake alone.
+    let doc = app.world().resource::<Studio>().doc.as_ref().unwrap();
+    assert!(doc.recipe == recipe && !doc.dirty());
+}
+
+#[test]
 fn edits_and_picking_use_the_imported_geometry() {
     let folder = bush("edit");
     let mut doc = Document::open(folder.at("bush.glb"), None).unwrap();
@@ -487,12 +564,85 @@ fn offscreen() -> (App, Handle<Image>) {
     (app, image)
 }
 
+/// Draws a frame and waits until the GPU is done with it, as a window does after a few frames.
+fn finish_frame(app: &mut App) {
+    app.update();
+    let device = app
+        .world()
+        .resource::<bevy::render::renderer::RenderDevice>();
+    let wait = wgpu::PollType::wait_indefinitely();
+    device.wgpu_device().poll(wait).unwrap();
+}
+
 /// Draws for a second and a half, so that every average covers only these frames.
 fn settle(app: &mut App) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(1500) {
-        app.update();
+        finish_frame(app);
     }
+}
+
+#[test]
+#[ignore = "uses a native GPU and Bevy's render world"]
+fn a_crowd_stays_usable_from_inside_above_and_far_away() {
+    use preview::crowd::{self, Progress};
+    let folder = bush("gpu-crowd");
+    let (mut app, image) = offscreen();
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Open(folder.at("bush.glb")));
+    wait(&mut app);
+    app.world_mut().resource_mut::<Studio>().action = Some(Action::Bake);
+    wait(&mut app);
+    picture(&mut app, &image, "crowd-one");
+    app.world_mut().resource_mut::<Timings>().shown = true;
+
+    // Wait for all copies, or for the scene to get too heavy for more.
+    let fill = |app: &mut App, copies| {
+        app.world_mut().resource_mut::<Studio>().view.crowd.copies = copies;
+        let start = Instant::now();
+        loop {
+            finish_frame(app);
+            let progress = app.world().resource::<Progress>();
+            if progress.shown == copies || start.elapsed() > Duration::from_secs(20) {
+                break;
+            }
+        }
+        settle(app);
+        let (progress, timings) = (
+            app.world().resource::<Progress>(),
+            app.world().resource::<Timings>(),
+        );
+        println!(
+            "{} of {copies} copies, slow: {}, GPU {:?}, frame {:?}",
+            progress.shown,
+            progress.slow(),
+            timings.gpu.recent(timings.now),
+            timings.frame.recent(timings.now)
+        );
+        assert!(progress.shown == copies || progress.slow());
+    };
+    fill(&mut app, 400);
+    picture(&mut app, &image, "crowd-inside");
+    for (name, pitch, spacing) in [
+        ("crowd-far", 0.18, 1.),
+        ("crowd-above", 1.5, 1.),
+        ("crowd-dense", 0.5, 0.3),
+    ] {
+        let studio = &mut *app.world_mut().resource_mut::<Studio>();
+        studio.view.crowd.spacing = spacing;
+        studio.view.pitch = pitch;
+        studio.view.fit(studio.doc.as_ref().unwrap(), false);
+        settle(&mut app);
+        picture(&mut app, &image, name);
+    }
+    app.world_mut().resource_mut::<Studio>().view.crowd.spacing = 1.;
+    fill(&mut app, crowd::MOST);
+    let studio = &mut *app.world_mut().resource_mut::<Studio>();
+    studio.view.pitch = 0.3;
+    studio.view.fit(studio.doc.as_ref().unwrap(), false);
+    settle(&mut app);
+    picture(&mut app, &image, "crowd-most");
+    let stats = app.world().resource::<bevy_lodlets::LodModelStats>();
+    assert!(stats.failed == 0 && stats.missed == 0, "{stats:?}");
 }
 
 #[test]

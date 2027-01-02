@@ -140,6 +140,21 @@ slow itself down to save power when it has little to do. Small differences in a 
 from that. To publish numbers, use the
 [benchmarking rules](../.claude/skills/benchmarking/SKILL.md) instead.
 
+#### Fill the scene with copies
+
+Settings matter most in a busy scene. In **Baked**, open **Copies** on the left and raise
+**Copies**, up to 10,000. They are only for viewing. The recipe and the exported file stay the same.
+
+- **Spacing** is the distance between neighbours in widths of the model. Below 1× they overlap,
+  which is the hardest case for voxels.
+- Copies turn at random and vary in size by up to 15%. **Line up** makes them all alike. The
+  arrangement is always the same, so you can compare two settings, and adding copies never moves the
+  ones that are there.
+- **F** shows the whole crowd, and **W A S D** moves through it. Drag to look from above.
+
+Studio adds copies in small steps. It stops while frames take longer than 100 ms and carries on when
+you choose cheaper settings or look at a smaller part.
+
 #### Change the detail
 
 **Pixel thresholds** shows **Camera** and **Shadows** together.

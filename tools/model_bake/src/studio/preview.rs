@@ -4,7 +4,7 @@ use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     asset::RenderAssetUsages,
     camera::{Hdr, RenderTarget},
-    light::{CascadeShadowConfigBuilder, Skybox},
+    light::{CascadeShadowConfig, Skybox},
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceTransmission, wireframe::WireframeConfig},
     prelude::*,
 };
@@ -15,7 +15,9 @@ use bevy_lodlets::{
 use lodlets::{HandoffMode, ViewQuality};
 use std::collections::HashMap;
 
+pub mod crowd;
 mod geometry;
+use crowd::{Crowd, Member};
 
 #[derive(PartialEq, Eq, Debug, Default, Clone, Copy)]
 pub enum Mode {
@@ -47,6 +49,7 @@ pub struct View {
     pub detail: f32,
     pub selected: Option<usize>,
     pub isolate: bool,
+    pub crowd: Crowd,
 }
 
 impl Default for View {
@@ -71,6 +74,7 @@ impl Default for View {
             detail: 1.,
             selected: None,
             isolate: false,
+            crowd: Crowd::default(),
         }
     }
 }
@@ -83,6 +87,8 @@ pub fn placement(doc: &Document) -> Transform {
 }
 
 const TAN_HALF_FOV: f32 = 0.41421357;
+/// Nothing beyond this distance is drawn, unless the crowd reaches further.
+const FAR: f32 = 5000.;
 
 impl View {
     pub fn shadows_enabled(&self) -> bool {
@@ -99,6 +105,23 @@ impl View {
             .with_rotation(rotation)
     }
 
+    /// How far the copies in view extend from the first one. Zero if there is only one model.
+    pub fn reach(&self, doc: &Document) -> f32 {
+        if self.baked {
+            self.crowd.reach(doc)
+        } else {
+            0.
+        }
+    }
+
+    /// Moves over the ground for this many seconds, faster when zoomed out. Pass -1, 0 or 1 for
+    /// each direction, as seen by the camera.
+    pub fn walk(&mut self, right: f32, forward: f32, seconds: f32) {
+        let way = Vec3::new(right, 0., -forward).normalize_or_zero();
+        let speed = self.radius.max(2.);
+        self.target += Quat::from_rotation_y(self.yaw) * way * (speed * seconds);
+    }
+
     pub fn group(&self, doc: &Document) -> Option<usize> {
         doc.parts.membership.get(self.selected?).copied()
     }
@@ -110,6 +133,7 @@ impl View {
                 .is_none_or(|g| doc.parts.membership[id] == g)
     }
 
+    /// Frames the selected group if `selection` is set, or else everything in view.
     pub fn fit(&mut self, doc: &Document, selection: bool) {
         let group = self.group(doc).filter(|_| selection);
         let (lo, hi) = group
@@ -117,7 +141,13 @@ impl View {
             .unwrap_or(doc.bounds);
         let root = placement(doc);
         self.target = root.transform_point((lo + hi) * 0.5);
-        let ext = (hi - lo) * root.scale * 0.5;
+        let mut ext = (hi - lo) * root.scale * 0.5;
+        let reach = self.reach(doc);
+        if group.is_none() && reach > 0. {
+            // The crowd is a square, and its reach goes to a corner.
+            ext.x = reach / std::f32::consts::SQRT_2;
+            ext.z = ext.x;
+        }
         let inverse = self.rotation().inverse();
         let mut distance: f32 = 0.01;
         for x in [-ext.x, ext.x] {
@@ -155,7 +185,8 @@ impl View {
             let zoom = response
                 .ctx
                 .input(|i| i.zoom_delta() * (i.smooth_scroll_delta.y * 0.003).exp());
-            self.radius = (self.radius / zoom).clamp(0.005, 2000.);
+            let most = (6. * self.reach(doc)).max(2000.);
+            self.radius = (self.radius / zoom).clamp(0.005, most);
         }
         if response.double_clicked() {
             self.fit(doc, false);
@@ -223,21 +254,12 @@ pub fn setup(
         ScreenSpaceTransmission::default(),
         Projection::Perspective(PerspectiveProjection {
             near: 0.001,
-            far: 5000.,
+            far: FAR,
             fov: std::f32::consts::FRAC_PI_4,
             ..default()
         }),
     ));
-    commands.spawn((
-        DirectionalLight::default(),
-        CascadeShadowConfigBuilder {
-            num_cascades: 2,
-            first_cascade_far_bound: 12.,
-            maximum_distance: 72.,
-            ..default()
-        }
-        .build(),
-    ));
+    commands.spawn((DirectionalLight::default(), crowd::shadows(0., 0.)));
     commands.spawn((
         Floor,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
@@ -356,7 +378,7 @@ pub fn upload(
         if let Some(baked) = &doc.baked {
             let mut model = LodModel::new(models.add(baked.asset.clone()));
             model.seed = Some(0);
-            commands.spawn((model, placement(doc)));
+            commands.spawn((Member(0), model, placement(doc)));
         }
     }
 }
@@ -485,8 +507,15 @@ pub fn light(
     (studio, canvas): (Res<Studio>, Res<Canvas>),
     mut commands: Commands,
     mut previous: Local<Option<(u64, View)>>,
-    camera: Single<(Entity, &mut Transform, &mut Camera), With<Camera3d>>,
-    sun: Single<(&mut DirectionalLight, &mut Transform), Without<Camera3d>>,
+    camera: Single<(Entity, &mut Transform, &mut Camera, &mut Projection), With<Camera3d>>,
+    sun: Single<
+        (
+            &mut DirectionalLight,
+            &mut Transform,
+            &mut CascadeShadowConfig,
+        ),
+        Without<Camera3d>,
+    >,
     floor: Ground,
     mut ambient: ResMut<GlobalAmbientLight>,
 ) {
@@ -501,10 +530,19 @@ pub fn light(
         return;
     }
     let was = previous.replace((studio.opened, v.clone())).map(|(_, v)| v);
-    let (entity, mut eye, mut camera) = camera.into_inner();
+    let (entity, mut eye, mut camera, mut projection) = camera.into_inner();
     *eye = v.camera();
+    // Draw everything up to the far side of the crowd.
+    let (distance, reach) = (eye.translation.length(), v.reach(doc));
+    if let Projection::Perspective(lens) = &mut *projection {
+        lens.far = FAR.max(distance + 2. * reach);
+    }
     let natural = v.mode == Mode::Default;
-    let (mut light, mut direction) = sun.into_inner();
+    let (mut light, mut direction, mut shadows) = sun.into_inner();
+    let wanted = crowd::shadows(distance, reach);
+    if shadows.bounds != wanted.bounds {
+        *shadows = wanted;
+    }
     light.illuminance = if natural { 12500. } else { 4500. } * v.light;
     light.shadow_maps_enabled = v.shadows_enabled();
     light.color = if natural {
@@ -523,6 +561,7 @@ pub fn light(
     };
     let (mut ground, mut vis) = floor.into_inner();
     ground.translation.y = placement(doc).transform_point(doc.bounds.0).y - 0.003;
+    ground.scale = Vec3::splat(1. + 4. * reach / 130.);
     *vis = if v.ground && natural {
         Visibility::Visible
     } else {
@@ -537,12 +576,13 @@ pub fn light(
     let mut cam = commands.entity(entity);
     if natural {
         // Keep the model crisp even when zoomed out. Fade the ground into
-        // the same cool horizon as the sky beyond the model.
+        // the same cool horizon as the sky beyond the model and its copies.
+        let start = v.radius + 2. + 2. * reach;
         cam.insert(DistanceFog {
             color: Color::linear_rgb(1.5, 1.8, 2.),
             falloff: FogFalloff::Linear {
-                start: v.radius + 2.,
-                end: v.radius + 27.,
+                start,
+                end: start + 25. + reach,
             },
             ..default()
         });

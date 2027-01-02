@@ -8,7 +8,10 @@ use super::{
     Action, Studio,
     document::{self, Document},
     parts,
-    preview::{Canvas, Mode, View},
+    preview::{
+        Canvas, Mode, View,
+        crowd::{self, Crowd},
+    },
 };
 use bevy::prelude::{Assets, Image as BevyImage, Local, Res, ResMut, Single, Time, With};
 use bevy_egui::{EguiContext, PrimaryEguiContext, egui::*};
@@ -405,7 +408,7 @@ fn canvas(
     ui.horizontal(|ui| {
         if ui
             .button("Fit")
-            .on_hover_text("Frame the whole model  ·  F")
+            .on_hover_text("Frame everything in view  ·  F")
             .clicked()
         {
             view.fit(doc, false);
@@ -634,6 +637,12 @@ fn shortcuts(ctx: &Context, studio: &mut Studio) {
     if pressed(Key::Space) {
         v.spin ^= true;
     }
+    if v.reach(doc) > 0. {
+        let held = |key| f32::from(u8::from(ctx.input(|i| i.key_down(key))));
+        let right = held(Key::D) - held(Key::A);
+        let forward = held(Key::W) - held(Key::S);
+        v.walk(right, forward, ctx.input(|i| i.stable_dt));
+    }
     if pressed(Key::Escape) {
         v.selected = None;
         v.isolate = false;
@@ -651,10 +660,11 @@ fn shortcuts(ctx: &Context, studio: &mut Studio) {
 }
 
 pub fn draw(
-    (mut settings, stats, mut timings): (
+    (mut settings, stats, mut timings, progress): (
         ResMut<bevy_lodlets::LodModelSettings>,
         Res<bevy_lodlets::LodModelStats>,
         ResMut<Timings>,
+        Res<crowd::Progress>,
     ),
     mut context: Single<&mut EguiContext, With<PrimaryEguiContext>>,
     mut studio: ResMut<Studio>,
@@ -733,6 +743,10 @@ pub fn draw(
             .show(&mut root, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
                     left(ui, studio);
+                    let doc = studio.doc.as_ref();
+                    if studio.view.baked && doc.is_some_and(|d| d.baked.is_some()) {
+                        ui.collapsing("Copies", |ui| copies(ui, &mut studio.view.crowd, &progress));
+                    }
                     ui.collapsing("Rendering budgets", |ui| {
                         budgets(ui, &mut settings.budget, &stats)
                     });
@@ -755,7 +769,7 @@ pub fn draw(
                                 t.ready,
                                 t.bytes as f64 / 1048576.
                             ));
-                            ui.label("Needs several static copies with whole-model voxels.");
+                            ui.label("Needs several copies with whole-model voxels.");
                         } else {
                             settings.chunks = None;
                         }
@@ -788,6 +802,40 @@ pub fn draw(
             )
         });
     recipe::modal(ctx, studio);
+}
+
+fn copies(ui: &mut Ui, crowd: &mut Crowd, progress: &crowd::Progress) {
+    ui.spacing_mut().slider_width = (ui.available_width() - 130.).clamp(44., 134.);
+    ui.add(
+        Slider::new(&mut crowd.copies, 1..=crowd::MOST)
+            .logarithmic(true)
+            .text("Copies"),
+    )
+    .on_hover_text("Only for viewing. The recipe and the exported file stay the same.");
+    ui.add_enabled_ui(crowd.copies > 1, |ui| {
+        ui.add(
+            Slider::new(&mut crowd.spacing, 0.2..=4.)
+                .logarithmic(true)
+                .max_decimals(2)
+                .suffix("×")
+                .text("Spacing"),
+        )
+        .on_hover_text("Distance between copies in widths of the model. They overlap below 1×.");
+        ui.checkbox(&mut crowd.aligned, "Line up")
+            .on_hover_text("Give all copies the same size and direction");
+    });
+    if progress.shown < crowd.copies {
+        ui.label(format!("Showing {} copies so far", progress.shown));
+        if progress.slow() {
+            ui.weak(format!(
+                "The rest wait until frames take less than {:.0} ms.",
+                crowd::SLOWEST * 1e3
+            ));
+        }
+    }
+    if crowd.copies > 1 {
+        ui.weak("W A S D moves through the copies. F shows all of them.");
+    }
 }
 
 fn budgets(ui: &mut Ui, budget: &mut bevy_lodlets::LodBudget, stats: &bevy_lodlets::LodModelStats) {
