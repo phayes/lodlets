@@ -1357,7 +1357,7 @@ impl Renderer {
             bindings,
         };
         if let Some(meshlets) = meshlets {
-            // Mark the end of each step when the next one starts.
+            // Mark each switch between meshlet selection, camera drawing and shadow drawing.
             let step = Cell::new("choose meshlets");
             meshlets.record(
                 (device, &pipelines.meshlets),

@@ -133,7 +133,8 @@ Nothing is measured while the timings are hidden.
 **Split** divides the GPU time of the baked model into triangles, voxels, shadows and the rest.
 On Apple GPUs, measuring the parts makes each one wait for the one before, so the whole frame can
 take a little longer. Studio pauses the split while **Limit GPU time** is on, because the extra work
-would count towards the limit.
+would count towards the limit. If a frame has too many steps to time them all, Studio says
+that the split is incomplete and hides its times. The GPU total above it is still right.
 
 To compare two settings, wait a second and choose **Remember**. Then change the setting, for example
 from **Max** to **Low**. Studio shows the difference with its sign, such as “−6.20 ms (−51%)”. Keep

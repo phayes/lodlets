@@ -168,17 +168,19 @@ fn copies_arrive_in_steps_and_wait_while_frames_are_slow() {
         members
     };
 
-    // The original is only ever shown once.
+    // A copy count applies only to the baked preview.
     assert_eq!(frames(&mut app, 3, 0.016).len(), 1);
     app.world_mut().resource_mut::<Studio>().view.baked = true;
-    let few = frames(&mut app, 1, 0.016);
-    assert_eq!(few.len(), 17);
-    let some = frames(&mut app, 20, 0.5);
-    assert!(some.len() < 100 && app.world().resource::<Progress>().slow());
+    assert_eq!(frames(&mut app, 1, 0.016).len(), 2);
+    let some = frames(&mut app, 30, 0.016);
+    // A single slow frame is enough to stop, and it stays that way while they are slow.
+    assert_eq!(frames(&mut app, 1, 0.3).len(), some.len());
+    assert!(app.world().resource::<Progress>().slow());
+    assert_eq!(frames(&mut app, 20, 0.3).len(), some.len());
     let all = frames(&mut app, 60, 0.016);
     assert_eq!(all.len(), 1000);
 
-    // Later copies never move earlier ones, and the first one stands where a single model does.
+    // Growing the crowd preserves every placement, including the original centre position.
     assert_eq!(all[..some.len()], some[..]);
     assert_eq!(all[0].1, single);
     let studio = app.world().resource::<Studio>();
@@ -190,7 +192,7 @@ fn copies_arrive_in_steps_and_wait_while_frames_are_slow() {
         assert!(*i < 2 || place.rotation != single.rotation);
     }
 
-    // The arrangement can change, and comes back exactly as it was.
+    // Restoring the default layout should reproduce the first five placements.
     app.world_mut().resource_mut::<Studio>().view.crowd = Crowd {
         copies: 1000,
         spacing: 0.5,
@@ -204,7 +206,7 @@ fn copies_arrive_in_steps_and_wait_while_frames_are_slow() {
     };
     assert_eq!(frames(&mut app, 1, 0.016), all[..5]);
 
-    // Copies leave the recipe and the bake alone.
+    // Changing the preview layout should leave the bake up to date.
     let doc = app.world().resource::<Studio>().doc.as_ref().unwrap();
     assert!(doc.recipe == recipe && !doc.dirty());
 }
@@ -529,7 +531,7 @@ fn compare_representations(app: &mut App, image: &Handle<Image>) {
     app.world_mut().resource_mut::<Studio>().view = original;
 }
 
-/// Starts Studio without a window. Returns the image that it draws to instead.
+/// Start Studio without a window and return the app and its preview image handle.
 fn offscreen() -> (App, Handle<Image>) {
     let mut app = App::new();
     app.add_plugins(
@@ -564,7 +566,7 @@ fn offscreen() -> (App, Handle<Image>) {
     (app, image)
 }
 
-/// Draws a frame and waits until the GPU is done with it, as a window does after a few frames.
+/// Draw one frame and wait for GPU completion. Panics if polling fails.
 fn finish_frame(app: &mut App) {
     app.update();
     let device = app
@@ -574,7 +576,7 @@ fn finish_frame(app: &mut App) {
     device.wgpu_device().poll(wait).unwrap();
 }
 
-/// Draws for a second and a half, so that every average covers only these frames.
+/// Draw for at least 1.5 seconds to let old samples leave the one-second average.
 fn settle(app: &mut App) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(1500) {
@@ -595,7 +597,7 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
     picture(&mut app, &image, "crowd-one");
     app.world_mut().resource_mut::<Timings>().shown = true;
 
-    // Wait for all copies, or for the scene to get too heavy for more.
+    // Allow up to 20 seconds for copies to appear before letting the timings settle.
     let fill = |app: &mut App, copies| {
         app.world_mut().resource_mut::<Studio>().view.crowd.copies = copies;
         let start = Instant::now();
@@ -635,7 +637,7 @@ fn a_crowd_stays_usable_from_inside_above_and_far_away() {
         picture(&mut app, &image, name);
     }
 
-    // Remember the best quality, then see what the lowest one saves.
+    // Compare Low against the saved Max average from the same viewpoint.
     {
         let studio = app.world().resource::<Studio>();
         let scene = timings::Scene::new(studio.opened, false, &studio.view);
@@ -671,7 +673,7 @@ fn timings_measure_the_preview_only_while_shown() {
     wait(&mut app);
     picture(&mut app, &image, "timings-hidden");
 
-    // Hidden times cost nothing, because there are no timers.
+    // Check that opening and closing Timings adds and removes the step timers.
     let timed = |app: &App| {
         let render = app.sub_app(bevy::render::RenderApp).world();
         render.contains_resource::<bevy_lodlets::StepTimes>()
@@ -697,7 +699,7 @@ fn timings_measure_the_preview_only_while_shown() {
     assert!(timings.parts[0].recent(now).is_none());
     picture(&mut app, &image, "timings");
 
-    // The parts fit into the whole frame.
+    // Allow the three GPU averages together to exceed the total by at most 5%.
     app.world_mut().resource_mut::<Timings>().split = true;
     settle(&mut app);
     let timings = app.world().resource::<Timings>();
@@ -708,7 +710,7 @@ fn timings_measure_the_preview_only_while_shown() {
     assert!(parts[0] > 0. && parts.iter().sum::<f32>() <= 1.05 * recent(&timings.gpu));
     picture(&mut app, &image, "timings-split");
 
-    // A time budget pauses the split, so that it measures the same work as before.
+    // A GPU time limit should suspend Split and clear the previous breakdown.
     let mut settings = app
         .world_mut()
         .resource_mut::<bevy_lodlets::LodModelSettings>();

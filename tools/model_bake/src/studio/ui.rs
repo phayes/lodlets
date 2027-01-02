@@ -26,7 +26,7 @@ const MINT: Color32 = Color32::from_rgb(159, 231, 176);
 const HIGHLIGHT: Color32 = Color32::from_rgb(46, 75, 65);
 const GOLD: Color32 = Color32::from_rgb(247, 191, 111);
 
-/// The quality presets and their names.
+/// Quality choices shown in the preview and used to label saved timings.
 const PRESETS: [(&str, ViewQuality); 4] = [
     ("Max", ViewQuality::MAX),
     ("High", ViewQuality::HIGH),

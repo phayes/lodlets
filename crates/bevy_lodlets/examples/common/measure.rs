@@ -48,7 +48,7 @@ pub struct Timer {
 #[derive(Clone)]
 struct Steps {
     times: StepTimes,
-    /// The GPU times of the last frame.
+    /// Latest GPU step report, if available, for [`Timer::steps`] to collect.
     report: Arc<Mutex<Option<StepReport>>>,
 }
 fn buffer(d: &w::Device, size: u64, usage: U) -> w::Buffer {
@@ -197,6 +197,10 @@ impl Timer {
         let Some(mut report) = own.report.lock().unwrap().take() else {
             return Ok(vec![]);
         };
+        ensure!(
+            report.is_complete(),
+            "too many steps to time in one frame. Use longer draw lists or a larger memory budget"
+        );
         d.poll(w::PollType::wait_indefinitely())?;
         Context::context(report.take(period)?, "the steps never arrived")
     }

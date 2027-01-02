@@ -87,7 +87,7 @@ pub fn placement(doc: &Document) -> Transform {
 }
 
 const TAN_HALF_FOV: f32 = 0.41421357;
-/// Nothing beyond this distance is drawn, unless the crowd reaches further.
+/// Minimum distance to the camera's far clipping plane, in world units.
 const FAR: f32 = 5000.;
 
 impl View {
@@ -105,7 +105,8 @@ impl View {
             .with_rotation(rotation)
     }
 
-    /// How far the copies in view extend from the first one. Zero if there is only one model.
+    /// Horizontal radius reserved for the requested copies, in world units. Returns zero
+    /// for the original model or a single baked copy.
     pub fn reach(&self, doc: &Document) -> f32 {
         if self.baked {
             self.crowd.reach(doc)
@@ -114,8 +115,8 @@ impl View {
         }
     }
 
-    /// Moves over the ground for this many seconds, faster when zoomed out. Pass -1, 0 or 1 for
-    /// each direction, as seen by the camera.
+    /// Move along the ground relative to the camera for `seconds`. Use −1, 0 or 1 for each
+    /// direction. Movement speeds up as you zoom out.
     pub fn walk(&mut self, right: f32, forward: f32, seconds: f32) {
         let way = Vec3::new(right, 0., -forward).normalize_or_zero();
         let speed = self.radius.max(2.);
@@ -133,7 +134,7 @@ impl View {
                 .is_none_or(|g| doc.parts.membership[id] == g)
     }
 
-    /// Frames the selected group if `selection` is set, or else everything in view.
+    /// Frame the model and its copies. Set `selection` to focus on a selected group if available.
     pub fn fit(&mut self, doc: &Document, selection: bool) {
         let group = self.group(doc).filter(|_| selection);
         let (lo, hi) = group
@@ -144,9 +145,11 @@ impl View {
         let mut ext = (hi - lo) * root.scale * 0.5;
         let reach = self.reach(doc);
         if group.is_none() && reach > 0. {
-            // The crowd is a square, and its reach goes to a corner.
+            // Convert the centre-to-corner distance to half the grid's width.
             ext.x = reach / std::f32::consts::SQRT_2;
             ext.z = ext.x;
+            // The largest copies rise above the centre model.
+            ext.y *= 1. + 2. * crowd::VARIATION;
         }
         let inverse = self.rotation().inverse();
         let mut distance: f32 = 0.01;
@@ -532,7 +535,7 @@ pub fn light(
     let was = previous.replace((studio.opened, v.clone())).map(|(_, v)| v);
     let (entity, mut eye, mut camera, mut projection) = camera.into_inner();
     *eye = v.camera();
-    // Draw everything up to the far side of the crowd.
+    // Extend the camera range as the camera moves away from the crowd.
     let (distance, reach) = (eye.translation.length(), v.reach(doc));
     if let Projection::Perspective(lens) = &mut *projection {
         lens.far = FAR.max(distance + 2. * reach);
@@ -575,9 +578,13 @@ pub fn light(
     camera.clear_color = ClearColorConfig::Custom(plain);
     let mut cam = commands.entity(entity);
     if natural {
-        // Keep the model crisp even when zoomed out. Fade the ground into
-        // the same cool horizon as the sky beyond the model and its copies.
-        let start = v.radius + 2. + 2. * reach;
+        // Start the ground fog behind the farthest copy, wherever the camera is.
+        let clear = if reach > 0. {
+            distance + reach
+        } else {
+            v.radius
+        };
+        let start = clear + 2.;
         cam.insert(DistanceFog {
             color: Color::linear_rgb(1.5, 1.8, 2.),
             falloff: FogFalloff::Linear {

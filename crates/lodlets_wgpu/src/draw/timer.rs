@@ -1,23 +1,22 @@
-//! Measures GPU time between two points in a frame without waiting for the GPU.
+//! Time GPU work in a frame and read the result later without pausing drawing.
 use crate::readback::Readback;
 use anyhow::{Result, ensure};
 use std::sync::OnceLock;
 use wgpu as w;
 
-/// The work that must finish before the GPU writes a timestamp. Pass a 2D view of a texture
-/// which that work draws to. The texture needs `TEXTURE_BINDING` usage.
+/// Choose a texture written by the work you want the GPU to finish before marking the time.
+/// Pass a single-sample 2D view of a texture created with `TEXTURE_BINDING`.
 #[derive(Clone, Copy, Debug)]
 pub enum After<'a> {
-    /// A depth texture, viewed with only its depth aspect.
+    /// Use a depth-only view of a depth texture.
     Depth(&'a w::TextureView),
-    /// A colour texture with unsigned integer channels, such as a G-buffer.
+    /// Use a colour texture whose channels store unsigned integers.
     Integers(&'a w::TextureView),
-    /// A colour texture with float channels, such as an HDR image.
+    /// Use a colour texture read as floating-point values, such as an HDR image.
     Color(&'a w::TextureView),
 }
 
-/// Writes GPU timestamps between passes. It needs only `TIMESTAMP_QUERY`, so it also works on
-/// Apple GPUs, which can't write timestamps directly into an encoder.
+/// Marks time between drawing passes, even on GPUs that can only record times inside a pass.
 pub struct Stamp {
     depth: w::ComputePipeline,
     integers: OnceLock<w::ComputePipeline>,
@@ -26,7 +25,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// Use the same device for every call.
+    /// Use a device with `TIMESTAMP_QUERY` enabled. Pass the same device to each write.
     pub fn new(device: &w::Device) -> Self {
         Self {
             depth: pipeline(device, "texture_depth_2d", ""),
@@ -41,8 +40,9 @@ impl Stamp {
         }
     }
 
-    /// Records a tiny compute pass that runs once the `after` work is done. Writes the times when
-    /// the pass starts and ends to the given `rows` of `queries`. At least one row is required.
+    /// Record a short pass that reads `after`. The two `rows` select where to write its start
+    /// and end times in the timestamp query set. Supply at least one index. If you supply both,
+    /// use distinct indices within the set.
     pub fn write(
         &self,
         device: &w::Device,
@@ -116,9 +116,9 @@ fn pipeline(d: &w::Device, kind: &str, channel: &str) -> w::ComputePipeline {
     })
 }
 
-/// Measures the GPU time of an interval in each frame. Call [`begin`](Self::begin) and
-/// [`end`](Self::end) on the same encoder, or on encoders submitted in that order. A timer can
-/// measure several intervals in a frame, as long as they don't overlap.
+/// Measures GPU work between [`begin`](Self::begin) and [`end`](Self::end). Use one command
+/// encoder or submit the two in that order. You can reuse the timer for several intervals
+/// per frame as long as they don't overlap.
 pub struct GpuTimer {
     queries: w::QuerySet,
     resolve: w::Buffer,
@@ -126,7 +126,7 @@ pub struct GpuTimer {
 }
 
 impl GpuTimer {
-    /// Returns `None` if the device lacks `TIMESTAMP_QUERY`.
+    /// Create a timer, or return `None` if `TIMESTAMP_QUERY` isn't enabled on this device.
     pub fn new(device: &w::Device) -> Option<Self> {
         if !device.features().contains(w::Features::TIMESTAMP_QUERY) {
             return None;
@@ -148,15 +148,15 @@ impl GpuTimer {
         })
     }
 
-    /// Starts an interval once the `after` work is done.
+    /// Start timing with a pass that reads `after`. Record the work to measure next.
     pub fn begin(&self, device: &w::Device, encoder: &mut w::CommandEncoder, after: After) {
         let rows = [Some(0), Some(1)];
         self.stamp
             .write(device, encoder, &self.queries, after, rows);
     }
 
-    /// Ends the interval once the `after` work is done. Submit the encoder, then ask the
-    /// returned value for the time on later frames.
+    /// Stop timing after the GPU reads `after`. Submit the encoder, then check
+    /// [`Elapsed::take`] on later frames.
     pub fn end(
         &self,
         device: &w::Device,
@@ -171,14 +171,15 @@ impl GpuTimer {
     }
 }
 
-/// A GPU time that is still on its way to the CPU.
+/// A pending GPU measurement. Both timing passes count towards the elapsed time.
 pub struct Elapsed(Readback);
 
 impl Elapsed {
-    /// Returns the time in milliseconds, or `None` while it isn't there yet. Pass
-    /// [`wgpu::Queue::get_timestamp_period`]. Keep polling the device between calls.
+    /// Pass the nanoseconds per tick from [`wgpu::Queue::get_timestamp_period`]. Returns
+    /// milliseconds, or `Ok(None)` while the result is pending. Poll the device between calls.
     ///
-    /// Returns an error if the GPU reported no valid time, or if you already took it.
+    /// Returns an error if the readback fails, the result was already taken, the first
+    /// timestamp is zero or the last timestamp is no later than the first.
     pub fn take(&mut self, period: f32) -> Result<Option<f32>> {
         let Some(ts) = self.0.take::<u64>()? else {
             return Ok(None);

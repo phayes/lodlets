@@ -1,4 +1,4 @@
-//! Copies of the baked model, for looking at a busy scene. They never change the recipe or the file.
+//! Preview many copies of a baked model without changing the recipe or saved file.
 use super::{Document, Studio, placement};
 use bevy::{
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
@@ -7,20 +7,20 @@ use bevy::{
 };
 use bevy_lodlets::LodModel;
 
-/// The most copies to offer.
+/// Maximum copy count in the preview controls, including the centre model.
 pub const MOST: u32 = 10_000;
-/// Stop adding copies while frames take longer than this many seconds.
+/// Pause new copies when the smoothed frame duration exceeds 100 ms (0.1 seconds).
 pub const SLOWEST: f32 = 0.1;
-/// Copies are between this much smaller and larger than the model.
-const VARIATION: f32 = 0.15;
+/// Unaligned copies can vary in size by up to 15% in either direction.
+pub const VARIATION: f32 = 0.15;
 
-/// How many copies to show and how to arrange them.
+/// Requested copy count and layout for the baked preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crowd {
     pub copies: u32,
-    /// Distance between neighbours in widths of the model. They overlap below 1.
+    /// Grid spacing as a multiple of the model's larger horizontal dimension. Copies may overlap.
     pub spacing: f32,
-    /// Give all copies the same size and direction.
+    /// Keep every copy at the centre model's size and orientation.
     pub aligned: bool,
 }
 
@@ -34,8 +34,8 @@ impl Default for Crowd {
     }
 }
 
-/// Finds a place on a square grid. Places wind around the first one, which is at zero, so more
-/// copies never move the others.
+/// Place copy `i` on a square spiral starting at the centre. Adding copies leaves existing
+/// positions unchanged.
 fn cell(i: u32) -> IVec2 {
     if i == 0 {
         return IVec2::ZERO;
@@ -52,12 +52,12 @@ fn cell(i: u32) -> IVec2 {
     }
 }
 
-/// Counts the rings around the first copy that this many copies need.
+/// Count the square rings needed around the centre, including a partially filled outer ring.
 fn ring(copies: u32) -> u32 {
     (((copies as f32).sqrt() - 1.) / 2.).ceil() as u32
 }
 
-/// Returns a number from 0 to 1 that looks random but is always the same for these arguments.
+/// Give each copy a repeatable value in `[0, 1)` for a given `salt`.
 fn random(i: u32, salt: u32) -> f32 {
     let mut x = i.wrapping_mul(0x9e37_79b9) ^ salt.wrapping_mul(0x85eb_ca6b);
     for _ in 0..2 {
@@ -67,13 +67,13 @@ fn random(i: u32, salt: u32) -> f32 {
 }
 
 impl Crowd {
-    /// World units from one copy to the next.
+    /// Distance between adjacent grid centres in world units, using a base width of at least 0.05.
     fn step(&self, doc: &Document) -> f32 {
         self.spacing * size(doc).xz().max_element().max(0.05)
     }
 
-    /// Where to put copy `i`. The first copy stands where a single model does. All of them stand
-    /// on the same ground.
+    /// Position, turn and scale copy `i` around its base so it stays on the ground.
+    /// Copy zero keeps the single model's placement.
     pub fn place(&self, i: u32, doc: &Document) -> Transform {
         let model = placement(doc);
         if i == 0 {
@@ -93,8 +93,8 @@ impl Crowd {
         copy * Transform::from_xyz(0., -ground, 0.) * model
     }
 
-    /// Distance from the first copy to the far corner of the crowd, in world units. Zero for a
-    /// single copy.
+    /// Estimate the horizontal radius in world units for the full requested layout, allowing
+    /// for rotation and size variation. Returns zero for one copy or fewer.
     pub fn reach(&self, doc: &Document) -> f32 {
         if self.copies <= 1 {
             return 0.;
@@ -104,13 +104,13 @@ impl Crowd {
     }
 }
 
-/// Size of a single model in world units.
+/// Width, height and depth of the centre model in preview world units.
 pub fn size(doc: &Document) -> Vec3 {
     (doc.bounds.1 - doc.bounds.0) * placement(doc).scale
 }
 
-/// Spreads the shadow maps over a crowd that `reach`es this far, for a camera at this distance
-/// from its centre. Pass a reach of zero for a single model.
+/// Set shadow ranges using the camera's distance from the origin and the crowd's horizontal
+/// radius, both in world units. Pass zero for `reach` to keep the single model's ranges.
 pub fn shadows(distance: f32, reach: f32) -> CascadeShadowConfig {
     let (near, far) = (distance - reach, distance + reach);
     let mut shadows = CascadeShadowConfigBuilder {
@@ -120,8 +120,7 @@ pub fn shadows(distance: f32, reach: f32) -> CascadeShadowConfig {
         ..default()
     };
     if reach > 0. {
-        // Double the distances instead of following every small move, which would draw all
-        // stored shadows again.
+        // Change shadow ranges at powers of two so small camera moves can reuse stored shadows.
         let double = |x: f32| x.log2().floor().exp2() * 2.;
         let first = if near > 12. { double(near) } else { 12. };
         shadows.num_cascades = 4;
@@ -131,27 +130,27 @@ pub fn shadows(distance: f32, reach: f32) -> CascadeShadowConfig {
     shadows.build()
 }
 
-/// The number of a copy. They always count up from zero without gaps.
+/// Zero-based copy number, starting with the centre model.
 #[derive(Component)]
 pub struct Member(pub u32);
 
-/// How much of the crowd is there.
+/// Current copy count and frame pace as Studio fills the preview.
 #[derive(Resource, Default)]
 pub struct Progress {
     pub shown: u32,
-    /// Seconds per frame, smoothed so that one slow frame doesn't count as a heavy scene.
+    /// Seconds per frame. Rises at once after a slow frame and then falls by 30% per frame at most.
     pace: f32,
     arranged: Option<(u64, Crowd)>,
 }
 
 impl Progress {
-    /// Whether frames take too long to add more copies.
+    /// Returns whether frames have recently taken longer than 100 ms.
     pub fn slow(&self) -> bool {
         self.pace > SLOWEST
     }
 }
 
-/// Adds copies in small steps, as long as frames stay fast enough. Removes extra ones at once.
+/// Add copies in batches while the preview is responsive. Remove surplus copies in one update.
 pub fn fill(
     studio: Res<Studio>,
     mut commands: Commands,
@@ -160,7 +159,7 @@ pub fn fill(
     time: Res<Time<Real>>,
 ) {
     let progress = &mut *progress;
-    progress.pace += 0.3 * (time.delta_secs() - progress.pace);
+    progress.pace = time.delta_secs().max(0.7 * progress.pace);
     progress.shown = members.iter().len() as u32;
     let Some(doc) = studio.doc.as_ref().filter(|_| studio.view.baked) else {
         return;
@@ -170,7 +169,7 @@ pub fn fill(
     };
     let crowd = studio.view.crowd;
 
-    // Move the copies that are already there when the arrangement changes.
+    // Changing only the count leaves existing copies in place.
     let arranged = Crowd { copies: 0, ..crowd };
     let arranged = Some((studio.opened, arranged));
     if progress.arranged != arranged {
@@ -188,8 +187,8 @@ pub fn fill(
         }
         progress.shown = crowd.copies;
     } else if progress.shown < crowd.copies && !progress.slow() {
-        // A step grows with the crowd. A heavy scene then stops soon after it gets too slow.
-        let end = progress.shown + (progress.shown / 8).max(16);
+        // Frame times lag a few frames behind, so keep each batch small compared with what is there.
+        let end = progress.shown + progress.shown / 8 + 1;
         let new = progress.shown..end.min(crowd.copies);
         progress.shown = new.end;
         let copies = new.map(|i| {
@@ -231,7 +230,7 @@ mod tests {
                 assert!(config.bounds.is_sorted());
             }
         }
-        // Small moves keep the same shadow maps.
+        // These two camera positions fall within the same shadow ranges.
         assert_eq!(shadows(20., 9.).bounds, shadows(20.5, 9.).bounds);
     }
 }

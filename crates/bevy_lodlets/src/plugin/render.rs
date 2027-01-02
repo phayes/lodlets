@@ -119,7 +119,7 @@ impl Canvas for Screen<'_> {
         let Some((times, device)) = self.times else {
             return;
         };
-        // Wait for the images this step draws to.
+        // For shadow steps, prefer the first shadow map. Fall back to the camera buffer.
         let shadow_map = self.lights.first().filter(|_| done.contains("shadow"));
         let shadow_map = shadow_map.and_then(|(shadow, ..)| {
             let views = &shadow.depth_attachment.depth_stencil_views;

@@ -1,16 +1,16 @@
 use super::*;
 use crate::studio::timings::{PARTS, Recent, SPAN, Scene, Series, Timings};
 
-/// Height of the strip that [`strip`] fills.
+/// Height of the Timings panel in UI points.
 pub(super) const HEIGHT: f32 = 98.;
 
-/// Writes milliseconds with more digits for short times.
+/// Format milliseconds with an extra decimal place for short durations.
 fn ms(value: f32) -> String {
     let digits = if value < 9.995 { 2 } else { 1 };
     format!("{value:.digits$} ms")
 }
 
-/// Writes a difference with its sign, so that it doesn't depend on colour.
+/// Show a sign even without colour. Use ± for changes smaller than 0.005 ms.
 fn change(value: f32) -> String {
     let sign = match value {
         _ if value.abs() < 0.005 => "±",
@@ -20,7 +20,7 @@ fn change(value: f32) -> String {
     format!("{sign}{}", ms(value.abs()))
 }
 
-/// Names the settings that people compare.
+/// Describe the preview settings saved with Remember.
 fn settings(view: &View) -> String {
     if !view.baked {
         return "Original".into();
@@ -41,8 +41,8 @@ fn settings(view: &View) -> String {
     text
 }
 
-/// Shows the times of the last second on the left and a graph of the last few seconds on the
-/// right. Set `limited` while a GPU time limit is on.
+/// Show one-second averages, a comparison and five seconds of history.
+/// Set `limited` to disable Split while a GPU time limit is active.
 pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View, limited: bool) {
     let graph_width = (ui.available_width() * 0.34).clamp(160., 420.);
     ui.horizontal(|ui| {
@@ -56,7 +56,7 @@ pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View
             ui.spacing_mut().button_padding.y = 3.;
             ui.horizontal(|ui| totals(ui, timings));
             ui.horizontal(|ui| split(ui, timings, view.baked, limited));
-            ui.horizontal(|ui| compare(ui, timings, opened, view));
+            ui.horizontal(|ui| compare(ui, timings, opened, view, limited));
         });
         graph(ui, timings, vec2(graph_width, HEIGHT - 14.));
     });
@@ -117,7 +117,16 @@ fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
         return;
     }
 
-    // Add what Bevy draws, so the numbers add up to the GPU time.
+    if timings.incomplete {
+        ui.colored_label(GOLD, "Incomplete: too many steps to time")
+            .on_hover_text(
+                "LODlets draws this scene in many rounds because its draw lists are short. \
+                 Raise the GPU memory limit or show fewer copies to see the parts.",
+            );
+        return;
+    }
+
+    // Estimate Rest by subtracting the three groups from the total GPU time.
     let recent = |series: &Series| series.recent(timings.now).map(|recent| recent.mean);
     let parts = timings.parts.each_ref().map(recent);
     let (Some(whole), [Some(triangles), Some(voxels), Some(shadows)]) =
@@ -137,8 +146,8 @@ fn split(ui: &mut Ui, timings: &mut Timings, baked: bool, limited: bool) {
     }
 }
 
-fn compare(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View) {
-    let scene = Scene::new(opened, timings.split, view);
+fn compare(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View, limited: bool) {
+    let scene = Scene::new(opened, timings.split && !limited, view);
     if ui
         .button("Remember")
         .on_hover_text(
@@ -173,7 +182,7 @@ fn compare(ui: &mut Ui, timings: &mut Timings, opened: u64, view: &View) {
     }
 }
 
-/// Returns the smallest of 1, 2 or 5 times a power of ten that is at least `most`.
+/// Round the graph ceiling up to 1, 2 or 5 times a power of ten, with a minimum of 0.1 ms.
 fn round_up(most: f32) -> f32 {
     let power = 10f32.powf(most.max(0.1).log10().floor());
     let steps = [1., 2., 5., 10.].map(|step| step * power);
@@ -189,7 +198,7 @@ fn graph(ui: &mut Ui, timings: &Timings, size: Vec2) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3., PANEL);
 
-    // Leave room for the scale above the line.
+    // Reserve space above the graph for the time scale and history length.
     let plot = rect.shrink2(vec2(6., 4.)).with_min_y(rect.top() + 17.);
     let most = series.points(timings.now).map(|(_, ms)| ms);
     let top = round_up(most.fold(0., f32::max));
