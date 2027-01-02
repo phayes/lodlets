@@ -91,7 +91,7 @@ most 8 MiB and fit the memory budget. The others wait in turn. A page that
 arrives in the part that was already copied is copied again, within the same
 limit. Packing uses one small temporary buffer for all models.
 `resident_bytes` counts the temporary memory until the GPU is done with
-it, so the figure can briefly exceed the budget. New loads wait during that
+it, so the figure can exceed the budget until the move finishes. New loads wait during that
 time instead of dropping other detail. The spare room in the current buffer
 isn't counted. `LodModelStats::streaming` lists the most that existed during
 each update in `triangle_buffer_bytes`, together with totals of moved bytes and how often
@@ -118,6 +118,8 @@ before, and in 14 to 20 after.
 
 The first three paths ran one after another, so turns and the flight start with
 the buffers that the path before them left. That is why the turns move nothing.
+The 192 MiB run can't be repeated now, because LODlets raises smaller budgets to
+[256 MiB](budgets.md#minimum-memory-budget).
 
 Large buffers can cost more memory than before while they are replaced, because
 both exist for several frames instead of one. In the flight, all memory for

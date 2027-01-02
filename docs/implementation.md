@@ -281,6 +281,7 @@ These need a GPU, but open no window:
 
 ```sh
 cargo test --locked -p lodlets_wgpu --all-features -- --ignored --test-threads=1
+cargo test --locked -p bevy_lodlets --all-features --lib -- --ignored --test-threads=1
 cargo test --locked -p lodlets_wesl --example custom_pipeline -- --ignored
 cargo run --release --locked --example check
 ```

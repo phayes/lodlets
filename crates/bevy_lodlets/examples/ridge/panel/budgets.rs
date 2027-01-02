@@ -7,6 +7,9 @@ use bevy::{
     ui_widgets::NumericValue,
 };
 
+/// Lowest value the memory field accepts, in MiB.
+const LEAST_MIB: i64 = (bevy_lodlets::LodBudget::LEAST_MEMORY >> 20) as i64;
+
 /// Keep the last limit when switching off to compare with the unrestricted view.
 #[derive(Resource, Clone, Copy)]
 pub(super) struct Values {
@@ -20,7 +23,7 @@ impl Values {
             ms: settings.budget.target().unwrap_or(16.),
             mib: settings
                 .budget
-                .memory_bytes
+                .memory_limit()
                 .map_or(512, |b| (b >> 20) as i64),
         }
     }
@@ -109,8 +112,8 @@ pub(super) fn rows(values: Values) -> impl SceneList {
             AccessibleLabel("Shared memory budget in MiB")
             Field(Limit::Memory)
             ~{NumericValue::I64(values.mib)}
-            ~{SoftLimit::i64(1..=2048)}
-            ~{HardLimit::i64(1..=((u64::MAX >> 20) as i64))}
+            ~{SoftLimit::i64(LEAST_MIB..=2048)}
+            ~{HardLimit::i64(LEAST_MIB..=((u64::MAX >> 20) as i64))}
             NumberInputStep(32.)
             on(memory)
             --
@@ -171,7 +174,7 @@ pub(super) fn refresh(
                     }
                 }
                 Limit::Memory => {
-                    if let Some(mib) = settings.budget.memory_bytes.map(|n| (n >> 20) as i64)
+                    if let Some(mib) = settings.budget.memory_limit().map(|n| (n >> 20) as i64)
                         && mib != values.mib
                     {
                         values.mib = mib;

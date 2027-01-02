@@ -1,6 +1,8 @@
 //! A crowd of trees made of voxels, and a repeatable 1080p benchmark without a window.
 #[path = "../common/measure.rs"]
 pub mod measure;
+#[path = "../common/memory.rs"]
+mod memory;
 mod probe;
 #[path = "../common/sharpen.rs"]
 mod sharpen;
@@ -118,9 +120,8 @@ struct Args {
     target_ms: Option<f32>,
     #[command(flatten)]
     sharpen: sharpen::SharpenArgs,
-    /// Shared memory target in MiB.
-    #[arg(long)]
-    budget_mib: Option<u64>,
+    #[command(flatten)]
+    budget: memory::MemoryArgs,
     /// One or more .lodlets files with a single voxel part.
     #[arg(required_unless_present = "gratings", conflicts_with = "gratings")]
     files: Vec<PathBuf>,
@@ -283,7 +284,7 @@ fn main() -> Result<()> {
         });
         settings.budget.target_ms = a.target_ms;
         settings.budget.sharpen = a.sharpen.settings();
-        settings.budget.memory_bytes = a.budget_mib.map(|m| m.saturating_mul(1 << 20));
+        settings.budget.memory_bytes = a.budget.bytes();
     }
     w.insert_resource(a.quality);
     w.insert_resource(ClearColor(if a.sunset.is_some() {

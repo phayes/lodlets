@@ -43,7 +43,11 @@ pub struct LodModelStats {
     pub memory: draw::Memory,
     /// Runtime world fields. Their resident bytes are already included in model storage.
     pub chunks: draw::ChunkStats,
-    /// Target bytes shared by all cameras, if enabled.
+    /// GPU memory limit in bytes shared by all cameras, including lighting, or `None` for no limit.
+    /// This shows the limit after LODlets applies the [256 MiB minimum](crate::LodBudget::LEAST_MEMORY).
+    ///
+    /// Rendering continues if the data needed to draw the scene exceeds the limit.
+    /// Use [`LodMemory::over`](crate::LodMemory::over) to see how many extra bytes are in use.
     pub memory_limit: Option<u64>,
     /// Bytes that must remain resident even without any fine detail.
     pub pinned_bytes: u64,
@@ -115,6 +119,7 @@ pub struct LodModelStats {
 }
 
 impl LodModelStats {
+    /// Refreshes memory usage while keeping the lighting totals reported by the cameras.
     pub(super) fn update_memory(&mut self, renderer: &Renderer) {
         self.shadow_cache_bytes = renderer.shadow_bytes();
         self.hidden_bytes = renderer.hidden_bytes();
@@ -124,9 +129,29 @@ impl LodModelStats {
             lists: self.list_bytes,
             shadows: self.shadow_cache_bytes,
             far: self.far_bytes,
+            lighting: self.memory.lighting,
             extra: self.hidden_bytes + renderer.auxiliary_bytes(),
         };
         self.peak_bytes = self.peak_bytes.max(self.memory.total());
+    }
+
+    /// Returns the total budget in bytes for world chunks (merged distant models),
+    /// including the `own` bytes they already use. Chunks can reuse memory held for
+    /// disabled lighting effects. Moving triangles to a new buffer doesn't reduce this budget.
+    pub(super) fn room_for_chunks(&self, limit: u64, own: u64) -> u64 {
+        let free = own + self.memory.lighting.unused + self.streaming.temporary_bytes;
+        limit.saturating_sub(self.memory.total().saturating_sub(free))
+    }
+
+    /// Returns whether to free memory used by disabled lighting effects to stay within budget.
+    /// Moving triangles uses temporary memory. Only count it while moves are paused.
+    /// Pass the streaming upload limit in bytes as `upload_bytes`. Zero pauses moves.
+    pub(super) fn needs_unused_lighting(&self, limit: u64, upload_bytes: u64) -> bool {
+        let passing = match upload_bytes {
+            0 => 0,
+            _ => self.streaming.temporary_bytes,
+        };
+        self.memory.lighting.unused > 0 && self.memory.over(limit) > passing
     }
 }
 
@@ -170,5 +195,58 @@ pub(super) fn check_cameras(
                 "LODlets skipped this camera. Use lodlets_camera() or turn off MSAA and enable depth, normal, motion vector and deferred prepasses."
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Simulates 100 bytes of GPU memory use. The tests count 10 bytes as temporary
+    /// triangle buffers, 20 as world chunks and 30 as cached data for disabled effects.
+    fn stats() -> LodModelStats {
+        let mut stats = LodModelStats::default();
+        stats.memory.models = 50;
+        stats.memory.lists = 10;
+        stats.memory.lighting.grids = 40;
+        stats.memory.lighting.unused = 30;
+        stats.streaming.temporary_bytes = 10;
+        stats
+    }
+
+    #[test]
+    fn moving_pages_keeps_unused_lighting() {
+        let mut stats = stats();
+        for (limit, needed) in [
+            (100, false),
+            (99, false),
+            (90, false),
+            (89, true),
+            (0, true),
+        ] {
+            assert_eq!(stats.needs_unused_lighting(limit, 1), needed, "{limit}");
+        }
+
+        // Pausing moves keeps the temporary buffers in memory, so all 100 bytes count.
+        assert!(stats.needs_unused_lighting(99, 0) && !stats.needs_unused_lighting(100, 0));
+
+        // Without temporary buffers, all 100 bytes count even when moves are enabled.
+        stats.streaming.temporary_bytes = 0;
+        assert!(stats.needs_unused_lighting(99, 1) && !stats.needs_unused_lighting(100, 1));
+        stats.memory.lighting.unused = 0;
+        assert!(!stats.needs_unused_lighting(0, 1) && !stats.needs_unused_lighting(0, 0));
+    }
+
+    #[test]
+    fn chunks_keep_their_room_while_pages_move() {
+        let mut stats = stats();
+        assert_eq!(stats.room_for_chunks(100, 20), 60);
+        assert_eq!(stats.room_for_chunks(50, 20), 10);
+        assert_eq!(stats.room_for_chunks(40, 20), 0);
+
+        // Freeing the temporary buffer should leave the chunk budget unchanged.
+        stats.memory.models -= stats.streaming.temporary_bytes;
+        stats.streaming.temporary_bytes = 0;
+        assert_eq!(stats.room_for_chunks(100, 20), 60);
     }
 }

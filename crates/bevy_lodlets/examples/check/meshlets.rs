@@ -17,6 +17,7 @@ use lodlets::{self as models, ModelConfig, ModelFile, ModelPlan, ModelScene, Pla
 use lodlets_wgpu::{GpuModel, ModelBaker};
 use std::time::{Duration, Instant};
 
+mod budget;
 pub(crate) mod custom;
 mod far;
 mod hidden;
@@ -669,7 +670,8 @@ pub(super) fn verify(app: &mut App, camera: Entity, probe: &Probe) -> Result<()>
     };
 
     type Part = fn(&mut Check, &ModelBaker) -> Result<()>;
-    let parts: [(&str, Part); 15] = [
+    let parts: [(&str, Part); 16] = [
+        ("budget", budget::verify),
         ("surfaces", surfaces),
         ("voxels", voxels::verify),
         ("looks", looks::verify),
@@ -994,6 +996,7 @@ fn crowd(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 list_bytes: bytes,
                 budget: bevy_lodlets::LodBudget {
                     memory_bytes,
+                    tiny_memory_for_checks: true,
                     ..default()
                 },
                 ..default()

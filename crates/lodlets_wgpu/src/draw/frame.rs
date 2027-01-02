@@ -251,17 +251,27 @@ pub struct Frame {
     stages: Vec<(&'static str, Duration)>,
 }
 
+/// Caps the index buffer in bytes based on available memory. Each selection list gets half
+/// that cap. Returns `None` when the budget adds no limit.
+fn list_cap(available: u64) -> Option<u64> {
+    // 4 MiB is the smallest index buffer cap LODlets picks from the memory budget. Apps can
+    // still set `FrameSettings::list_bytes` lower. Smaller lists require more rounds of work,
+    // which can make the GPU stop responding. This minimum reduces that risk but cannot
+    // eliminate it. It was tested only on an M1 Max.
+    const LEAST: u64 = 4 << 20;
+    // Leave room for four selection lists and the index buffer before
+    // reducing their capacities. Round down to avoid reallocating for
+    // small changes to the model set.
+    (available < 6 * (64 << 20)).then(|| 1 << (available / 6).max(LEAST).ilog2())
+}
+
 impl Renderer {
-    /// Set the share of a memory target available after non-streamable models.
-    /// Lower limits use additional selection rounds, never truncated lists.
+    /// Set the bytes left after accounting for active lighting and model data that must stay
+    /// loaded. Pass `None` to remove this budget.
+    /// Smaller draw lists can require more rounds to select everything to draw. LODlets limits
+    /// how far it shrinks the lists, so they can exceed a small budget.
     pub fn set_working_memory(&mut self, available: Option<u64>) {
-        // Leave room for four selection lists and the index buffer before
-        // reducing their capacities. Round down to avoid reallocating for
-        // small changes to the model set.
-        let cap = available.filter(|b| *b < 6 * (64 << 20)).map(|n| {
-            let requested = (n / 6).max(1 << 20);
-            1_u64 << requested.ilog2()
-        });
+        let cap = available.and_then(list_cap);
         self.allowance = available;
         self.lists.limit(cap);
         self.per_list = cap.map_or(0, |n| n / 2);
@@ -1484,5 +1494,19 @@ impl Frame {
     pub fn layers(&self) -> impl Iterator<Item = (usize, &Layer)> {
         let layers = self.layers[1..].iter().enumerate();
         layers.filter_map(|(i, layer)| Some((i, layer.as_ref()?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_shrink_with_working_memory_down_to_a_minimum() {
+        const MIB: u64 = 1 << 20;
+        let cap = |mib| list_cap(mib * MIB).map(|bytes| bytes / MIB);
+        assert_eq!([cap(384), cap(383), cap(191)], [None, Some(32), Some(16)]);
+        // Nothing is left when fixed allocations need the whole budget.
+        assert_eq!([cap(24), cap(6), cap(0)], [Some(4); 3]);
     }
 }

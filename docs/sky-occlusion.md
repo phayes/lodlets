@@ -54,7 +54,8 @@ samples with the entire flight. Avoid matching a timing to a specific image.
   fixed-point extinction from the nearest suitable source levels. Choose
   lighting copies fine enough for the closest grid. The merge splits large
   cells up to four ways per axis. Very stretched objects can leave gaps.
-  A view needs 13.5 MiB for density plus source buffers. Unlike
+  A view needs 13.5 MiB for density plus source buffers. Read the exact sizes
+  from `grid_bytes` and `source_bytes`. Unlike
   [world chunks](world-chunks.md), partially transparent cells from every
   part matter and there is no winner-takes-all palette.
 * Prefix WGSL with `lodlets_wesl::LIGHT_GRID`, then use `grid.bindings()`
@@ -79,12 +80,14 @@ samples with the entire flight. Avoid matching a timing to a specific image.
   the remaining material data, the sun and the leaf transmission pass.
   This also covers deferred terrain from other renderers. Forward and unlit
   materials do not participate. A 1080p scratch attachment costs about 32 MiB
-  per participating view plus about 1 MiB of probes. These are fixed costs
-  outside the model streaming allowance. The time budget includes the passes.
+  per participating view plus about 1 MiB of probes. At 4K the attachment takes
+  about 127 MiB. The [memory budget](budgets.md#lighting) includes all of this
+  and the grid, and leaves the rest to models. The time budget includes the passes.
   Enable `measure` for delayed, last-view `LodLightStats` in the render world.
 * The same `LodLighting` component can supply [voxel shadows](voxel-shadows.md)
   for point lights and the distant sun. These share the static density grid.
-  Set `sky` to zero to skip sky sampling and the occlusion passes.
+  Set `sky` to zero to skip sky sampling and the occlusion passes. Their probes
+  and scratch attachment stay allocated until the memory budget needs the space.
 
 ## First observations on M1 Max
 

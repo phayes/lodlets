@@ -36,7 +36,8 @@ mod settings;
 mod shaders;
 
 pub use lodlets::budget::{
-    Budget as LodBudget, Memory as LodMemory, Sharpen as LodSharpen, Timing as LodTiming,
+    Budget as LodBudget, LightMemory as LodLightMemory, Memory as LodMemory, Sharpen as LodSharpen,
+    Timing as LodTiming,
 };
 pub use lodlets::rules::HandoffMode;
 pub use lodlets::{FarQuality, Quality, ViewQuality};

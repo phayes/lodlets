@@ -33,18 +33,40 @@ impl Default for Sharpen {
 pub struct Budget {
     /// Positive milliseconds of GPU work per frame, across all views.
     pub target_ms: Option<f32>,
-    /// Soft target in bytes for the renderer's working set. Fixed storage can exceed it.
+    /// GPU memory limit in bytes shared across all views, including lighting. Use `None` for
+    /// no limit. The minimum is 256 MiB. Setting a limit does not reserve GPU memory.
+    ///
+    /// Data needed to draw the scene can exceed the limit. Use [`Self::memory_limit`] to
+    /// check which limit applies.
     pub memory_bytes: Option<u64>,
     /// Worst acceptable settings. Defaults to LOW. A field finer than the best stays at the best.
     pub minimum: Option<ViewQuality>,
     /// Optional extra time for low screen motion.
     pub sharpen: Sharpen,
+    /// Bypasses the 256 MiB minimum for this repository's checks only.
+    /// Keep this off in applications. Very small limits can make the GPU stop responding.
+    #[doc(hidden)]
+    pub tiny_memory_for_checks: bool,
 }
 
 impl Budget {
+    /// Minimum GPU memory limit (256 MiB), expressed in bytes.
+    pub const LEAST_MEMORY: u64 = 256 << 20;
+
     /// Invalid targets disable time control.
     pub fn target(self) -> Option<f32> {
         self.target_ms.filter(|t| t.is_finite() && *t > 0.)
+    }
+
+    /// Returns the GPU memory limit in bytes, or `None` for no limit. LODlets raises smaller
+    /// requests to the [256 MiB minimum](Self::LEAST_MEMORY). Pass the returned limit to
+    /// [`Memory`] methods that take one.
+    pub fn memory_limit(self) -> Option<u64> {
+        let least = match self.tiny_memory_for_checks {
+            true => 0,
+            false => Self::LEAST_MEMORY,
+        };
+        self.memory_bytes.map(|bytes| bytes.max(least))
     }
 }
 
@@ -339,27 +361,88 @@ impl Controller {
     }
 }
 
+/// GPU memory in bytes for sky occlusion, voxel shadows and point lights across all cameras.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LightMemory {
+    /// Each camera's copy of the scene data used to calculate lighting.
+    pub sources: u64,
+    /// Grids that track how much light the scene blocks. All effects on a camera share them.
+    pub grids: u64,
+    /// Samples of how much sky is visible from points near each camera.
+    pub probes: u64,
+    /// Temporary images used to darken areas where the scene blocks the sky.
+    pub scratch: u64,
+    /// Sun shadow images at full or half resolution.
+    pub shadows: u64,
+    /// Bytes already counted above that the renderer can free if it exceeds the budget.
+    /// Keeping them lets you switch effects back on faster.
+    pub unused: u64,
+}
+
+impl LightMemory {
+    /// Total bytes allocated for lighting, including data kept for reuse.
+    pub fn total(self) -> u64 {
+        [
+            self.sources,
+            self.grids,
+            self.probes,
+            self.scratch,
+            self.shadows,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
+    }
+
+    /// Bytes required by the effects currently in use.
+    pub fn needed(self) -> u64 {
+        self.total().saturating_sub(self.unused)
+    }
+}
+
 /// Categories counted by the shared memory policy. Values are bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     /// Resident models, including coarse fallbacks and streamed content.
     pub models: u64,
     pub lists: u64,
+    /// Cached shadow maps for models. See [`Self::lighting`] for voxel shadows.
     pub shadows: u64,
     pub far: u64,
+    pub lighting: LightMemory,
     pub extra: u64,
 }
 
 impl Memory {
     pub fn total(self) -> u64 {
-        [self.models, self.lists, self.shadows, self.far, self.extra]
-            .into_iter()
-            .fold(0, u64::saturating_add)
+        [
+            self.models,
+            self.lists,
+            self.shadows,
+            self.far,
+            self.lighting.total(),
+            self.extra,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
     }
 
-    /// Space left for all model data after other allocations.
+    /// Budget in bytes for all model data, including models already loaded.
+    /// Models can use the space reserved for lighting effects that are off.
     pub fn for_models(self, limit: u64) -> u64 {
-        limit.saturating_sub(Self { models: 0, ..self }.total())
+        let others = Self { models: 0, ..self }.total();
+        limit.saturating_sub(others.saturating_sub(self.lighting.unused))
+    }
+
+    /// Returns the bytes left in `limit` after reserving space for active lighting effects and
+    /// the `pinned` bytes of model data that must stay loaded. Draw lists, stored shadows, distant
+    /// meshes and extra model detail share the remainder.
+    pub fn working(self, limit: u64, pinned: u64) -> u64 {
+        limit.saturating_sub(pinned.saturating_add(self.lighting.needed()))
+    }
+
+    /// Bytes above `limit`, or zero if the total fits.
+    pub fn over(self, limit: u64) -> u64 {
+        self.total().saturating_sub(limit)
     }
 }
 
@@ -821,6 +904,37 @@ mod tests {
         }
         assert_eq!(t.step, 0);
     }
+
+    #[test]
+    fn memory_limits_have_a_minimum() {
+        let limit = |memory_bytes| {
+            let budget = Budget {
+                memory_bytes,
+                ..Budget::default()
+            };
+            budget.memory_limit()
+        };
+        let least = 256 << 20;
+        assert_eq!(Budget::LEAST_MEMORY, least);
+        for small in [0, 1, 32 << 20, least - 1, least] {
+            assert_eq!(limit(Some(small)), Some(least), "{small}");
+        }
+        for large in [least + 1, 512 << 20, u64::MAX] {
+            assert_eq!(limit(Some(large)), Some(large));
+        }
+        assert_eq!(limit(None), None);
+
+        // With the minimum disabled, even a zero-byte limit stays unchanged.
+        for memory_bytes in [None, Some(0), Some(1), Some(least + 1)] {
+            let budget = Budget {
+                memory_bytes,
+                tiny_memory_for_checks: true,
+                ..Budget::default()
+            };
+            assert_eq!(budget.memory_limit(), memory_bytes);
+        }
+    }
+
     #[test]
     fn memory_floor_is_saturating() {
         let m = Memory {
@@ -829,9 +943,45 @@ mod tests {
             shadows: 2,
             far: 4,
             extra: 5,
+            ..Memory::default()
         };
         assert_eq!(m.total(), 28);
         assert_eq!(m.for_models(8), 0);
         assert_eq!(m.for_models(20), 2);
+    }
+
+    #[test]
+    fn models_share_the_limit_with_lighting_in_use() {
+        let lighting = LightMemory {
+            sources: 1,
+            grids: 10,
+            probes: 2,
+            scratch: 30,
+            shadows: 7,
+            unused: 0,
+        };
+        let m = Memory {
+            models: 100,
+            lists: 5,
+            lighting,
+            ..Memory::default()
+        };
+        assert_eq!((m.total(), m.lighting.needed()), (155, 50));
+        assert_eq!([m.for_models(155), m.over(155)], [100, 0]);
+        // With 50 bytes of lighting and a 40-byte limit, no room remains for models.
+        assert_eq!([m.for_models(40), m.over(40)], [0, 115]);
+        // Reserve 50 bytes for lighting and 20 for models. A budget below 70 leaves nothing.
+        assert_eq!([m.working(155, 20), m.working(60, 20)], [85, 0]);
+
+        // The total stays the same, but models can reclaim 32 bytes from lighting.
+        let m = Memory {
+            lighting: LightMemory {
+                unused: 32,
+                ..lighting
+            },
+            ..m
+        };
+        assert_eq!((m.total(), m.lighting.needed()), (155, 18));
+        assert_eq!([m.for_models(155), m.working(155, 20)], [132, 117]);
     }
 }

@@ -174,11 +174,7 @@ fn illuminate(
         return;
     };
     let id = view.retained_view_entity;
-    let Some(state) = views
-        .states
-        .get_mut(&id)
-        .filter(|s| Arc::ptr_eq(&s.scene, &lighting.scene) && s.edge == lighting.edge)
-    else {
+    let Some(state) = views.states.get_mut(&id).filter(|s| s.needs.points) else {
         return;
     };
     let d = device.wgpu_device();

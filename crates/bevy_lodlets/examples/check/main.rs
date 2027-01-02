@@ -198,7 +198,7 @@ impl<S: tracing::Subscriber> Layer<S> for Errors {
 
 /// Whether to run a part of the checks. Set `CHECK_PARTS` to a comma-separated list to run
 /// only some: `surfaces`, `voxels`, `looks`, `leaves`, `custom`, `joined`, `streamed`, `small`, `far`,
-/// `quality`, `hidden`, `moves`, `colors`, `lighting` and `reload`.
+/// `quality`, `hidden`, `moves`, `colors`, `lighting`, `budget` and `reload`.
 fn wanted(part: &str) -> bool {
     let parts = std::env::var("CHECK_PARTS");
     parts.map_or(true, |parts| parts.split(',').any(|own| own == part))

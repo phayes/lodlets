@@ -20,7 +20,8 @@ use bevy::{
 /// Ray shadows for a deferred HDR camera's first directional light. Set
 /// `direction` toward the light and `near` to its last cascade's far bound.
 /// Both distances are positive view depths. Keep `near` below 92% of
-/// `far` and `far` within the grid.
+/// `far` and `far` within the grid. Cameras with `SkipDeferredLighting` skip Bevy's deferred
+/// lighting pass, so `LodSun` has no effect on them.
 #[derive(Debug, Clone, Copy)]
 pub struct LodSun {
     pub direction: Vec3,
@@ -134,7 +135,6 @@ fn source() -> String {
 
 pub(super) struct Pass {
     march: w::ComputePipeline,
-    image: Option<(UVec2, w::TextureView)>,
     reduced: bool,
     timer: draw::FrameBudget,
 }
@@ -151,36 +151,15 @@ impl Pass {
         });
         Self {
             march,
-            image: None,
             reduced: false,
             timer: default(),
         }
     }
-    fn fit(&mut self, d: &w::Device, size: UVec2, full: UVec2) {
-        // Reuse the top left quarter for a cheaper frame after a full one.
-        if self
-            .image
-            .as_ref()
-            .is_none_or(|(s, _)| *s != size && *s != full)
-        {
-            let t = d.create_texture(&w::TextureDescriptor {
-                label: Some("LODlets sun visibility"),
-                size: w::Extent3d {
-                    width: size.x,
-                    height: size.y,
-                    depth_or_array_layers: 1,
-                },
-                dimension: w::TextureDimension::D2,
-                format: w::TextureFormat::Rgba16Float,
-                mip_level_count: 1,
-                sample_count: 1,
-                usage: w::TextureUsages::STORAGE_BINDING | w::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            self.image = Some((size, t.create_view(&default())));
-        }
-    }
+}
+
+/// Halves the viewport width and height, rounding each up to cover odd pixel counts.
+pub(super) fn halved(size: UVec2) -> UVec2 {
+    (size + 1) / 2
 }
 
 type SunCamera<'a> = (
@@ -223,11 +202,10 @@ fn sunlight(
     else {
         return;
     };
-    let Some(state) = views
-        .states
-        .get_mut(&id)
-        .filter(|s| Arc::ptr_eq(&s.scene, &lighting.scene) && s.edge == lighting.edge)
-    else {
+    let Some(state) = views.states.get_mut(&id).filter(|s| s.needs.sun.is_some()) else {
+        return;
+    };
+    let Some(image) = &state.sun_image else {
         return;
     };
     let d = device.wgpu_device();
@@ -239,9 +217,11 @@ fn sunlight(
     } else {
         1
     };
-    let size = (viewport.zw() + stride - 1) / stride;
-    pass.fit(d, size, viewport.zw());
-    let image = &pass.image.as_ref().unwrap().1;
+    // When timing forces half resolution, reuse the top left of the full shadow image.
+    let size = match stride {
+        2 => halved(viewport.zw()),
+        _ => viewport.zw(),
+    };
     let frame = world_from_clip(view, viewport, jitter);
     let mut data = [0u32; 24];
     data[..16].copy_from_slice(bytemuck::cast_slice(&frame.to_cols_array()));

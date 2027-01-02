@@ -89,6 +89,7 @@ pub(super) fn load(
     mut scene: ResMut<Scene>,
     mut models: ResMut<Models>,
     mut stats: ResMut<LodModelStats>,
+    mut lights: ResMut<sky::Views>,
     views: CameraViews,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     times: Option<Res<StepTimes>>,
@@ -96,6 +97,7 @@ pub(super) fn load(
     let models = &mut *models;
     models.timed_views.clear();
     let budget = scene.settings.budget;
+    let memory_limit = budget.memory_limit();
     let cameras = || {
         views
             .iter()
@@ -127,8 +129,8 @@ pub(super) fn load(
     }
     let mut next = LodModelStats {
         timing,
-        memory_limit: budget.memory_bytes,
-        peak_bytes: if stats.memory_limit == budget.memory_bytes {
+        memory_limit,
+        peak_bytes: if stats.memory_limit == memory_limit {
             stats.peak_bytes
         } else {
             0
@@ -185,9 +187,9 @@ pub(super) fn load(
 
     // Update far groups only after checking which members finished loading.
     next.pinned_bytes = models.shared.loader.pinned_bytes();
-    let available = budget
-        .memory_bytes
-        .map(|n| n.saturating_sub(next.pinned_bytes));
+    next.memory.lighting = lights.memory();
+    let working = |limit| next.memory.working(limit, next.pinned_bytes);
+    let available = memory_limit.map(working);
     models.renderer.set_working_memory(available);
     if let Some(pipelines) = models.shared.loader.pipelines() {
         let mut update = Update {
@@ -231,7 +233,7 @@ pub(super) fn load(
 
     next.update_memory(&models.renderer);
     let mut streaming = scene.settings.streaming;
-    if let Some(limit) = budget.memory_bytes {
+    if let Some(limit) = memory_limit {
         streaming.memory_bytes = next.memory.for_models(limit);
     }
     let (loader, wants) = (&models.shared.loader, &mut models.renderer.wants);
@@ -263,10 +265,8 @@ pub(super) fn load(
                 looks[i] = None;
             }
         }
-        let spare = budget.memory_bytes.map_or(settings.bytes, |limit| {
-            // Keep finished chunks while page moves temporarily use extra memory.
-            let own = stats.chunks.bytes + next.streaming.temporary_bytes;
-            limit.saturating_sub(next.memory.total().saturating_sub(own))
+        let spare = memory_limit.map_or(settings.bytes, |limit| {
+            next.room_for_chunks(limit, stats.chunks.bytes)
         });
         if let Some(ms) = timing.target_ms {
             let avg = stats.chunks.build_ms / stats.chunks.builds.max(1) as f32;
@@ -287,6 +287,15 @@ pub(super) fn load(
         next.update_memory(&models.renderer);
     } else {
         models.chunks = None;
+    }
+
+    // Keep data for disabled lighting effects so they can restart quickly.
+    // If the list of objects to draw grows later this frame, memory use can
+    // exceed the budget until the next frame's check.
+    let needed = |limit| next.needs_unused_lighting(limit, streaming.upload_bytes);
+    if memory_limit.is_some_and(needed) {
+        lights.release_unused();
+        next.memory.lighting = lights.memory();
     }
     *stats = next;
 }

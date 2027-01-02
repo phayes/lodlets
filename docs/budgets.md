@@ -7,13 +7,17 @@ start off. The quality preset is the ceiling and the minimum defaults to
 
 In the Ridge viewer, open **Quality** with **H** if hidden. Drag a number or
 click it, type a value and press **Enter**. **GPU time, ms** updates while
-dragging. **Memory, MiB** accepts values from 1 MiB and applies when you
-release the mouse or finish typing.
+dragging. **Memory, MiB** accepts values from 256 MiB, [the minimum](#minimum-memory-budget),
+and applies when you release the mouse or finish typing.
 Changing a number turns that budget on. Each **On/Off** button keeps the last
 value. Without command-line limits the fields start at 16 ms and 512 MiB,
 both off. **Streaming, MiB** only appears when the shared memory budget is off.
 The readout shows the measured GPU work and quality step when timing is active,
-and the estimated working set in MiB.
+and the estimated working set in MiB. **Lighting** is the part for
+[sky occlusion and voxel shadows](#lighting). **Room for detail** is the most that
+streamed models can use. If the working set can't fit, **over budget** says by how much.
+**Selection rounds** go up when a small memory budget shortens the draw lists. Many
+rounds make a frame slower.
 
 ## How does detail recover?
 
@@ -143,7 +147,28 @@ depth and motion at full resolution. That remains untested. The floor
 still draws the view and reports the miss. We haven't established the
 settling and jump times on a quiet machine.
 
+## Minimum memory budget
+
+**The smallest memory budget is 256 MiB, lighting included.** If you set
+`LodBudget::memory_bytes` lower, LODlets uses 256 MiB. `None` means no limit.
+`LodBudget::memory_limit()` and `LodModelStats::memory_limit` give the limit in use,
+and `LodBudget::LEAST_MEMORY` is the minimum in bytes.
+
+**It is a limit, not a reservation.** A small scene uses only what it needs. A scene can
+also exceed the limit, because [some data is always needed](#storage).
+
+Smaller budgets left so little room for draw lists that a frame could need very many
+[selection rounds](#storage). Lighting at 4K, with sky occlusion and full-resolution sun
+shadows, takes about 204 MiB per camera before any models. Use a larger budget there, or
+the lists can still get short.
+
+The separate streaming limit, `LodStreaming::memory_bytes`, has no minimum. It only applies
+without a shared budget.
+
 ## Storage
+
+**The 192 MiB results below come from before the 256 MiB minimum.** You can't repeat them with
+the normal options, because LODlets now raises that budget.
 
 MiB in the settled view. Each pair compares a 2 GiB target with a 192 MiB
 target. The 1 GiB and 512 MiB cases kept the larger list sizes. At full
@@ -166,17 +191,55 @@ Keep enough room for full lists if speed matters.
 A list's payload counts visible entries and indices across selection rounds
 for the last camera. It excludes intermediate candidates. The same storage
 can be used for many rounds, so payload can exceed capacity. With a small
-allowance, shortening the lists increases the number of rounds. Index
-storage can run out, in which case the renderer draws directly. A single
-placement still has to fit. Occupied voxel boxes keep their full allocation.
-The check example compares the rendered result even with a one-byte target.
+allowance, shortening the lists increases the number of rounds. This costs speed,
+and with too many rounds the GPU can stop responding. To lower that risk, the
+smallest sizes that LODlets picks from a memory target are 4 MiB for the index
+list and 2 MiB for a selection list, even if they exceed the target. This doesn't
+rule the problem out: the sizes were only tried on an M1 Max, and an app can
+still set `list_bytes` lower. Index storage can run out, in which case the
+renderer draws directly. A single placement still has to fit. Occupied voxel boxes keep their full allocation.
+The check example compares the rendered result even with a one-byte target. Only the checks go below the minimum.
 
 The memory counter covers model buffers including streamed triangles,
-textures and voxels, lists, cached shadow maps, far meshes and other
+textures and voxels, lists, cached shadow maps, far meshes, lighting and other
 renderer tables. Peaks include loading. Driver storage and short-lived
 scratch are outside this estimate. The target is shared by cameras and
 replaces the separate streaming and far mesh allowances when set. The
 original settings remain available with memory control off.
+
+### Lighting
+
+[Sky occlusion](sky-occlusion.md) and [voxel shadows](voxel-shadows.md) share the memory
+budget with models. LODlets sets their memory aside before it decides how much model
+detail to load. Each camera with `LodLighting` has its own copy of everything below.
+
+| `LodModelStats::memory.lighting` | Needed for | 1080p | 4K |
+| --- | --- | ---: | ---: |
+| `grids` | Any effect. All of a camera's effects share one | 13.5 MiB | 13.5 MiB |
+| `sources` | Any effect | Depends on the scene | The same |
+| `probes` | Sky occlusion | 1.0 MiB | 1.0 MiB |
+| `scratch` | Sky occlusion | 31.6 MiB | 126.6 MiB |
+| `shadows` | Sun shadows at full resolution | 15.8 MiB | 63.3 MiB |
+| | Sun shadows at half resolution | 4.0 MiB | 15.8 MiB |
+
+- **Turning an effect off keeps its memory while there is room,** so that comparing
+  images doesn't allocate it again and again. `unused` says how much that is. Models can
+  use that space: all unused lighting is freed if the total exceeds the budget when a frame
+  loads its models. Draw lists can grow after that, so the total can stay over the budget
+  until the next frame. [Moving triangle pages](triangle-pages.md) needs extra
+  buffers until the move finishes. Those don't push out unused lighting, unless
+  `LodStreaming::upload_bytes` is zero, which pauses moves. Without a budget, unused lighting stays until the camera or its
+  `LodLighting` goes away.
+- **Sun shadows need Bevy's deferred lighting pass.** A camera with `SkipDeferredLighting`
+  doesn't draw them or set memory aside for them.
+- **Images of another size are freed** when the viewport changes, even if they are unused.
+- **Lighting is never turned off to save memory.** If lighting, draw lists and the base
+  levels of models need more than the budget, the scene is still drawn, with less detail.
+  `memory.over(limit)` is the shortfall.
+- **Point lights need the grid** even with `point_rays` at zero.
+- **Not counted:** small buffers that are replaced in every frame, such as the lists of
+  point lights, and the few bytes for GPU timers. Compiled shaders and Bevy's own shadow
+  maps and render targets aren't counted either.
 
 ## Why skip ray reuse for now?
 
@@ -218,7 +281,8 @@ gtimeout 350 target/release/examples/ridge --wooded --paused --no-hud --size 192
 ```
 
 Repeat each view with `--target-ms 16`, `10` or `6`, or with
-`--budget-mib 2048`, `1024`, `512` or `192`. Use different output folders.
+`--budget-mib 2048`, `1024` or `512`. Use different output folders. The 192 MiB results
+can't be repeated, because anything below 256 now counts as [256 MiB](#minimum-memory-budget).
 The flight writes numbered frames and a CSV. The time in the model column
 is the most recent available sample and can lag the whole-frame column.
 
