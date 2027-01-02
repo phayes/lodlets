@@ -1,13 +1,14 @@
 // Draw voxels with a shader of your own. Every part of a model is drawn as one box. Call
 // `box_corner` in the vertex shader and `camera_hit` in the pixel shader, which traces a ray
 // through the voxels inside. Shadow maps use `shadow_hit`.
-import package::scene::{CASTS, Instance, PAINTED_VOXELS, extent};
+import package::scene::{CASTS, Instance, PAINTED_VOXELS, Row, extent};
 import package::surface::{Surface, VOXEL_PAINT, matte, painted};
 import package::layout::voxel_view::{Line, line, motion, trace, view};
 import package::voxlets::{
     EMPTY, PACKED, items, owns, sample_key, sample_normal, shadow_key, word,
 };
 
+@group(0) @binding(3) var<storage, read> objects: array<Row>;
 @group(0) @binding(4) var depth_before: texture_depth_2d;
 // Each entry gives an index into `items` and the part’s palette. For this draw, `list_start.x` selects the first
 // entry and `list_start.y` shifts the sampling pattern between frames. Use `view_words` to read
@@ -15,7 +16,7 @@ import package::voxlets::{
 @group(0) @binding(18) var<storage, read> lists: array<vec2u>;
 @group(0) @binding(19) var<uniform> list_start: vec4u;
 
-struct Finish { pbr: vec4f, glow: vec3f, coat_flags: u32 }
+struct Finish { pbr: vec4f, glow: vec3f, coat_flags: u32, material: u32 }
 @group(0) @binding(20) var<storage, read> finishes: array<Finish>;
 
 public struct Box {
@@ -148,6 +149,7 @@ public fn camera_hit(in: Box, stop: f32) -> VoxelHit {
         result.clearcoat_roughness = bitcast<f32>(finish.coat_flags & 0x7fffffffu);
     }
     result.unlit = (finish.coat_flags >> 31u) != 0u;
+    result.material = finish.material;
     return VoxelHit(clip.z / clip.w, place.xyz, velocity, result);
 }
 
@@ -167,5 +169,5 @@ public fn shadow_hit(in: Box) -> f32 {
 }
 
 // Application data, stable across the handoff.
-public fn object_words(in: Box) -> vec2u { return items[in.item].custom; }
+public fn object_words(in: Box) -> vec4u { return objects[items[in.item].object].custom; }
 public fn view_words(in: Box) -> vec2u { return list_start.zw; }

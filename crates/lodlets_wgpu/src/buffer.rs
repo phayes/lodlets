@@ -1,10 +1,13 @@
 //! What an app and the renderers pass to each other, and small helpers for buffers.
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec4};
 use lodlets::view::{PreviousUniform, ViewUniform};
 use pollster::block_on;
-use std::num::NonZeroU64;
+use std::{
+    num::NonZeroU64,
+    sync::{Arc, PoisonError, RwLock},
+};
 use wgpu::{self as w, BufferUsages as U};
 
 /// Bytes to bind for a view in this frame.
@@ -45,8 +48,38 @@ impl Formats {
 #[derive(Clone, Debug)]
 pub struct Resources {
     pub layout: w::BindGroupLayout,
-    /// Must match `layout` and have no dynamic offsets.
-    pub group: w::BindGroup,
+    /// Bind group matching `layout`, with no dynamic offsets. You can replace it at any time, for
+    /// example when a larger buffer is needed.
+    pub group: Replaceable<w::BindGroup>,
+}
+
+/// A shader resource you can replace while models that use it are being drawn.
+///
+/// All clones share one value. Keep a clone and call [`Self::set`] before recording the frame that
+/// should use the new value.
+#[derive(Clone, Debug)]
+pub struct Replaceable<T>(Arc<RwLock<T>>);
+
+impl<T: Clone> Replaceable<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(RwLock::new(value)))
+    }
+
+    /// Updates every clone. Previously recorded frames keep the old value.
+    pub fn set(&self, value: T) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = value;
+    }
+
+    pub fn get(&self) -> T {
+        let own = self.0.read();
+        own.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl<T: Clone> From<T> for Replaceable<T> {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
 }
 
 /// Buffers that describe the camera and its shadow maps, and the camera's depth so far.
@@ -95,24 +128,30 @@ pub trait Canvas {
 pub struct Row {
     world: Mat4,
     inverse: Mat4,
-    previous: Mat4,
-    custom: [u32; 2],
+    /// First three rows of the object's previous world transform.
+    previous: [Vec4; 3],
+    custom: [u32; 4],
     seed: u32,
     place: u32,
+    unused: [u32; 2],
 }
 const _: () = assert!(size_of::<Row>() == 208);
 
 impl Row {
-    /// Pass where the object is and where it was in the last frame, the two numbers that the app
+    /// Pass the current and previous world transforms, the four custom values the app
     /// chose for its shaders, and a number that varies the pattern of missing pixels.
-    pub fn new(world: Mat4, previous: Mat4, custom: [u32; 2], seed: u32) -> Self {
+    ///
+    /// Both transforms support translation, rotation, scaling and shear. Neither may include a
+    /// projection.
+    pub fn new(world: Mat4, previous: Mat4, custom: [u32; 4], seed: u32) -> Self {
         Self {
             world,
             inverse: world.inverse(),
-            previous,
+            previous: [0, 1, 2].map(|i| previous.row(i)),
             custom,
             seed,
             place: 0,
+            unused: [0; 2],
         }
     }
 

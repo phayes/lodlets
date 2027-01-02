@@ -65,8 +65,10 @@ public struct Batch {
     sharpness: f32,
     // Camera sampling pattern for this frame. Shadows use zero.
     phase: u32,
-    // Copied to each `Row`, for materials with their own pipelines.
+    // The upper 16 bits hold the material ID assigned by name. The lower 16 bits hold the slot for
+    // a material with its own rendering pipelines.
     material: u32,
+    // Copy these flags to each `Row` for materials with custom pipelines.
     mesh_flags: u32,
     // Projection from view space to clip space.
     clip_from_view: mat4x4f,

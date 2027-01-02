@@ -61,12 +61,15 @@ use the same cache.
 Originals draw while a build is pending. If a member changes or disappears,
 the old membership is discarded. An object moving this frame stays separate.
 The cache also leaves out shear, non-uniform scale, shader displacement,
-custom instance words, triangle-only parts and incomplete or compact
-source fields. A mixed model needs one whole voxel part and forced voxel
+triangle-only parts and incomplete or compact source fields. Objects with
+custom numbers only join if the app supplies a function that chooses the
+numbers of each patch: `LodCombinedData` in Bevy, or the `combine` argument of
+`Chunks::update`. When an object's numbers change, the function runs again in
+that frame and the patch isn't rebuilt. A mixed model needs one whole voxel part and forced voxel
 mode. Palettes join by exact equality. More than 256 finishes reject a
 patch, preserving the original materials. Priority is unavailable in a
 resident voxel finish. This version does not combine per-material votes,
-simplify a full palette, cull interior cells or synthesize custom data.
+simplify a full palette or cull interior cells.
 
 Switches are whole-patch replacements. Aggregating coarse voxels can thicken
 or thin leaves, and a change of patch can be visible. There is no temporal

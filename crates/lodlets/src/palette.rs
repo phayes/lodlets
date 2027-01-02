@@ -160,6 +160,26 @@ impl Part {
         self.check_palette(scene)
     }
 
+    /// Maps each entry in [`Self::palette`] to its material index in [`ModelScene::materials`]. An
+    /// entry is `None` when the material is unknown, for example when voxels were saved without a
+    /// scene.
+    pub fn palette_materials(&self, scene: &ModelScene) -> Vec<Option<usize>> {
+        let ids = self.contents(scene).materials;
+        let mut own = ids.clone();
+        // After the base entries, each glowing material gets three dimmer shades if space permits.
+        for id in ids {
+            if own.len() + 3 > self.palette.len() {
+                break;
+            }
+            if scene.materials[id].emissive != Vec3::ZERO {
+                own.extend([id; 3]);
+            }
+        }
+        let mut own: Vec<_> = own.into_iter().map(Some).collect();
+        own.resize(self.palette.len(), None);
+        own
+    }
+
     pub(crate) fn check_palette(&self, scene: &ModelScene) -> Result<()> {
         let len = self.palette.len();
         let fits = if self.policy.lod.own.voxlets() {

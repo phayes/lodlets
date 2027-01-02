@@ -1054,14 +1054,14 @@ mod tests {
                         voxel_scale: 1.,
                         reach: 0.,
                         strength: 1.,
-                        custom: [0; 2],
+                        custom: [0; 4],
                     });
                 }
                 scene.advance();
                 let mut changed = bounds.update(&scene, last, &shapes);
                 changed.extend(scene.changed());
                 let about = |slot| Some((bounds.of(slot)?, 0));
-                tiles.update(&scene, (&changed, scene.redrawn()), about);
+                tiles.update(&scene, (&changed, scene.reshaped()), about);
                 last = Some(scene.frame());
 
                 for k in 0..60 {

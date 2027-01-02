@@ -14,10 +14,11 @@ use glam::{
 };
 use lodlets::{Use, Vertex, ViewQuality};
 use lodlets_wgpu::draw::{
-    Camera, FrameSettings, HandoffMode, Object, ObjectId, Program, Source, Totals, VoxelProgram,
+    Camera, Combine, FrameSettings, HandoffMode, JoinedCopy, Object, ObjectId, Program, Source,
+    Totals, VoxelProgram,
 };
 use screen::{COLORS, Screen, depth};
-use std::collections::HashSet;
+use std::{cell::Cell, collections::HashSet};
 use wesl::{Compiler, resolver::StandardResolver};
 use wgpu::{self as w, util::DeviceExt};
 
@@ -450,6 +451,7 @@ fn scene(camera: Camera, mode: HandoffMode, triangle_error: f32) -> Scene<'stati
             ..ViewQuality::MAX
         }),
         far: None,
+        combine: None,
     }
 }
 
@@ -900,7 +902,7 @@ fn shadows_that_stay_the_same_are_stored() {
     let mut app = start(&device, &queue);
     let mut trees = forest(30);
     // How many frames draw the shadows again.
-    let mut redrawn = |trees: &[Mat4], frames: u32, turn: f64| {
+    let redraws = |app: &mut App, trees: &[Mat4], frames: u32, turn: f64| {
         let mut count = 0;
         for i in 0..frames {
             let angle = turn * f64::from(i);
@@ -921,6 +923,7 @@ fn shadows_that_stay_the_same_are_stored() {
         assert!(app.counts.crowds > 0 && app.counts.objects > 0);
         count
     };
+    let mut redrawn = |trees: &[Mat4], frames, turn| redraws(&mut app, trees, frames, turn);
     // Voxels may still load in the first frames.
     redrawn(&trees, 10, 0.);
     assert_eq!(redrawn(&trees, 100, 0.), 0, "a still camera");
@@ -933,6 +936,13 @@ fn shadows_that_stay_the_same_are_stored() {
         trees[i].w_axis.x += 0.5;
         assert_eq!(redrawn(&trees, 10, 0.), count, "tree {i} moves");
     }
+
+    // Changing the custom value alone reuses stored shadows. Increasing the tree look
+    // version triggers one redraw.
+    app.mark = 1;
+    assert_eq!(redraws(&mut app, &trees, 10, 0.), 0, "new custom values");
+    app.look_version = 1;
+    assert_eq!(redraws(&mut app, &trees, 10, 0.), 1, "a new look version");
 }
 
 #[test]
@@ -1367,12 +1377,13 @@ fn custom(module: &str) -> String {
     compiler.compile_module(&module).unwrap().to_string()
 }
 
-#[test]
-#[ignore = "uses a native wgpu adapter"]
-fn triangles_and_voxels_read_the_numbers_of_their_tree() {
-    let (device, queue) = open();
-    let source = tree::bake((&device, &queue)).unwrap();
-    let mut shaders = programs(&device).unwrap();
+/// Material ID assigned to "Leaf" in [`numbered`].
+const LEAF: u16 = 200;
+
+/// Runs the example with the triangle and voxel test shaders from `tests/custom`.
+fn numbered(device: &w::Device, queue: &w::Queue) -> App {
+    let source = tree::bake((device, queue)).unwrap();
+    let mut shaders = programs(device).unwrap();
     let triangles = Program {
         source: custom("triangles").into(),
         vertex: "vertex",
@@ -1393,7 +1404,15 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         shadow: "shadow",
         resources: None,
     };
-    let mut app = App::new((&device, &queue), shaders, &source, SIZE).unwrap();
+    shaders.programs.materials = [("Leaf".to_owned(), LEAF)].into();
+    App::new((device, queue), shaders, &source, SIZE).unwrap()
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn triangles_and_voxels_read_the_numbers_of_their_tree() {
+    let (device, queue) = open();
+    let mut app = numbered(&device, &queue);
 
     // Each third of the image contains one tree. Its ID comes from the example's `custom` field.
     let trees = [-8., 0., 8.].map(|x| Mat4::from_translation(Vec3::new(x, 0., 0.)));
@@ -1402,14 +1421,112 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         scene.trees = &trees;
         draw(&mut app, &scene);
         let image: Vec<[u8; 4]> = read(&device, &queue, &app.screen.colors[1]);
-        let mut covered = [0; 3];
+        let (mut wood, mut leaves) = ([0; 3], [0; 3]);
         for (i, pixel) in image.iter().enumerate().filter(|(_, p)| p[3] == 255) {
             let tree = i % SIZE.x as usize * 3 / SIZE.x as usize;
-            assert_eq!(pixel[..2], [tree as u8, 0], "{mode:?}");
-            covered[tree] += usize::from(pixel[2] == blue);
+            assert_eq!(pixel[0], tree as u8, "{mode:?}");
+            // Only leaves switch to voxels. The renderer still draws the trunk with triangles.
+            match pixel[1] {
+                0 => {
+                    assert_eq!(pixel[2], 0, "{mode:?}: {pixel:?}");
+                    wood[tree] += 1;
+                }
+                number => {
+                    assert_eq!([number, pixel[2]], [LEAF as u8, blue], "{mode:?}");
+                    leaves[tree] += 1;
+                }
+            }
         }
-        eprintln!("{mode:?}: {covered:?} pixels");
-        assert!(covered.iter().all(|&n| n > 1000));
+        eprintln!("{mode:?}: {wood:?} pixels of wood, {leaves:?} of leaves");
+        assert!(wood.iter().all(|&n| n > 50) && leaves.iter().all(|&n| n > 1000));
+    }
+}
+
+/// Checks that tree 1 casts no voxel shadow in either cached shadow maps or maps redrawn every
+/// frame.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn voxel_shadows_read_the_numbers_of_their_tree() {
+    let (device, queue) = open();
+    let mut app = numbered(&device, &queue);
+    for store in [false, true] {
+        // Tree IDs start at zero. Moving a tree to x = 1000 puts it outside the shadow map.
+        let mut shadow = |places: [f32; 3]| {
+            let trees = places.map(|x| Mat4::from_translation(Vec3::new(x, 0., 0.)));
+            let mut scene = Scene {
+                shadow_reach: 14.,
+                trees: &trees,
+                ..scene(camera(20.), HandoffMode::Voxels, 1.)
+            };
+            scene.settings.store_shadows = store;
+            for _ in 0..10 {
+                draw(&mut app, &scene);
+            }
+            assert_eq!(app.stored, store);
+            read::<f32>(&device, &queue, &app.screen.shadow)
+        };
+        let hidden = shadow([-8., 0., 8.]);
+        let missing = shadow([-8., 1000., 8.]);
+        let shown = shadow([0., 1000., 8.]);
+
+        let covered = |own: &[f32]| own.iter().filter(|&&d| d > 0.).count();
+        let differ = |a: &[f32], b: &[f32]| {
+            let pairs = a.iter().zip(b);
+            pairs.filter(|(a, b)| (**a > 0.) != (**b > 0.)).count()
+        };
+        let (casters, wrong) = (covered(&missing), differ(&hidden, &missing));
+        eprintln!("stored: {store}, {wrong} of {casters} pixels differ");
+        assert!(casters > 1000 && wrong < casters / 100);
+        // Verify that a different tree at the same position casts a shadow.
+        assert!(differ(&hidden, &shown) > casters / 4);
+    }
+}
+
+/// Checks that the far mesh receives the app's combined values and displays changes in the next
+/// frame without a rebuild.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn far_meshes_read_combined_numbers() {
+    let (device, queue) = open();
+    let source = tree::bake((&device, &queue)).unwrap();
+    let mut shaders = programs(&device).unwrap();
+    shaders.programs.far.source = custom("far").into();
+    let mut app = App::new((&device, &queue), shaders, &source, SIZE).unwrap();
+    let trees = grove(6, Vec3::ZERO);
+
+    // The first tree has ID zero.
+    let calls = Cell::new(0);
+    let highest = |copies: &[JoinedCopy]| {
+        calls.set(calls.get() + 1);
+        let all = copies.iter().map(|own| own.custom[0]);
+        [all.max().unwrap(), 0, 0, copies.len() as u32]
+    };
+    let doubled = |copies: &[JoinedCopy]| highest(copies).map(|own| 2 * own);
+    let combine = |function, version| Some(Combine { function, version });
+    let plain = Scene {
+        shadow_reach: 24.,
+        settings: settings(ViewQuality::MEDIUM),
+        far: Some(0.3),
+        trees: &trees,
+        ..scene(camera(130.), HandoffMode::Auto, 1.)
+    };
+    wait_for_far_meshes(&mut app, &plain, 1);
+    for (combine, expected, runs) in [
+        (None, [0, 0], 0),
+        (combine(&highest, 0), [35, 36], 1),
+        (combine(&highest, 0), [35, 36], 0),
+        (combine(&doubled, 1), [70, 72], 1),
+        (None, [0, 0], 0),
+    ] {
+        app.draw(&Scene { combine, ..plain }).unwrap();
+        assert_eq!(app.counts.far_draws, 1);
+        assert_eq!(calls.take(), runs);
+        let image: Vec<[u8; 4]> = read(&device, &queue, &app.screen.colors[1]);
+        let own = image.iter().filter(|p| p[2..] == [255, 255]);
+        let own: Vec<_> = own.collect();
+        eprintln!("{} pixels have {expected:?}", own.len());
+        assert!(own.len() > 1000);
+        assert!(own.iter().all(|p| p[..2] == expected), "{expected:?}");
     }
 }
 
@@ -1823,6 +1940,7 @@ fn far_meshes_look_like_the_trees() {
         mode: HandoffMode::Auto,
         settings: settings(ViewQuality::MEDIUM),
         far: None,
+        combine: None,
     };
     let (alone, _) = app.draw(&scene).unwrap();
     let expected = Shot::new(&device, &queue, &app.screen);

@@ -1,7 +1,9 @@
-//! Checks an app's own functions for moving triangles and for changing the colours of voxels.
+//! Checks how the app's shaders move triangles and recolour triangles, voxels and far meshes.
 use super::*;
 use bevy::time::TimeUpdateStrategy;
-use bevy_lodlets::{LodColorPlugin, LodColorValues, LodMovement, ShowRepresentations};
+use bevy_lodlets::{
+    LodColorPlugin, LodColorTable, LodCombinedData, LodCopy, LodMovement, ShowRepresentations,
+};
 
 const EDGES: &str = "voxlets: { finest: 0.025, levels: 3 }";
 
@@ -26,23 +28,40 @@ fn gust(root: Vec3, time: f32) -> Vec3 {
     )
 }
 
-/// One of the values selects what to do. Zero changes nothing.
+/// `lod_table[3].w` selects which input to display. Zero preserves the original colour.
 const RECOLOR: &str = "
-    fn recolor(
-        color: vec3f, world: vec3f, normal: vec3f, custom: vec2u, values: array<vec4f, 4>,
-    ) -> vec3f {
-        let own = values[3];
-        if own.w == 4. { return vec3f(vec2f(custom), 0.) / 100. + own.xyz; }
-        if own.w == 1. { return color.zxy * own.xyz; }
-        if own.w == 2. { return world + own.xyz; }
-        if own.w == 3. { return 0.5 * normal + own.xyz; }
-        return color;
+    fn recolor(s: LodSurface) -> vec3f {
+        let own = lod_table[3];
+        if own.w == 1. { return s.color.zxy * own.xyz; }
+        if own.w == 2. { return s.world + own.xyz; }
+        if own.w == 3. { return 0.5 * s.normal + own.xyz; }
+        if own.w == 4. { return vec3f(s.custom.xyz) / 100. + own.xyz; }
+        if own.w == 5. {
+            let known = select(0.2, 0.8, s.material == 7u);
+            return vec3f(f32(s.custom.w) / 100., known, select(0.2, 0.8, s.material == LOD_MIXED));
+        }
+        if own.w == 6. { return s.color * bitcast<vec3f>(s.custom.xyz); }
+        // Snow, which hides the colour where the surface faces up.
+        if own.w == 7. { return mix(s.color, vec3f(0.9), smoothstep(0.4, 0.8, s.normal.y)); }
+        return s.color;
     }
 ";
 
 /// Adds the colour function. Call this before the app finishes setting up its plugins.
 pub(crate) fn install(app: &mut App) {
-    app.add_plugins(LodColorPlugin::new(RECOLOR));
+    app.add_plugins(LodColorPlugin::new(RECOLOR).with_material(NAME, 7));
+}
+
+/// Sets the fourth table row to select and configure a [`RECOLOR`] check.
+fn choose(check: &mut Check, values: Vec4) {
+    let mut table = check.app.world_mut().resource_mut::<LodColorTable>();
+    table.0 = vec![Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, values];
+}
+
+/// Reads the gamma-encoded RGB channels from Bevy's buffer of surface data.
+fn stored(pixel: &[u32; 16]) -> Vec3 {
+    let [r, g, b, _] = pixel[8].to_le_bytes().map(|v| f32::from(v) / 255.);
+    Vec3::new(r, g, b)
 }
 
 fn wind(check: &mut Check, source: &str) -> Handle<Shader> {
@@ -333,33 +352,104 @@ fn broken(check: &mut Check, baker: &ModelBaker) -> Result<()> {
     Ok(())
 }
 
-/// Voxels and far meshes must show what the function returns, and nothing else may change.
+/// Checks the colour function's inputs, its results at different distances and its cost for many
+/// copies.
 pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
-    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
-    let asset = check.add(rock(12, false).bake_with(baker, &settings)?);
-    let shot = shots().remove(1);
-    let group = far::far_group(0.05, f32::INFINITY);
-    let group = check.app.world_mut().spawn(group).id();
-    let cases = [
-        ("meshlets", HandoffMode::Mesh, None),
-        ("voxels", HandoffMode::Voxels, None),
-        ("far mesh", HandoffMode::Voxels, Some(group)),
-    ];
-    for (name, mode, group) in cases {
-        let models = far::spawn(check, &asset, &[Transform::IDENTITY], &[73], group);
-        let mut model = check.app.world_mut().get_mut::<LodModel>(models[0]);
-        let model = model.as_mut().unwrap();
-        (model.mode, model.custom) = (mode, [60, 35]);
-        // Expect zeros for a far mesh because it combines several models.
-        let custom = if group.is_none() {
-            Vec3::new(0.6, 0.35, 0.)
+    shown(check, baker)?;
+    motion(check, baker)?;
+    alike_everywhere(check, baker)?;
+    crowd(check, baker)
+}
+
+/// A combination of rendering options to check.
+struct Case {
+    name: &'static str,
+    mode: HandoffMode,
+    /// Whether to put the model in a far mesh group.
+    grouped: bool,
+    /// Whether the app supplies custom data for the far mesh.
+    combined: bool,
+    /// Whether to use a custom material for triangles.
+    dressed: bool,
+}
+
+const TRIANGLES: Case = Case {
+    name: "triangles",
+    mode: HandoffMode::Mesh,
+    grouped: false,
+    combined: false,
+    dressed: false,
+};
+const VOXELS: Case = Case {
+    name: "voxels",
+    mode: HandoffMode::Voxels,
+    ..TRIANGLES
+};
+const FAR: Case = Case {
+    name: "far mesh",
+    grouped: true,
+    combined: true,
+    ..VOXELS
+};
+
+impl Case {
+    /// Spawns a model with the supplied custom data and waits for rendering to settle. Returns the
+    /// model entity and, if present, its far group entity.
+    fn spawn(
+        &self,
+        check: &mut Check,
+        asset: &Handle<LodModelAsset>,
+        subject: &Subject,
+        custom: [u32; 4],
+    ) -> Result<Vec<Entity>> {
+        if self.combined {
+            let first = LodCombinedData::new(|copies: &[LodCopy]| copies[0].custom);
+            check.app.insert_resource(first);
         } else {
-            Vec3::ZERO
-        };
+            check.app.world_mut().remove_resource::<LodCombinedData>();
+        }
+        let group = self.grouped.then(|| {
+            let group = far::far_group(0.05, f32::INFINITY);
+            check.app.world_mut().spawn(group).id()
+        });
+        let mut all = far::spawn(check, asset, &[Transform::IDENTITY], &[73], group);
+        if self.dressed {
+            let materials = custom::dress(check, subject);
+            check.app.world_mut().entity_mut(all[0]).insert(materials);
+        }
+        let mut model = check.app.world_mut().get_mut::<LodModel>(all[0]).unwrap();
+        (model.mode, model.custom) = (self.mode, custom);
+        all.extend(group);
         far::settle(check)?;
+        Ok(all)
+    }
+}
+
+/// Checks that only the colour changes and that it matches the shader's result in each
+/// representation.
+fn shown(check: &mut Check, baker: &ModelBaker) -> Result<()> {
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
+    let subject = rock(12, false);
+    let asset = check.add(subject.bake_with(baker, &settings)?);
+    let shot = shots().remove(1);
+    let own = Case {
+        name: "triangles with an app's material",
+        dressed: true,
+        ..TRIANGLES
+    };
+    let zeros = Case {
+        name: "far mesh without a function",
+        combined: false,
+        ..FAR
+    };
+    for case in [TRIANGLES, own, VOXELS, zeros, FAR] {
+        let name = case.name;
+        let models = case.spawn(check, &asset, &subject, [60, 35, 20, 45])?;
+        // Without `LodCombinedData`, the far mesh reads four zeros.
+        let known = !case.grouped || case.combined;
+        let custom = Vec4::new(0.6, 0.35, 0.2, 0.45) * f32::from(known);
         let mut image = |values: Vec4| {
-            let mut own = check.app.world_mut().resource_mut::<LodColorValues>();
-            own.0[3] = values;
+            choose(check, values);
             far::view(check, &shot)
         };
         let plain = image(Vec4::ZERO)?;
@@ -373,6 +463,7 @@ pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
             Vec4::new(0.45, 0.5, 0.55, 2.),
             Vec4::new(0.5, 0.45, 0.4, 3.),
             Vec4::new(0.2, 0.25, 0.3, 4.),
+            Vec4::new(0., 0., 0., 5.),
         ] {
             let changed = image(values)?;
             let mut covered = 0;
@@ -386,15 +477,7 @@ pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                     continue;
                 }
                 covered += 1;
-                if group.is_none() && mode == HandoffMode::Mesh {
-                    ensure!(a == b, "{name}: pixel {i} changed");
-                    continue;
-                }
-                let bytes = |p: &[u32; 16]| {
-                    let [r, g, b, _] = p[8].to_le_bytes().map(|v| f32::from(v) / 255.);
-                    Vec3::new(r, g, b)
-                };
-                let color = bytes(a).powf(2.2);
+                let color = stored(a).powf(2.2);
                 let at = UVec2::new(i as u32 % SIDE, i as u32 / SIDE).as_vec2() + 0.5;
                 let at = (at / SIDE as f32 * 2. - 1.) * Vec2::new(1., -1.);
                 let away = lens.near / f32::from_bits(a[0]);
@@ -403,27 +486,47 @@ pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 let expected = match values.w {
                     1. => color.zxy() * own,
                     2. => world + own,
-                    4. => custom + own,
+                    4. => custom.truncate() + own,
+                    5. if case.grouped => Vec3::new(custom.w, 0.2, 0.8),
+                    5. => Vec3::new(custom.w, 0.8, 0.2),
                     _ => 0.5 * unpack(a[11]) + own,
                 };
                 let expected = expected.clamp(Vec3::ZERO, Vec3::ONE).powf(1. / 2.2);
                 // Dark colours change quickly on this scale, so allow for more rounding there.
                 let most = expected.map(|v| if v < 0.2 { 0.05 } else { 0.012 });
-                let apart = (bytes(b) - expected).abs();
+                let apart = (stored(b) - expected).abs();
                 ensure!(
                     apart.cmple(most).all(),
                     "{name}: pixel {i} has the colour {} instead of {expected} for {values}",
-                    bytes(b)
+                    stored(b)
                 );
             }
             ensure!(covered > 1000, "{name}: only {covered} pixels");
         }
 
+        // Check the frame immediately after changing the copy's custom data.
+        if known {
+            choose(check, Vec4::new(0., 0., 0., 4.));
+            far::view(check, &shot)?;
+            let mut model = check.app.world_mut().get_mut::<LodModel>(models[0]);
+            model.as_mut().unwrap().custom = [25, 50, 75, 0];
+            check.app.update();
+            let expected = Vec3::new(0.25, 0.5, 0.75).powf(1. / 2.2);
+            let image = check.read()?;
+            let covered: Vec<_> = image.iter().filter(|p| p[0] != 0).collect();
+            let right = covered.iter();
+            let right = right.filter(|p| (stored(p) - expected).abs().max_element() <= 0.012);
+            let (right, covered) = (right.count(), covered.len());
+            ensure!(
+                covered > 1000 && right == covered,
+                "{name}: only {right} of {covered} pixels show the change in the next frame"
+            );
+        }
+
         // Debug colours must stay readable.
         let (camera, values) = (check.camera, Vec4::new(0.9, 1.3, 0.4, 1.));
         let mut painted = |values| {
-            let mut own = check.app.world_mut().resource_mut::<LodColorValues>();
-            own.0[3] = values;
+            choose(check, values);
             let mut camera = check.app.world_mut().entity_mut(camera);
             camera.insert(ShowRepresentations);
             far::view(check, &shot)
@@ -436,8 +539,192 @@ pub(super) fn colors(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         camera.remove::<ShowRepresentations>();
         far::despawn(check, models);
     }
-    check.app.world_mut().despawn(group);
-    check.app.update();
-    println!("An app can change the colours of voxels and far meshes.");
+    println!("An app can change the colours of triangles, voxels and far meshes.");
+    Ok(())
+}
+
+/// Checks that motion vectors point back to each point's previous position, even when the moving
+/// copy is scaled or mirrored.
+fn motion(check: &mut Check, baker: &ModelBaker) -> Result<()> {
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
+    let asset = check.add(rock(12, false).bake_with(baker, &settings)?);
+    let shot = shots().remove(1);
+    check.look(&shot);
+    choose(check, Vec4::ZERO);
+    let Projection::Perspective(lens) = &shot.projection else {
+        unreachable!()
+    };
+    let (camera, tan) = (shot.camera.to_matrix(), (0.5 * lens.fov).tan());
+    let screen = |world: Vec3| {
+        let p = camera.inverse().transform_point3(world);
+        p.xy() / (-p.z * tan) * Vec2::new(0.5, -0.5)
+    };
+    let turned = Transform::from_xyz(0.1, 0.05, 0.).with_rotation(Quat::from_rotation_y(0.7));
+    for case in [TRIANGLES, VOXELS] {
+        for scale in [Vec3::new(0.6, 0.8, 0.7), Vec3::new(-0.6, 0.8, 0.7)] {
+            let image = check.film(|world, parent| {
+                let mut model = LodModel::new(asset.clone());
+                (model.mode, model.error_scale) = (case.mode, 0.);
+                world.spawn((model, turned.with_scale(scale), ChildOf(parent)));
+            })?;
+            let (mut covered, mut worst, mut furthest) = (0, 0f32, 0f32);
+            for (i, p) in image.iter().enumerate().filter(|(_, p)| p[0] != 0) {
+                let at = UVec2::new(i as u32 % SIDE, i as u32 / SIDE).as_vec2() + 0.5;
+                let at = (at / SIDE as f32 * 2. - 1.) * Vec2::new(1., -1.);
+                let away = lens.near / f32::from_bits(p[0]);
+                let now = camera.transform_point3((at * tan * away).extend(-away));
+                // The last movement translated every point by the same amount.
+                let last = step().to_matrix().inverse().transform_point3(now);
+                let expected = screen(now) - screen(last);
+                let own = Vec2::new(f32::from_bits(p[1]), f32::from_bits(p[2]));
+                ensure!(
+                    own.is_finite() && expected.is_finite(),
+                    "{} scaled by {scale}: pixel {i} moves by {own} instead of {expected}",
+                    case.name
+                );
+                worst = worst.max((own - expected).abs().max_element());
+                furthest = furthest.max(expected.length());
+                covered += 1;
+            }
+            let name = case.name;
+            println!("  {name} scaled by {scale}: motion up to {furthest}, at most {worst} off");
+            ensure!(
+                covered > 1000 && worst < 2e-4 && furthest > 0.01,
+                "{name} scaled by {scale}: wrong motion vectors on {covered} pixels"
+            );
+        }
+    }
+    println!("Motion vectors are right for scaled and mirrored copies.");
+    Ok(())
+}
+
+/// Checks that a tint scales the colour by the same factor on triangles, voxels and far meshes.
+fn alike_everywhere(check: &mut Check, baker: &ModelBaker) -> Result<()> {
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
+    let mut images = check.app.world_mut().resource_mut::<Assets<Image>>();
+    // The trunk has a texture and a normal map.
+    let subjects = [("rock", rock(12, false)), ("trunk", trunk(&mut images)?)];
+    let shot = shots().remove(1);
+    let tint = Vec3::new(0.5, 1.6, 0.8);
+    let [r, g, b] = tint.to_array().map(f32::to_bits);
+    for (subject_name, subject) in &subjects {
+        let asset = check.add(subject.bake_with(baker, &settings)?);
+        let mut means = vec![];
+        for case in [TRIANGLES, VOXELS, FAR] {
+            let models = case.spawn(check, &asset, subject, [r, g, b, 0])?;
+            let mut covered = |mode: f32| -> Result<Vec<Vec3>> {
+                choose(check, mode * Vec4::W);
+                let image = far::view(check, &shot)?;
+                let covered: Vec<_> = image.iter().filter(|p| p[0] != 0).map(stored).collect();
+                ensure!(covered.len() > 1000, "only {} pixels", covered.len());
+                Ok(covered)
+            };
+            let images = [covered(0.)?, covered(6.)?, covered(7.)?];
+            let name = format!("{subject_name}, {}", case.name);
+
+            // Both images round each channel to 8 bits. The tint also scales the first image's
+            // rounding error.
+            let scale = tint.powf(1. / 2.2);
+            let most = (0.5 * scale + 0.6) / 255.;
+            ensure!(
+                images[0].len() == images[1].len(),
+                "{name}: the shape changed"
+            );
+            for (plain, tinted) in images[0].iter().zip(&images[1]) {
+                let expected = (plain * scale).min(Vec3::ONE);
+                ensure!(
+                    (tinted - expected).abs().cmple(most).all(),
+                    "{name}: {plain} became {tinted} instead of {expected}"
+                );
+            }
+
+            let [plain, tinted, snowy] = images.map(|image| {
+                let sum: Vec3 = image.iter().map(|own| own.powf(2.2)).sum();
+                sum / image.len() as f32
+            });
+            println!(
+                "  {name}: {plain} becomes {tinted}, {} times",
+                tinted / plain
+            );
+            means.push((name, plain, tinted, snowy));
+            far::despawn(check, models);
+        }
+
+        // Allow for the colour difference already present before tinting. Report snow separately
+        // because coverage depends on which way each surface faces.
+        let (_, plain, tinted, snowy) = means[0].clone();
+        for (name, own_plain, own_tinted, own_snowy) in &means[1..] {
+            let before = (own_plain / plain - 1.).abs();
+            let after = (own_tinted / tinted - 1.).abs();
+            let snow = (own_snowy / snowy - 1.).abs();
+            println!(
+                "  {name}: {before} from triangles without a change, {after} tinted, {snow} in snow"
+            );
+            ensure!(
+                (after - before).max_element() < 0.02,
+                "{name}: the tint looks different on triangles"
+            );
+        }
+    }
+    println!("A multiplied colour matches at every distance.");
+    Ok(())
+}
+
+/// Checks that giving 10,000 copies distinct custom data leaves draw counts and memory use
+/// unchanged.
+fn crowd(check: &mut Check, baker: &ModelBaker) -> Result<()> {
+    const ROW: u32 = 100;
+    let settings = format!("{EDGES}\ndefaults: {{ lod: [meshlets, voxlets] }}");
+    let asset = check.add(rock(6, false).bake_with(baker, &settings)?);
+    check.look(&shots()[0]);
+    choose(check, 4. * Vec4::W);
+    let mut results = vec![];
+    for differ in [false, true] {
+        let copies = (0..ROW * ROW).map(|i| {
+            let at = (UVec2::new(i % ROW, i / ROW).as_vec2() + 0.5) / ROW as f32 - 0.5;
+            let model = LodModel {
+                seed: Some(i),
+                custom: if differ {
+                    [i % ROW, i / ROW, i * 7 % 100, i]
+                } else {
+                    [50, 50, 50, 50]
+                },
+                ..LodModel::new(asset.clone())
+            };
+            let pose = Transform::from_translation(at.extend(0.));
+            (model, pose.with_scale(Vec3::splat(0.8 / ROW as f32)))
+        });
+        let copies: Vec<_> = copies.collect();
+        let copies = check.app.world_mut().spawn_batch(copies).collect();
+        check.wait()?;
+        // Counts from the GPU arrive a few frames late.
+        for _ in 0..8 {
+            check.app.update();
+            check.read()?;
+        }
+        let image = check.read()?;
+        let colors = image.iter().filter(|p| p[0] != 0).map(|p| p[8] & 0xff_ffff);
+        let colors: std::collections::HashSet<_> = colors.collect();
+        let stats = check.stats();
+        let memory = [stats.list_bytes, stats.resident_bytes, stats.peak_bytes];
+        println!(
+            "  10,000 copies, {}: {} draw calls, {} colours, bytes {memory:?}",
+            if differ { "different" } else { "equal" },
+            stats.draws,
+            colors.len()
+        );
+        results.push((stats.draws, memory, colors.len()));
+        far::despawn(check, copies);
+    }
+    let (equal, different) = (&results[0], &results[1]);
+    ensure!(
+        equal.0 == different.0 && equal.1 == different.1,
+        "different numbers cost more"
+    );
+    ensure!(
+        equal.2 == 1 && different.2 > 1000,
+        "the copies have the wrong colours"
+    );
+    println!("Different numbers for each copy add no draw calls and no memory.");
     Ok(())
 }

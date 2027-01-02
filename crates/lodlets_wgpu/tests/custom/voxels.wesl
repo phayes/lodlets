@@ -1,5 +1,5 @@
 import lodlets::draw::voxlets::object_words;
-// Store the two `custom` values in the red and green channels of the normal output.
+// Write the object's first custom value to red and its material ID to green in the normal output.
 // Set blue to distinguish voxel pixels from triangle pixels.
 import lodlets::draw::voxlets::{Box, box_corner, camera_hit, shadow_hit};
 
@@ -18,8 +18,13 @@ fn vertex(@builtin(instance_index) instance: u32, @builtin(vertex_index) index: 
 @fragment
 fn camera(in: Box) -> Output {
     let hit = camera_hit(in, 0.);
-    return Output(vec4f(0.), vec4f(vec2f(object_words(in)), 255., 255.) / 255., vec2f(0.), hit.depth);
+    let own = vec2f(f32(object_words(in).x), f32(hit.surface.material));
+    return Output(vec4f(0.), vec4f(own, 255., 255.) / 255., vec2f(0.), hit.depth);
 }
 
+// Skip the shadow when the object's first custom value is 1.
 @fragment
-fn shadow(in: Box) -> @builtin(frag_depth) f32 { return shadow_hit(in); }
+fn shadow(in: Box) -> @builtin(frag_depth) f32 {
+    if object_words(in).x == 1u { discard; }
+    return shadow_hit(in);
+}

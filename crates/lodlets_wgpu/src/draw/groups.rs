@@ -5,7 +5,7 @@ use super::{
     draw::Kind,
     gpu::{self, GpuError, Row, guarded},
     handoff::WIDTH,
-    ids::{GroupId, Key},
+    ids::{GroupId, Key, ObjectId},
     meshes::Meshes,
     model::{DrawModel, Pipelines},
     plan::{Fade, Gauge, Object, Section, chunks},
@@ -135,6 +135,67 @@ pub struct Member {
     pub mode: HandoffMode,
 }
 
+/// One model instance in a far mesh or world chunk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JoinedCopy {
+    pub object: ObjectId,
+    /// The model ID stored in [`DrawModel::id`].
+    pub model: u64,
+    /// Transform from model to world coordinates. The last column contains the copy's position.
+    pub world: Mat4,
+    /// The copy's [`Object::custom`](super::Object::custom).
+    pub custom: [u32; 4],
+}
+
+/// Chooses four shared shader values for a far mesh or world chunk.
+///
+/// All copies in a combined mesh share one set of values. For example, return the average tint or
+/// the most common material choice. Shaders read the result with `object_words(in)`. The function
+/// runs again when copies join, leave or change their custom data. Changing only that data updates
+/// the next frame without rebuilding the mesh.
+#[derive(Clone, Copy)]
+pub struct Combine<'a> {
+    /// Receives all copies in the mesh in no guaranteed order and returns their shared values.
+    pub function: &'a dyn Fn(&[JoinedCopy]) -> [u32; 4],
+    /// Change the version whenever the same copies could produce a different result. This makes the
+    /// renderer call the function again for every mesh.
+    pub version: u64,
+}
+
+/// Cached result of [`Combine`] and the inputs used to compute it.
+#[derive(Default)]
+pub(super) struct Combined {
+    pub custom: [u32; 4],
+    /// [`Combine::version`] used for the cached result, or `None` before the first calculation.
+    version: Option<u64>,
+    /// Custom values for each copy in input order.
+    customs: Vec<[u32; 4]>,
+}
+
+impl Combined {
+    /// Recomputes the result when the version or any copy's custom data changes. Supply the same
+    /// copies in the same order each time. Calls can reuse `list` as temporary storage.
+    pub fn update(
+        &mut self,
+        combine: Combine,
+        copies: impl Iterator<Item = JoinedCopy> + Clone,
+        list: &mut Vec<JoinedCopy>,
+    ) {
+        let version = Some(combine.version);
+        let customs = copies.clone().map(|own| own.custom);
+        if self.version == version && customs.eq(self.customs.iter().copied()) {
+            return;
+        }
+
+        list.clear();
+        list.extend(copies);
+        self.customs.clear();
+        self.customs.extend(list.iter().map(|own| own.custom));
+        self.version = version;
+        self.custom = (combine.function)(list);
+    }
+}
+
 /// Cell width and members used to build a particular mesh.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Recipe {
@@ -223,6 +284,8 @@ struct Ready {
     place: Place,
     /// Maximum share this frame, increasing gradually as the mesh appears.
     eased: u32,
+    /// Shared custom values that shaders read for this mesh.
+    combined: Combined,
 }
 
 impl Ready {
@@ -235,6 +298,9 @@ impl Ready {
 struct Group {
     settings: Option<FarGroup>,
     recipe: Recipe,
+    /// Custom values in `recipe` member order, empty when no combining function is set. A colour
+    /// change alone requires no mesh rebuild.
+    customs: Vec<[u32; 4]>,
     /// Weak references let replaced models release their buffers immediately.
     models: Vec<Weak<DrawModel>>,
     place: Option<Place>,
@@ -256,6 +322,27 @@ struct Group {
 }
 
 impl Group {
+    /// Updates the finished mesh's shared values. Reuse `list` as temporary storage across groups.
+    fn combine(&mut self, combine: Option<Combine>, list: &mut Vec<JoinedCopy>) {
+        let Some(ready) = &mut self.ready else { return };
+        let Some(combine) = combine else {
+            ready.combined = Combined::default();
+            return;
+        };
+        // Match members by key in sorted order. New arrivals may be missing from the finished mesh.
+        let mut all = self.recipe.members.iter().zip(&self.customs);
+        let shown = ready.recipe.members.iter().filter_map(move |member| {
+            let (_, &custom) = all.find(|(own, _)| own.key == member.key)?;
+            Some(JoinedCopy {
+                object: member.key.0,
+                model: member.key.1,
+                world: member.world,
+                custom,
+            })
+        });
+        ready.combined.update(combine, shown, list);
+    }
+
     /// Prioritize visible groups, then the strongest camera demand.
     fn urgency(&self, other: &Self) -> Ordering {
         let wanted = self.wanted.total_cmp(&other.wanted);
@@ -405,8 +492,11 @@ pub struct Update<'a> {
     pub settings: HashMap<GroupId, FarGroup>,
     /// Pass [`FarQuality::pitch_scale`](lodlets::FarQuality::pitch_scale).
     pub pitch_scale: f32,
-    /// Group, member and uploaded model for each ready copy.
-    pub members: Vec<(GroupId, Member, &'a Arc<DrawModel>)>,
+    /// Each ready copy's group, membership data, [`Object::custom`](super::Object::custom) and
+    /// uploaded model.
+    pub members: Vec<(GroupId, Member, [u32; 4], &'a Arc<DrawModel>)>,
+    /// Selects four shared values for each far mesh. With `None`, shaders read four zeros.
+    pub combine: Option<Combine<'a>>,
     /// Groups still waiting for member uploads.
     pub loading: HashSet<GroupId>,
     /// Target byte budget for all finished meshes together.
@@ -422,7 +512,7 @@ impl Groups {
         pipelines: &Arc<Pipelines>,
         update: Update,
     ) -> FarTotals {
-        let most_bytes = update.most_bytes;
+        let (most_bytes, combine) = (update.most_bytes, update.combine);
         self.follow(update);
         self.collect((device, queue), pipelines);
         self.advance((device, queue));
@@ -430,6 +520,10 @@ impl Groups {
         self.start((device, queue), pipelines, most_bytes);
         if self.groups.values().all(|g| g.ready.is_none()) {
             self.atlas.clear();
+        }
+        let mut list = vec![];
+        for group in self.groups.values_mut() {
+            group.combine(combine, &mut list);
         }
         let totals = self.totals();
         // Clear last frame's requests before cameras register new ones.
@@ -449,10 +543,10 @@ impl Groups {
         let ready = self.groups.values().filter_map(|g| g.ready.as_ref());
         let mut ready: Vec<_> = ready.collect();
         ready.sort_unstable_by_key(|ready| ready.row);
-        // A far mesh combines several objects, so it has no single pair of custom values. Its
-        // seed depends on the camera, so shaders get that from elsewhere.
-        let row = |world| Row::new(world, world, [0; 2], 0);
-        let ready = ready.iter().map(|ready| row(ready.world()));
+        // Each camera supplies its own seed, so the shared row can use zero.
+        let row = |world, custom| Row::new(world, world, custom, 0);
+        let ready = ready.iter();
+        let ready = ready.map(|ready| row(ready.world(), ready.combined.custom));
         ready.collect()
     }
 
@@ -462,14 +556,15 @@ impl Groups {
             settings,
             pitch_scale,
             mut members,
+            combine,
             loading,
             ..
         } = update;
         self.groups.retain(|id, _| settings.contains_key(id));
-        members.retain(|(group, member, model)| {
+        members.retain(|(group, member, _, model)| {
             settings.contains_key(group) && model.far_parts(member.mode).next().is_some()
         });
-        members.sort_unstable_by_key(|(group, member, _)| (*group, member.key));
+        members.sort_unstable_by_key(|(group, member, ..)| (*group, member.key));
 
         let mut all = members.as_slice();
         let mut order: Vec<_> = settings.into_iter().collect();
@@ -483,10 +578,14 @@ impl Groups {
             let right = pitch.is_finite() && pitch > 0.;
             let recipe = Recipe {
                 pitch: if right { pitch } else { 0. },
-                members: own.iter().map(|(_, member, _)| member.clone()).collect(),
+                members: own.iter().map(|(_, member, ..)| member.clone()).collect(),
             };
             let group = self.groups.entry(id).or_default();
             group.settings = Some(settings);
+            group.customs.clear();
+            if combine.is_some() {
+                group.customs.extend(own.iter().map(|own| own.2));
+            }
             let calm = group.recipe == recipe && !loading.contains(&id);
             group.calm = if calm {
                 group.calm.saturating_add(1)
@@ -494,7 +593,7 @@ impl Groups {
                 0
             };
             if group.recipe != recipe {
-                let models = own.iter().map(|(_, member, model)| (member, *model));
+                let models = own.iter().map(|(_, member, _, model)| (member, *model));
                 group.place = Place::new(models);
                 group.models = own
                     .iter()
@@ -643,6 +742,7 @@ impl Groups {
                         recipe: build.recipe,
                         place: build.place,
                         eased,
+                        combined: Combined::default(),
                     });
                 }
                 Err(error) => {
@@ -1344,7 +1444,8 @@ impl Input {
                         let (low, high) = coarsest.bounds;
                         tables.extend(bounds::record_box(grid, low, high));
                         // Follows the bounds header and three pairs of limits.
-                        tables.extend(coarsest.palette.iter().map(|m| {
+                        tables.extend(coarsest.palette.iter().map(|own| {
+                            let m = &own.look;
                             let finish = (m.roughness * 65535.).round() as u32
                                 | (((m.metallic * 65535.).round() as u32) << 16);
                             let amount = m.diffuse_transmission
@@ -1473,6 +1574,44 @@ mod tests {
             let own = (new.shows(&mesh), new.keeps(&mesh));
             assert_eq!(own, (shown, kept), "{pitch}, {members:?}");
         }
+    }
+
+    #[test]
+    fn many_changes_in_a_frame_combine_once() {
+        let calls = std::cell::Cell::new(0);
+        let function = |copies: &[JoinedCopy]| {
+            calls.set(calls.get() + 1);
+            [copies.iter().map(|own| own.custom[0]).sum(), 0, 0, 0]
+        };
+        let combine = |version| Combine {
+            function: &function,
+            version,
+        };
+        let copy = |object, custom| JoinedCopy {
+            object: ObjectId(object),
+            model: 7,
+            world: Mat4::IDENTITY,
+            custom: [custom, 0, 0, 0],
+        };
+        let mut copies: Vec<_> = (0..10_000).map(|i| copy(i, 1)).collect();
+        let (mut combined, mut list) = (Combined::default(), vec![]);
+        let mut update = |copies: &[JoinedCopy], version| {
+            list.clear();
+            combined.update(combine(version), copies.iter().copied(), &mut list);
+            (calls.take(), combined.custom[0], list.len())
+        };
+
+        // An unchanged frame should reuse the result without collecting the copies again.
+        assert_eq!(update(&copies, 0), (1, 10_000, 10_000));
+        assert_eq!(update(&copies, 0), (0, 10_000, 0));
+        // Exercise three reasons to recompute the result. Update all copies together, remove one,
+        // then change the function.
+        copies.iter_mut().for_each(|own| own.custom[0] = 2);
+        assert_eq!(update(&copies, 0), (1, 20_000, 10_000));
+        copies.pop();
+        assert_eq!(update(&copies, 0), (1, 19_998, 9_999));
+        assert_eq!(update(&copies, 1), (1, 19_998, 9_999));
+        assert_eq!(update(&copies, 1), (0, 19_998, 0));
     }
 
     /// Count stable frames before a group can start with `used` meshlets already in the atlas.

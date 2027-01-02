@@ -1,6 +1,6 @@
 //! Select and draw meshlets for a camera and its shadow maps, then recheck hidden meshlets.
 use crate::buffer::{
-    Bindings, Formats, Growing, PREVIOUS, READ, Resources, VIEW, WRITE, binding_limit,
+    Bindings, Formats, Growing, PREVIOUS, READ, Replaceable, Resources, VIEW, WRITE, binding_limit,
     buffer_entry, check, range, whole,
 };
 use crate::meshlets::{
@@ -148,14 +148,22 @@ pub struct Stage {
 /// Selection variant for applications supplying material pipelines. The kernel
 /// adds one storage output at group 0 binding 13, indexed by placement. The vertex
 /// shader reads those rows from group 2 binding 0. Stride is in bytes.
-#[derive(Clone, Copy)]
+///
+/// Fragment shaders can read all object rows at group 2 binding 4 as an array of
+/// `lodlets::scene::Row`. Use `Placed.object` to index the array.
+#[derive(Clone)]
 pub struct PlacementTable {
     pub selection: &'static str,
     pub stride: u32,
+    /// Optional storage buffer for fragment shaders at group 2 binding 5. You can replace it at any
+    /// time, for example to increase its capacity.
+    pub data: Option<Replaceable<w::Buffer>>,
 }
 
 pub struct Pipelines {
     placement_stride: Option<u32>,
+    /// Optional fragment shader buffer from [`PlacementTable::data`].
+    data: Option<Replaceable<w::Buffer>>,
     pub formats: Formats,
     /// Marks a new mesh's meshlets that can't be drawn with an index buffer.
     pub(crate) mark: w::ComputePipeline,
@@ -178,7 +186,7 @@ pub struct Pipelines {
     pub(crate) shape: w::BindGroupLayout,
     pub(crate) table: w::BindGroupLayout,
     pub shape_entries: [w::BindGroupLayoutEntry; 4],
-    pub table_entries: [w::BindGroupLayoutEntry; 4],
+    pub table_entries: Vec<w::BindGroupLayoutEntry>,
     /// Whether the device can draw shadow casters beyond the near plane without clipping.
     pub unclipped: bool,
     /// Placeholder for missing colour or normal maps.
@@ -204,7 +212,7 @@ impl Pipelines {
         // Bind only the buffers each stage uses to stay within device limits.
         let pick = device.create_shader_module(w::ShaderModuleDescriptor {
             label: Some("LODlets meshlet selection"),
-            source: w::ShaderSource::Wgsl(placements.map_or(PICK, |p| p.selection).into()),
+            source: w::ShaderSource::Wgsl(placements.as_ref().map_or(PICK, |p| p.selection).into()),
         });
         const COMPUTE: w::ShaderStages = w::ShaderStages::COMPUTE;
         let stage = |entry, frame: &[(u32, w::BufferBindingType)], pyramid, mesh: &[u32]| {
@@ -388,14 +396,20 @@ impl Pipelines {
             texture_binding_view_dimension: None,
         });
         let shape_entries = [1, 2, 3, 4].map(vertex);
-        let table_entries = [
+        let data = placements.as_ref().and_then(|p| p.data.clone());
+        // Expose the last two buffers only to fragment shaders to stay within vertex shader limits.
+        let pixels = |k| buffer_entry(k, w::ShaderStages::FRAGMENT, READ, None);
+        let mut table_entries = vec![
             buffer_entry(0, w::ShaderStages::VERTEX_FRAGMENT, READ, None),
             uniform(1, size_of::<Batch>() as u64),
             vertex(2),
             vertex(3),
+            pixels(4),
         ];
+        table_entries.extend(data.is_some().then(|| pixels(5)));
         Self {
             placement_stride: placements.map(|p| p.stride),
+            data,
             formats,
             mark,
             pick: stages,
@@ -617,7 +631,7 @@ pub enum Material {
 /// Group 0 comes from [`Bindings::materials`].
 pub struct PipelineMaterial {
     /// A number for the shaders, such as the material's place in its bind group.
-    pub slot: u32,
+    pub slot: u16,
     /// Flags for the shaders, copied to each of the mesh's rows in the table of placements.
     pub mesh_flags: u32,
     /// Bind group 3.
@@ -896,7 +910,7 @@ impl Frame {
                 }
                 rows.push(Batch {
                     flags,
-                    material: material.map_or(0, |m| m.slot),
+                    material: batch.material | material.map_or(0, |m| u32::from(m.slot)),
                     mesh_flags: material.map_or(0, |m| m.mesh_flags),
                     first_placed,
                     most_placed,
@@ -1104,18 +1118,19 @@ impl Frame {
                 None,
             ),
             table: table.as_ref().map(|table| {
+                let data = pipelines.data.as_ref().map(Replaceable::get);
+                let batch = w::BindGroupEntry {
+                    binding: 1,
+                    resource: range(&batches, size_of::<Batch>() as u64),
+                };
+                let buffers = [(0, table), (2, &placed), (3, &visible), (4, objects)];
+                let data = data.as_ref().map(|data| (5, data));
+                let buffers: Vec<_> = buffers.into_iter().chain(data).collect();
+                let entries = buffers.iter().map(whole).chain([batch]);
                 device.create_bind_group(&w::BindGroupDescriptor {
                     label: Some("LODlets material meshlets"),
                     layout: &pipelines.table,
-                    entries: &[
-                        whole(&(0, table)),
-                        w::BindGroupEntry {
-                            binding: 1,
-                            resource: range(&batches, size_of::<Batch>() as u64),
-                        },
-                        whole(&(2, &placed)),
-                        whole(&(3, &visible)),
-                    ],
+                    entries: &entries.collect::<Vec<_>>(),
                 })
             }),
             empty: device.create_bind_group(&w::BindGroupDescriptor {
@@ -1302,7 +1317,7 @@ impl Frame {
             pass.set_bind_group(0, &self.bindings, &[offset(i)]);
             pass.set_bind_group(1, &mesh.draw, &[]);
             if let Some(own) = &shader.program.resources {
-                pass.set_bind_group(3, &own.group, &[]);
+                pass.set_bind_group(3, &own.group.get(), &[]);
             }
             call(pass);
         }

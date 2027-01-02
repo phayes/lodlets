@@ -5,7 +5,8 @@ import pecania::meshlets::draw::{NO_POSITION, NO_VERTEX};
 import package::layout::drawing::PAINTED;
 import package::layout::fetch::{batch, source};
 import package::layout::mesh_view::{objects, previous, relinquished, view};
-import package::surface::{FAR_PAINT, Surface, matte, painted, screen};
+import package::scene::previous_world;
+import package::surface::{FAR_PAINT, MIXED, Surface, matte, painted, screen};
 
 // Ratio of represented surface area to the meshlet's own area.
 @group(1) @binding(0) var<storage, read> areas: array<f32>;
@@ -30,6 +31,8 @@ public struct FarCorner {
     // Vary the sample pattern between overlapping triangles.
     @location(8) @interpolate(flat) salt: u32,
     @location(9) finish: vec3f,
+    // Four custom values shared by all copies in this far mesh.
+    @location(10) @interpolate(flat) custom: vec4u,
 }
 
 public fn far_corner(instance: u32, index: u32) -> FarCorner {
@@ -42,7 +45,8 @@ public fn far_corner(instance: u32, index: u32) -> FarCorner {
     let object = objects[from_.own.object];
     out.clip = from_.own.clip_from_mesh * position;
     out.world = (object.world * position).xyz;
-    out.before = (object.previous * position).xyz;
+    out.before = (previous_world(object) * position).xyz;
+    out.custom = object.custom;
 
     let a = unpack4x8unorm(packed[at + 3u]);
     let b = unpack4x8unorm(packed[at + 4u]);
@@ -146,6 +150,7 @@ public fn far_surface(in: FarCorner) -> Surface {
     result.roughness = finish.x;
     result.metallic = finish.y;
     result.diffuse_transmission = finish.z;
+    result.material = MIXED;
     return result;
 }
 
@@ -153,6 +158,9 @@ public fn far_surface(in: FarCorner) -> Surface {
 public fn far_motion(in: FarCorner) -> vec2f {
     return screen(view.stable * vec4f(in.world, 1.)) - screen(previous.stable * vec4f(in.before, 1.));
 }
+
+// Returns the app's four custom values for the far mesh, or four zeros by default.
+public fn object_words(in: FarCorner) -> vec4u { return in.custom; }
 
 // The two words supplied by the application in Formats.
 public fn view_words(in: FarCorner) -> vec2u { return batch.words; }

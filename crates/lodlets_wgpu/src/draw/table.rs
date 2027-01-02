@@ -188,24 +188,24 @@ impl Tables {
         let mut moved = table.homes.update(scene, last, looks);
 
         // Sort the objects into tiles again where anything about them has changed.
-        let mut redrawn = table.bounds.update(scene, last, shapes);
-        redrawn.extend(&moved);
+        let mut reshaped = table.bounds.update(scene, last, shapes);
+        reshaped.extend(&moved);
         let everything: Vec<_>;
         let changed = match last {
             Some(frame) if frame == now => &[],
             Some(frame) if frame + 1 == now => {
-                redrawn.extend(scene.redrawn());
+                reshaped.extend(scene.reshaped());
                 scene.changed()
             }
             _ => {
                 everything = (0..slots).collect();
-                redrawn.clone_from(&everything);
+                reshaped.clone_from(&everything);
                 &everything
             }
         };
         let (homes, bounds) = (&table.homes, &table.bounds);
         let about = |slot| Some((bounds.of(slot)?, homes.of(slot)?.since));
-        let listed = table.tiles.update(scene, (changed, &redrawn), about);
+        let listed = table.tiles.update(scene, (changed, &reshaped), about);
         let old_size = table.members.size();
         let bytes = 4 * u64::from(table.tiles.listed());
         let usage = U::COPY_DST | U::COPY_SRC;
@@ -309,7 +309,7 @@ mod tests {
             voxel_scale: 1.,
             reach: 0.,
             strength: 0.,
-            custom: [id as u32, 7],
+            custom: [id as u32, 7, 8, 9],
         }
     }
 
@@ -326,7 +326,7 @@ mod tests {
 
         // Draws a scene with one far mesh, checks every row and returns the bytes copied.
         let draw = |tables: &mut Tables, scene: &Scene| {
-            let extra = [Row::new(at(-5.), at(-5.), [0; 2], 3)];
+            let extra = [Row::new(at(-5.), at(-5.), [0; 4], 3)];
             let parts = [Some(Parts { model: 1, count: 3 })];
             let shapes = [Some(Shape {
                 spheres: [(Vec3::ZERO, 1.); 2],
@@ -379,7 +379,7 @@ mod tests {
 
         // A move changes the row once more in the next frame, when the object stands still.
         scene.edit(ObjectId(3), |own| own.world = at(50.));
-        scene.edit(ObjectId(90), |own| own.custom = [1, 2]);
+        scene.edit(ObjectId(90), |own| own.custom = [1, 2, 3, 4]);
         for copied in [2, 1, 0] {
             scene.advance();
             assert_eq!(draw(&mut tables, &scene), copied);

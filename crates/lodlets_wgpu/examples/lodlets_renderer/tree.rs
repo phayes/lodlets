@@ -59,6 +59,7 @@ pub fn tree() -> SourceModel {
             ..Default::default()
         },
         Material {
+            name: Some("Leaf".into()),
             part_name: Some("Leaf".into()),
             color_texture: Some(0),
             cutoff: Some(0.5),

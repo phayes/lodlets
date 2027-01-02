@@ -175,10 +175,19 @@ pub enum Voxels<'a> {
     Stored(&'a StoredVoxels),
 }
 
+/// Surface properties a voxel uses in addition to its colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Finish {
+    pub look: lodlets::VoxelMaterial,
+    /// Material ID exposed to shaders. See
+    /// [`Programs::materials`](crate::draw::Programs::materials).
+    pub material: u16,
+}
+
 /// The voxels of one part, such as all the leaves of a tree.
 pub struct VoxelSource<'a> {
     /// Finishes in material index order, or empty for a plain matte field.
-    pub palette: &'a [lodlets::VoxelMaterial],
+    pub palette: &'a [Finish],
     /// `None` if the part has no voxels. It still takes a place in the list of parts.
     pub voxels: Option<Voxels<'a>>,
     /// Multiplies the size in pixels at which another representation changes to voxels.
@@ -201,7 +210,7 @@ pub struct VoxelSource<'a> {
 }
 
 struct Part {
-    palette: Arc<[lodlets::VoxelMaterial]>,
+    palette: Arc<[Finish]>,
     flags: u32,
     switch: f32,
     /// Number of following pieces, from [`VoxelSource::merges`].
@@ -218,7 +227,7 @@ struct Part {
 
 /// Coarsest voxel level used to build far meshes.
 pub struct Coarsest {
-    pub(crate) palette: Arc<[lodlets::VoxelMaterial]>,
+    pub(crate) palette: Arc<[Finish]>,
     pub grid: Grid,
     pub density: Density,
     /// Model-space bounds of occupied voxels.
@@ -301,7 +310,7 @@ impl ModelVoxels {
                 part.palette.len() <= 256,
                 "a part can have at most 256 voxel materials"
             );
-            let palette = Arc::<[lodlets::VoxelMaterial]>::from(part.palette);
+            let palette = Arc::<[Finish]>::from(part.palette);
             if let Some(coarse) = &mut coarsest {
                 coarse.palette = palette.clone();
             }
@@ -714,6 +723,7 @@ impl Pipelines {
         let common = [
             buffer_entry(0, BOTH, uniform, Some(VIEW)),
             buffer_entry(2, BOTH, READ, None),
+            buffer_entry(3, BOTH, READ, None),
             buffer_entry(18, VERTEX, READ, None),
             buffer_entry(19, BOTH, uniform, Some(16)),
         ];
@@ -1177,7 +1187,8 @@ impl Frame {
         let fields = pipelines.pool.flush(device, queue)?;
         let (mut parts, mut levels, mut first_part) = (vec![], vec![], vec![]);
         // One palette per part shared by all placements, views and resident levels.
-        let row = |m: &lodlets::VoxelMaterial| {
+        let row = |own: &Finish| {
+            let m = &own.look;
             // The high bit of the nonnegative clearcoat roughness stores the unlit flag.
             let mut row = [
                 m.roughness,
@@ -1188,6 +1199,11 @@ impl Frame {
                 m.glow.y,
                 m.glow.z,
                 m.clearcoat_roughness.abs(),
+                // Reserve the last four words for the material ID written below and padding.
+                0.,
+                0.,
+                0.,
+                0.,
             ]
             .map(f32::to_bits);
             // In [0, 1] the next bit is also free. Transmitting rows use
@@ -1201,6 +1217,7 @@ impl Frame {
                 row[7] = u32::from_le_bytes([r, g, b, 64]);
             }
             row[7] |= u32::from(m.unlit) << 31;
+            row[8] = own.material.into();
             row
         };
         let mut palettes = vec![row(&Default::default())];
@@ -1399,6 +1416,7 @@ impl Frame {
         let shadow = vec![
             part_of(0, targets.view, VIEW),
             whole(&(2, &items)),
+            whole(&(3, rows)),
             whole(&(18, &entries)),
             part_of(19, &starts, 16),
         ];
@@ -1560,7 +1578,7 @@ impl Frame {
             (false, _) => 2,
         };
         if let Some(own) = &pipelines.program.resources {
-            pass.set_bind_group(3, &own.group, &[]);
+            pass.set_bind_group(3, &own.group.get(), &[]);
         }
         // Keep buffer slots alive until the GPU finishes drawing these models.
         let models = self.models.clone();

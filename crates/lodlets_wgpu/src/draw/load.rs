@@ -1,6 +1,6 @@
 //! Prepares baked models for drawing, and loads finer levels as needed.
 use super::{
-    gpu::Formats,
+    gpu::{Formats, guarded},
     model::{DrawModel, Pipelines, Programs},
     streamer::{Residency, Settings, Spawn, Stats, Streamer, Wants, Watch},
     voxels::Voxels,
@@ -30,7 +30,8 @@ impl Source {
 pub struct Loader {
     formats: Formats,
     programs: Programs,
-    pipelines: OnceLock<Arc<Pipelines>>,
+    /// Stores the shader compilation error for subsequent load attempts.
+    pipelines: OnceLock<Result<Arc<Pipelines>, String>>,
     importer: OnceLock<Result<Importer, String>>,
     pub(super) streamer: Streamer,
 }
@@ -57,9 +58,10 @@ impl Loader {
         }
     }
 
-    /// Returns `None` until the first call of [`Self::start`] has compiled them.
+    /// Returns `None` before [`Self::start`] or [`Self::start_with`] compiles the pipelines and if
+    /// compilation fails.
     pub fn pipelines(&self) -> Option<&Arc<Pipelines>> {
-        self.pipelines.get()
+        self.pipelines.get()?.as_ref().ok()
     }
 
     /// Returns GPU bytes reserved for loaded and incoming triangles, voxels and textures. This
@@ -80,7 +82,9 @@ impl Loader {
     /// A model from a file starts with coarse geometry, voxels and textures. [`Self::update`] loads the others
     /// when a camera needs them.
     ///
-    /// Returns an error if the model doesn't suit the device.
+    /// Returns an error if the device can't support the model or a shader in [`Programs`] fails to
+    /// compile. After a shader error, every later call also fails. Create a new loader with
+    /// corrected shaders to retry.
     pub fn start(
         &self,
         source: &Source,
@@ -99,15 +103,22 @@ impl Loader {
     ) -> Result<Loading> {
         let pipelines = self.pipelines.get_or_init(|| {
             let (formats, programs) = (self.formats.clone(), self.programs.clone());
-            Pipelines::new(device, formats, programs).into()
+            let made = guarded(device, || Ok(Pipelines::new(device, formats, programs)));
+            made.map(Arc::new)
+                .map_err(|error| format!("{error:#}\n{}", self.programs.mistakes(device)))
         });
+        let pipelines = pipelines
+            .as_ref()
+            .map_err(|error| anyhow!("the shaders can't be used: {error}"))?;
         let file = match source {
             Source::File(f) => Some(f),
             Source::Gpu(_) => None,
         };
         let prepare = |model: &GpuModel, voxels: &[Option<Voxels>]| {
             let shared = (device, queue);
-            let model = DrawModel::new(shared, pipelines, &self.streamer, file, (model, voxels));
+            let palettes = pipelines.palettes(&model.layout);
+            let source = (model, voxels);
+            let model = DrawModel::new(shared, pipelines, &self.streamer, file, source, &palettes);
             let model = Arc::new(model?);
             self.set_residency(&model, mode);
             Ok::<_, anyhow::Error>(model)
@@ -182,7 +193,7 @@ impl Loader {
         watch: Option<&dyn Watch>,
     ) -> Stats {
         // Without pipelines there are no models.
-        let pipelines = self.pipelines.get();
+        let pipelines = self.pipelines();
         pipelines.map_or_else(Stats::default, |pipelines| {
             let pipelines = &pipelines.voxels;
             let gpu = (device, pipelines);

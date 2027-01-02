@@ -22,6 +22,8 @@ pub struct Entry {
     pub born: u64,
     /// The object as the last frame showed it, or `None` if it's new.
     shown: Option<Object>,
+    /// True if the last update to this object changed only its custom values.
+    recolored: bool,
     /// Whether the slot is already in [`Scene::edited`].
     edited: bool,
 }
@@ -43,6 +45,8 @@ pub struct Scene {
     changed: Vec<u32>,
     /// Those that shaders can tell apart from the last frame.
     redrawn: Vec<u32>,
+    /// Slots in `redrawn` with changes beyond the object's custom values.
+    reshaped: Vec<u32>,
     pending: bool,
     frame: u64,
     id: u64,
@@ -59,6 +63,7 @@ impl Default for Scene {
             moving: vec![],
             changed: vec![],
             redrawn: vec![],
+            reshaped: vec![],
             pending: false,
             frame: 0,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -88,6 +93,7 @@ impl Scene {
             last_mode: object.mode,
             born: self.frame + 1,
             shown: None,
+            recolored: false,
             edited: true,
         });
         self.edited.push(slot);
@@ -143,10 +149,12 @@ impl Scene {
         self.changed.sort_unstable();
         self.changed.dedup();
         self.redrawn.clear();
+        self.reshaped.clear();
         let (slots, moving) = (&mut self.slots, &mut self.moving);
         for &slot in &self.changed {
             let Some(own) = &mut slots[slot as usize] else {
                 self.redrawn.push(slot);
+                self.reshaped.push(slot);
                 continue;
             };
             let now = own.object;
@@ -154,21 +162,36 @@ impl Scene {
             let shown = own.shown.replace(now);
             let last = shown.unwrap_or(now);
             let old_previous = std::mem::replace(&mut own.previous, last.world);
+            let old_last = (own.last_strength, own.last_mode);
             (own.last_strength, own.last_mode) = (last.strength, last.mode);
             let moved = last.world != now.world;
             if moved || (last.strength, last.mode) != (now.strength, now.mode) {
                 moving.push(slot);
             }
-            let same = (last.world, old_previous) == (now.world, own.previous)
-                && (last.custom, last.seed) == (now.custom, now.seed);
-            if shown.is_none() || !same {
+            let same =
+                (last.world, old_previous) == (now.world, own.previous) && last.seed == now.seed;
+            let reshaped = shown.is_none() || !same;
+            if reshaped {
+                self.reshaped.push(slot);
+            }
+            if reshaped || last.custom != now.custom {
                 self.redrawn.push(slot);
             }
+            let alike = Object {
+                custom: now.custom,
+                ..last
+            };
+            own.recolored = last.custom != now.custom
+                && alike == now
+                && !reshaped
+                && old_last == (last.strength, last.mode);
         }
     }
 
-    /// Returns views that might see a change since the last frame. Calls `see` with each changed
-    /// object's current and previous transforms. Adding or removing an object selects all views.
+    /// Returns the views that may need new shadows since the last frame.
+    /// Adding or removing an object selects all views. Changes to custom values alone
+    /// do not select any views. For other changes, `see` checks the current transform
+    /// and, if it differs, the previous one so the old shadow can be cleared.
     pub fn touched(&self, see: impl Fn(&Object, Mat4) -> Seen) -> Seen {
         let mut all = Seen::NONE;
         for &slot in &self.changed {
@@ -176,6 +199,9 @@ impl Scene {
             let Some(own) = own.filter(|_| all != Seen::ALL) else {
                 return Seen::ALL;
             };
+            if own.recolored {
+                continue;
+            }
             all = all.or(see(&own.object, own.object.world));
             if own.previous != own.object.world {
                 all = all.or(see(&own.object, own.previous));
@@ -203,6 +229,13 @@ impl Scene {
     /// place for voxel sizes. A change of strength, for example, needs no new row.
     pub fn redrawn(&self) -> &[u32] {
         &self.redrawn
+    }
+
+    /// Slots in [`Self::redrawn`] added or removed this frame, or whose current transform, previous
+    /// transform or seed changed. Changing only an object's custom values leaves its cached shadows
+    /// in place.
+    pub fn reshaped(&self) -> &[u32] {
+        &self.reshaped
     }
 
     /// The number of slots, including empty ones.
@@ -256,7 +289,7 @@ mod tests {
             voxel_scale: 1.,
             reach: 0.,
             strength: 0.,
-            custom: [0; 2],
+            custom: [0; 4],
         }
     }
 
@@ -317,30 +350,65 @@ mod tests {
             scene.edit(ObjectId(1), change);
             let frames = [0; 3].map(|_| {
                 scene.advance();
-                (scene.changed().len(), scene.redrawn().len())
+                let (redrawn, reshaped) = (scene.redrawn().len(), scene.reshaped().len());
+                (scene.changed().len(), redrawn, reshaped)
             });
             let own = scene.get(1).unwrap();
             assert_eq!(own.last_strength, own.object.strength);
             frames
         };
+        let none = (0, 0, 0);
         // The next frame changes too when something depends on the last one.
-        let twice = [(1, 0), (1, 0), (0, 0)];
+        let twice = [(1, 0, 0), (1, 0, 0), none];
         assert_eq!(found(|own| own.strength = 0.5), twice);
         assert_eq!(found(|own| own.mode = HandoffMode::Mesh), twice);
-        assert_eq!(found(|own| own.world = at(5.)), [(1, 1), (1, 1), (0, 0)]);
-        let once = [(1, 0), (0, 0), (0, 0)];
+        let moved = [(1, 1, 1), (1, 1, 1), none];
+        assert_eq!(found(|own| own.world = at(5.)), moved);
+        let once = [(1, 0, 0), none, none];
         assert_eq!(found(|own| own.reach = 1.), once);
         assert_eq!(found(|own| own.shadows = false), once);
         assert_eq!(found(|own| own.error_scale = 2.), once);
-        let once = [(1, 1), (0, 0), (0, 0)];
-        assert_eq!(found(|own| own.seed = 4), once);
-        assert_eq!(found(|own| own.custom = [1, 2]), once);
+        assert_eq!(found(|own| own.seed = 4), [(1, 1, 1), none, none]);
+        // Updating custom values rewrites the object row while preserving cached shadows.
+        let custom = [(1, 1, 0), none, none];
+        assert_eq!(found(|own| own.custom = [0, 0, 0, 2]), custom);
         scene.edit(ObjectId(1), |own| own.strength = 0.25);
         scene.advance();
         assert_eq!(scene.get(1).unwrap().last_strength, 0.5);
         scene.remove(ObjectId(1));
         scene.advance();
-        assert_eq!(scene.redrawn(), [1]);
+        assert_eq!((scene.redrawn(), scene.reshaped()), (&[1][..], &[1][..]));
+    }
+
+    #[test]
+    fn new_custom_values_touch_no_shadows() {
+        let mut scene = scene(2);
+        let id = ObjectId(1);
+        let touched = |scene: &mut Scene| {
+            scene.advance();
+            scene.touched(|_, _| Seen::which(1, |_| true)) != Seen::NONE
+        };
+        assert!(!touched(&mut scene));
+        scene.edit(id, |own| own.custom[3] = 1);
+        assert!(!touched(&mut scene));
+
+        // Other changes still trigger a shadow check, even when custom values change too.
+        scene.edit(id, |own| own.shadows = false);
+        assert!(touched(&mut scene));
+        scene.edit(id, |own| (own.custom[3], own.error_scale) = (2, 2.));
+        assert!(touched(&mut scene));
+
+        // Moving the object or changing its strength also triggers a shadow check in the
+        // next frame, even if only custom values change then.
+        let changes: [fn(&mut Object); 2] = [|own| own.world = at(5.), |own| own.strength = 0.5];
+        for change in changes {
+            scene.edit(id, change);
+            assert!(touched(&mut scene));
+            scene.edit(id, |own| own.custom[3] += 1);
+            assert!(touched(&mut scene));
+            scene.edit(id, |own| own.custom[3] += 1);
+            assert!(!touched(&mut scene));
+        }
     }
 
     #[test]
@@ -414,7 +482,7 @@ mod tests {
 
         // Nothing can change the ID.
         scene.edit(ObjectId(0), |own| {
-            (own.id, own.custom) = (ObjectId(8), [1, 2])
+            (own.id, own.custom) = (ObjectId(8), [1, 2, 3, 4])
         });
         scene.advance();
         let own = scene.get(0).unwrap();
@@ -430,7 +498,9 @@ pub struct Object {
     /// Index into the list of looks that you pass to the renderer. Give a look the same
     /// number in every frame. An object without a look isn't drawn.
     pub look: Option<usize>,
-    /// Must be finite and invertible. Leave out objects with a scale of zero.
+    /// Transform from object to world coordinates. It must be finite and invertible. Translation,
+    /// rotation, scaling, reflection and shear are supported. Omit objects with zero scale and keep
+    /// projection out of this transform.
     pub world: Mat4,
     pub mode: HandoffMode,
     /// Varies the pattern of samples between objects.
@@ -450,14 +520,18 @@ pub struct Object {
     /// Multiplies the movement, from 0 to 1. You can change it from frame to frame, for example
     /// when the wind dies down.
     pub strength: f32,
-    /// Two unsigned integers for your shaders. For example, store an object ID to identify
-    /// what the user clicked. Use `[0, 0]` if unused.
+    /// Four unsigned integers for your shaders. For example, store a tint or an object ID to
+    /// identify which object a user clicked. Set unused values to zero. To pass a floating-point
+    /// value, use `f32::to_bits` and read it with `bitcast<f32>` in the shader.
     ///
-    /// Triangle shaders read `in.custom` and voxel shaders read `items[in.item].custom`.
-    /// You can change both values every frame without baking again.
+    /// Read the values with `object_words(in)` in triangle, voxel and far mesh shaders. You can
+    /// update them every frame without baking the model again.
     ///
-    /// Far meshes combine objects and receive `[0, 0]`. Bake colour differences that should
-    /// remain visible at any distance. If changing these values affects shadows, also
-    /// update the look version to refresh cached shadows.
-    pub custom: [u32; 2],
+    /// Far meshes and world chunks share four values across all their objects. Your app can choose
+    /// these values. Otherwise, far meshes read zeros and objects with nonzero values draw
+    /// separately from world chunks.
+    ///
+    /// If your shader uses these values to change shadows, update the look version as well so the
+    /// renderer refreshes cached shadows.
+    pub custom: [u32; 4],
 }

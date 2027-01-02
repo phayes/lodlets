@@ -4,13 +4,12 @@ import lodlets::draw::voxlets::{Box, VoxelHit, box_corner, camera_hit, drawn_dep
 import lodlets::voxlets::items;
 import lodlets::scene::WIREFRAME;
 @if(study) import lodlets::draw::voxlets::view_words;
+@if(recolor) import lodlets::draw::voxlets::object_words;
 @if(recolor) import lodlets::scene::PAINTED_VOXELS;
 
-// With the feature `recolor`, append an app's `recolor` to the compiled shader:
-//     fn recolor(
-//         color: vec3f, world: vec3f, normal: vec3f, custom: vec2u, values: array<vec4f, 4>,
-//     ) -> vec3f
-@if(recolor) @group(3) @binding(0) var<uniform> values: array<vec4f, 4>;
+// With `recolor` enabled, append `LodSurface` from `surface.wgsl` and the app's WGSL function to
+// the compiled shader. The function must have this signature.
+//     fn recolor(surface: LodSurface) -> vec3f
 
 @vertex
 fn corner(@builtin(instance_index) instance: u32, @builtin(vertex_index) index: u32) -> Box {
@@ -39,7 +38,8 @@ fn output(in: Box, hit: VoxelHit) -> DepthOutput {
     var color = hit.surface.color;
     @if(recolor)
     if (items[in.item].flags & PAINTED_VOXELS) == 0u {
-        color = max(recolor(color, hit.world, n, items[in.item].custom, values), vec3f());
+        color = max(recolor(LodSurface(
+            color, hit.world, n, object_words(in), hit.surface.material)), vec3f());
     }
     let item = items[in.item];
     if (item.flags & WIREFRAME) != 0u {

@@ -173,12 +173,12 @@ mod tests {
                 voxel_scale: 1.,
                 reach: 0.,
                 strength: 1.,
-                custom: [0; 2],
+                custom: [0; 4],
             });
         }
         scene.advance();
         let about = |slot| Some((sphere(&scene, slot), 0));
-        tiles.update(&scene, (scene.changed(), scene.redrawn()), about);
+        tiles.update(&scene, (scene.changed(), scene.reshaped()), about);
         (scene, tiles)
     }
 

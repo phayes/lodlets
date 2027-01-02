@@ -51,6 +51,7 @@ change: `cargo test --locked -p <package> <filter>`. Before you report, run the
 | Picture of | Command |
 | --- | --- |
 | A bush and a rock, or a `.lodlets` file | `cargo run --release --locked -p bevy_lodlets --example model -- [file] --capture <folder>` |
+| A forest with different colours for each tree | `cargo run --release --locked -p bevy_lodlets --example autumn -- --capture <folder>` |
 | Wooded Ridge | `cargo run --release --locked -p bevy_lodlets --example ridge -- --view overlook --no-hud --capture <folder>` |
 | Studio | `LODLETS_STUDIO_CAPTURE=<folder> cargo test --locked -p lodlets_cli -- --ignored --test-threads=1` |
 

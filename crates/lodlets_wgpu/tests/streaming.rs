@@ -24,11 +24,13 @@ use lodlets::{ModelFile, ViewQuality};
 use lodlets_wgpu::{
     ModelBaker,
     draw::{
-        Camera, FrameSettings, HandoffMode, Residency, Source, StreamStats, Totals, VoxelProgram,
+        Camera, Combine, FrameSettings, HandoffMode, JoinedCopy, Residency, Source, StreamStats,
+        Totals, VoxelProgram,
     },
 };
 use native::{open, read};
 use std::{
+    cell::Cell,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -207,6 +209,7 @@ impl Bed {
                 ..settings(ViewQuality::MAX)
             },
             far: None,
+            combine: None,
         };
         self.app.draw(&scene).unwrap();
     }
@@ -1025,6 +1028,54 @@ fn camera_pages_do_not_redraw_shadows_using_only_roots() {
     assert!(bed.app.streamed.loaded > 0);
 }
 
+/// Checks that an app can report errors in user-supplied shaders and keep running.
+#[test]
+#[ignore = "requires a GPU"]
+fn models_report_shaders_that_do_not_compile() {
+    use lodlets_wgpu::draw::{Formats, Loader, Programs};
+    let (d, q) = open();
+    let card = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lodlets/tests/fixtures/card.lodlets"
+    );
+    let source = Source::File(ModelFile::read(card).unwrap());
+    let start = |programs: Programs, tries: usize| {
+        let formats = Formats {
+            colors: screen::COLORS.to_vec(),
+            depth: screen::DEPTH,
+            words: [0; 2],
+        };
+        let loader = Loader::new(formats, programs, None);
+        let errors = (0..tries).map(|_| {
+            let error = loader.start(&source, (&d, &q)).err();
+            error.map(|error| format!("{error:#}"))
+        });
+        let errors: Vec<_> = errors.collect();
+        assert_eq!(loader.pipelines().is_some(), errors[0].is_none());
+        errors
+    };
+    let good = programs(&d).unwrap().programs;
+    assert_eq!(start(good.clone(), 1), [None]);
+
+    // Test a syntax error and a return type mismatch.
+    for broken in [
+        "fn app_broken( {",
+        "fn app_broken() -> vec3f { return 1u; }",
+    ] {
+        let [mut voxels, mut far] = [good.clone(), good.clone()];
+        voxels.voxels.source = format!("{}\n{broken}", good.voxels.source).into();
+        voxels.voxels.early_depth = None;
+        far.far.source = format!("{}\n{broken}", good.far.source).into();
+        for programs in [voxels, far] {
+            // Each model that uses the faulty shader should report the error.
+            for error in start(programs, 2) {
+                let error = error.expect("the model loaded with a broken shader");
+                assert!(error.contains("app_broken"), "{error}");
+            }
+        }
+    }
+}
+
 /// A patch is all-or-nothing across builds, moves and an abrupt budget cut.
 #[test]
 #[ignore = "requires a GPU"]
@@ -1033,7 +1084,7 @@ fn world_chunks_keep_the_originals_until_ready() {
         Object, ObjectId, StoredVoxels,
         voxels::{Density, Grid, Level, Voxels},
     };
-    use lodlets_wgpu::draw::{ChunkSettings, ChunkView, Chunks, Formats, Loader};
+    use lodlets_wgpu::draw::{ChunkSettings, ChunkView, Chunks, Formats, Loader, Look};
     let (d, q) = open();
     let loader = Loader::new(
         Formats {
@@ -1086,7 +1137,7 @@ fn world_chunks_keep_the_originals_until_ready() {
             reach: 0.,
             strength: 0.,
             mode: HandoffMode::Voxels,
-            custom: [0; 2],
+            custom: [0; 4],
         });
     }
     let mut chunks = Chunks::default();
@@ -1102,7 +1153,8 @@ fn world_chunks_keep_the_originals_until_ready() {
             bytes,
             ..Default::default()
         };
-        let stats = chunks.update((&d, &q), &loader, scene, &looks, &views, settings);
+        let objects = (&*scene, &looks[..]);
+        let stats = chunks.update((&d, &q), &loader, objects, &views, settings, None);
         let mut list = vec![None];
         let rendered = chunks.prepare(scene, &mut list);
         assert_eq!(stats.failed, 0);
@@ -1134,4 +1186,92 @@ fn world_chunks_keep_the_originals_until_ready() {
     assert_eq!(tick(&mut scene, room).members, 2);
     let dropped = tick(&mut scene, 1);
     assert_eq!((dropped.ready, dropped.pending, dropped.bytes), (0, 0, 0));
+
+    // Supplying a combining function lets objects with nonzero custom values join chunks.
+    for (n, own) in [(1, 7), (2, 3), (3, 5)] {
+        scene.edit(ObjectId(n), |object| object.custom = [own, 0, 0, 1]);
+    }
+    assert_eq!(tick(&mut scene, room).candidates, 0);
+    let calls = Cell::new(0);
+    let sum = |copies: &[JoinedCopy]| {
+        calls.set(calls.get() + 1);
+        assert!(
+            copies
+                .iter()
+                .all(|own| own.model == looks[0].as_ref().unwrap().id)
+        );
+        let all = copies.iter().map(|own| own.custom);
+        all.fold([0; 4], |a, b| [0, 1, 2, 3].map(|i| a[i] + b[i]))
+    };
+    let mut chunks = Chunks::default();
+    let mut tick = |scene: &mut lodlets::Scene, version| {
+        d.poll(w::PollType::wait_indefinitely()).unwrap();
+        scene.advance();
+        let settings = ChunkSettings {
+            levels: 1,
+            edge: 0.25,
+            span: 16,
+            minimum: 2,
+            bytes: room,
+            ..Default::default()
+        };
+        let combine = Combine {
+            function: &sum,
+            version,
+        };
+        let objects = (&*scene, &looks[..]);
+        let stats = chunks.update((&d, &q), &loader, objects, &views, settings, Some(combine));
+        let rendered = chunks.prepare(scene, &mut vec![None]);
+        let customs: Vec<_> = rendered.iter().map(|(_, own)| own.object.custom).collect();
+        (stats.builds, customs, calls.take())
+    };
+    let alone: Vec<_> = [7, 3, 5].map(|own| [own, 0, 0, 1]).into();
+    let sorted = |mut own: Vec<[u32; 4]>| {
+        own.sort_unstable();
+        own
+    };
+    // Allow several frames for the chunk to become visible.
+    let mut seen = tick(&mut scene, 0);
+    for _ in 0..16 {
+        if seen.1.len() == 2 {
+            break;
+        }
+        assert_eq!((sorted(seen.1), seen.2), (sorted(alone.clone()), 0));
+        seen = tick(&mut scene, 0);
+    }
+    assert_eq!(
+        (sorted(seen.1), seen.2),
+        (vec![[7, 0, 0, 1], [8, 0, 0, 2]], 1)
+    );
+    assert_eq!(tick(&mut scene, 0).2, 0, "nothing changed");
+
+    // Check that the chunk uses the new values in this frame without a rebuild.
+    scene.edit(ObjectId(3), |object| object.custom[0] = 50);
+    let (builds, customs, count) = tick(&mut scene, 0);
+    assert_eq!((builds, count), (seen.0, 1));
+    assert_eq!(sorted(customs), [[7, 0, 0, 1], [53, 0, 0, 2]]);
+    assert_eq!(tick(&mut scene, 1).2, 1, "a new version runs it again");
+
+    // Changing an object outside the chunk should leave the cached result intact.
+    scene.edit(ObjectId(1), |object| object.custom[0] = 9);
+    let (_, customs, count) = tick(&mut scene, 1);
+    assert_eq!(count, 0, "another object changed");
+    assert_eq!(sorted(customs), [[9, 0, 0, 1], [53, 0, 0, 2]]);
+
+    // The chunk's look version must change when the source look's version changes
+    // so the renderer knows when to redraw stored shadows.
+    let version = |chunks: &Chunks, version| {
+        let source = looks[0].clone().map(|model| Look {
+            model,
+            materials: vec![],
+            version,
+        });
+        let mut all = vec![source];
+        chunks.prepare(&scene, &mut all);
+        let chunk = all.iter().skip(1).flatten().next();
+        chunk.expect("the chunk is drawn").version
+    };
+    let old = version(&chunks, 1);
+    assert_eq!(version(&chunks, 1), old);
+    assert_ne!(version(&chunks, 2), old);
 }

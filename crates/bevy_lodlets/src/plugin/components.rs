@@ -32,13 +32,18 @@ pub struct LodModel {
     /// Seed for voxel sampling and fades. Set it for repeatable patterns across runs.
     /// The default, `None`, derives a seed from the entity ID.
     pub seed: Option<u32>,
-    /// Two unsigned integers passed to [`LodColorPlugin`] for this model's voxels. For
-    /// example, use one as a highlight flag. You can change them every frame. Both default
-    /// to zero.
+    /// Four unsigned integers for this copy of the model. For example, use one to select a tint and
+    /// another to mark a highlighted copy. All four default to zero and can change every frame.
+    /// [`LodColorPlugin`] passes them to `recolor` as `surface.custom`.
     ///
-    /// Far meshes combine models and always receive zeros. Bevy triangle materials cannot
-    /// read these values. Use [`LodModelMaterials`] to give the model its own materials.
-    pub custom: [u32; 2],
+    /// To store a floating-point value, write it with `f32::to_bits` and read it with
+    /// `bitcast<f32>` in the shader. For more than 16 bytes of data, store an index into a table
+    /// such as [`LodColorTable`](crate::LodColorTable).
+    ///
+    /// A far mesh shares four values across all its copies. These default to zero unless you supply
+    /// [`LodCombinedData`](crate::LodCombinedData). In a custom Bevy material, read the values with
+    /// `bevy_lodlets::copy::custom(in)` in the deferred fragment shader.
+    pub custom: [u32; 4],
 }
 
 impl LodModel {
@@ -50,7 +55,7 @@ impl LodModel {
             voxel_scale: 1.,
             mode: HandoffMode::Auto,
             seed: None,
-            custom: [0; 2],
+            custom: [0; 4],
         }
     }
 }

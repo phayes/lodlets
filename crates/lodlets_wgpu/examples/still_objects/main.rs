@@ -674,7 +674,7 @@ fn run(
         if args.far.is_some() {
             let members = members.iter().map(|(group, own, look)| {
                 let own = own.clone();
-                (*group, own, &models[*look])
+                (*group, own, [0; 4], &models[*look])
             });
             let update = Update {
                 settings: groups.clone(),
@@ -682,6 +682,7 @@ fn run(
                 members: members.collect(),
                 loading: Default::default(),
                 most_bytes: FAR_BYTES,
+                combine: None,
             };
             far = renderer.groups.update((device, queue), pipelines, update);
             lap("app: update the far meshes");
@@ -874,7 +875,7 @@ fn object(id: u32, look: usize, world: Mat4) -> Object {
         voxel_scale: 1.,
         reach: 0.,
         strength: 0.,
-        custom: [id, 0],
+        custom: [id, 0, 0, 0],
     }
 }
 

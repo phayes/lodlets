@@ -1,5 +1,5 @@
 //! Runtime cache of world-aligned fields. Unavailable patches keep their source objects.
-use super::{DrawModel, Loader, Look, Object, Scene};
+use super::{Combine, DrawModel, JoinedCopy, Loader, Look, Object, Scene, groups::Combined};
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
 use lodlets::{HandoffMode, voxels::Grid};
@@ -100,6 +100,8 @@ struct Patch {
 struct World<'a> {
     scene: &'a Scene,
     looks: &'a [Option<Arc<DrawModel>>],
+    /// Whether the app can combine custom values so objects with nonzero values can join chunks.
+    combines: bool,
 }
 fn grid(lo: Vec3, hi: Vec3, edge: f32) -> Option<Grid> {
     let lower = (lo / edge).floor() * edge;
@@ -159,7 +161,7 @@ fn groups(
         };
         let o = e.object;
         if o.world != e.previous
-            || o.custom != [0; 2]
+            || !world.combines && o.custom != [0; 4]
             || o.reach != 0.
             || o.mode == HandoffMode::Mesh
         {
@@ -319,6 +321,8 @@ pub struct Chunks {
     ids: Vec<Option<u64>>,
     views: Vec<ChunkView>,
     setting: Option<ChunkSettings>,
+    /// Version of the [`Combine`] function used in the last update, if any.
+    combine: Option<u64>,
     result: Scene,
     active: HashMap<Key, Active>,
     base: usize,
@@ -331,19 +335,26 @@ pub struct Chunks {
 struct Active {
     look: usize,
     slots: Vec<u32>,
+    /// Sorted list of unique look indices used by the objects in this patch.
+    sources: Vec<usize>,
+    /// Shared shader values for all objects in this patch.
+    combined: Combined,
 }
 impl Chunks {
     /// Update after advancing the input scene, before preparing any camera. Pass
     /// looks in renderer order and the capacity remaining for merged voxels.
     /// With no room, every model continues to draw on its own.
+    ///
+    /// `combine` selects four shared values for each chunk. Without it, objects with any nonzero
+    /// value in [`Object::custom`] draw separately from chunks.
     pub fn update(
         &mut self,
         gpu: Gpu<'_>,
         loader: &Loader,
-        scene: &Scene,
-        looks: &[Option<Arc<DrawModel>>],
+        (scene, looks): (&Scene, &[Option<Arc<DrawModel>>]),
         views: &[ChunkView],
         settings: ChunkSettings,
+        combine: Option<Combine>,
     ) -> ChunkStats {
         if scene.is_empty() {
             *self = Self {
@@ -352,7 +363,11 @@ impl Chunks {
             };
             return ChunkStats::default();
         }
-        let world = World { scene, looks };
+        let world = World {
+            scene,
+            looks,
+            combines: combine.is_some(),
+        };
         let held;
         let views = if views.is_empty() {
             held = self.views.clone();
@@ -374,6 +389,7 @@ impl Chunks {
         };
         s.builds = 0;
         let reset = self.setting != Some(s)
+            || self.combine.is_some() != combine.is_some()
             || self
                 .source
                 .is_none_or(|(id, frame)| id != scene.id() || frame + 1 != scene.frame());
@@ -504,15 +520,18 @@ impl Chunks {
         } else if changed
             || self.active.len() != count
             || self.active.keys().any(|k| !self.ready.contains_key(k))
+            || self.combine != combine.map(|own| own.version)
         {
-            self.sync(scene, looks.len());
+            self.sync(&world, looks.len(), combine);
         }
+        self.combine = combine.map(|own| own.version);
         self.result.advance();
         self.last = stats;
         stats
     }
 
-    fn sync(&mut self, scene: &Scene, first: usize) {
+    fn sync(&mut self, world: &World, first: usize, combine: Option<Combine>) {
+        let scene = world.scene;
         let mut dirty = scene.changed().to_vec();
         let mut occupied = HashSet::new();
         if self.active.is_empty() {
@@ -554,9 +573,55 @@ impl Chunks {
                 Active {
                     look: next,
                     slots: p.slots.clone(),
+                    sources: vec![],
+                    combined: Combined::default(),
                 },
             );
             next += 1;
+        }
+
+        // Collect look indices for new patches and refresh the list when a member changes.
+        let changed = scene.changed().iter();
+        let changed = changed.filter_map(|slot| self.membership.slots.get(slot));
+        let changed: HashSet<_> = changed.collect();
+        for (key, patch) in &mut self.active {
+            if !patch.sources.is_empty() && !changed.contains(&key.0) {
+                continue;
+            }
+            let looks = patch.slots.iter().filter_map(|&slot| scene.get(slot));
+            patch.sources.clear();
+            patch
+                .sources
+                .extend(looks.filter_map(|own| own.object.look));
+            patch.sources.sort_unstable();
+            patch.sources.dedup();
+        }
+
+        // Compute each patch's shared values from its current members.
+        let mut list = vec![];
+        for patch in self.active.values_mut() {
+            let Some(combine) = combine else { break };
+            let members = patch.slots.iter().map(|&slot| {
+                let own = &scene
+                    .get(slot)
+                    .expect("patches drop removed objects")
+                    .object;
+                let model = own.look.and_then(|look| world.looks[look].as_ref());
+                JoinedCopy {
+                    object: own.id,
+                    model: model.expect("patches drop removed models").id,
+                    world: own.world,
+                    custom: own.custom,
+                }
+            });
+            patch.combined.update(combine, members, &mut list);
+            let first = patch.slots[0];
+            if let Some(Some(own)) = self.overrides.get_mut(&first)
+                && own.custom != patch.combined.custom
+            {
+                own.custom = patch.combined.custom;
+                dirty.push(first);
+            }
         }
         dirty.sort_unstable();
         dirty.dedup();
@@ -605,10 +670,17 @@ impl Chunks {
         looks.resize_with(end, || None);
         for (key, p) in &self.active {
             let model = &self.ready[key].model;
+            // Include each source look's version so a change can trigger a shadow redraw
+            // for the entire chunk.
+            let mut version = DefaultHasher::new();
+            for &source in &p.sources {
+                let look = looks[source].as_ref();
+                look.map(|look| look.version).hash(&mut version);
+            }
             looks[p.look] = Some(Look {
                 model: model.clone(),
                 materials: vec![],
-                version: model.id,
+                version: version.finish(),
             });
         }
         &self.result

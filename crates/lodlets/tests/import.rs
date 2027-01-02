@@ -706,6 +706,54 @@ fn required_clearcoat_and_unlit_reach_the_voxel_palette() {
 }
 
 #[test]
+fn palette_entries_know_their_material() {
+    let cfg = ModelConfig::from_yaml(
+        "voxlets: { finest: 0.5, levels: 2 }\ndefaults: { lod: [meshlets, voxlets] }",
+    )
+    .unwrap();
+    let scene = import(&square(|_| ())).unwrap().scene;
+    // Give each material a triangle and a distinct roughness. Only the listed materials glow.
+    let sources = |count: usize, glowing: &[usize]| {
+        let mut scene = scene.clone();
+        let (surface, placement) = (scene.surfaces[0].clone(), scene.placements[0].clone());
+        scene.materials.resize(count, scene.materials[0].clone());
+        scene.surfaces.clear();
+        scene.placements.clear();
+        for (id, material) in scene.materials.iter_mut().enumerate() {
+            material.roughness = (id + 1) as f32 / 256.;
+            if glowing.contains(&id) {
+                material.emissive = Vec3::X;
+            }
+            let (mut surface, mut placement) = (surface.clone(), placement.clone());
+            (surface.material, placement.surface) = (id, id);
+            scene.surfaces.push(surface);
+            scene.placements.push(placement);
+        }
+
+        // Use roughness to identify the source material independently of the palette index.
+        let plan = ModelPlan::new(&scene, &cfg).unwrap();
+        let [part] = &plan.parts[..] else {
+            panic!("expected one part")
+        };
+        let found = part.palette_materials(&scene);
+        assert_eq!(found.len(), part.palette.len());
+        for (id, own) in found.iter().zip(&part.palette) {
+            assert_eq!(scene.materials[id.unwrap()].roughness, own.roughness);
+        }
+        found.into_iter().flatten().collect::<Vec<_>>()
+    };
+
+    assert_eq!(sources(3, &[]), [0, 1, 2]);
+    // The palette stores all base colours first, then three dimmer shades per glowing material.
+    assert_eq!(sources(3, &[1]), [0, 1, 2, 1, 1, 1]);
+    assert_eq!(sources(3, &[0, 2]), [0, 1, 2, 0, 0, 0, 2, 2, 2]);
+    // With the 256-entry limit, this palette has room for extra shades only for the first glowing
+    // material.
+    let all = sources(252, &[5, 9]);
+    assert_eq!((all.len(), &all[252..]), (255, &[5; 3][..]));
+}
+
+#[test]
 fn unused_coating_and_unlit_maps_do_not_require_uvs() {
     for (amount, unlit) in [(0., false), (1., true)] {
         let bytes = textured(|_, s| {

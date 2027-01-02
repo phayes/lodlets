@@ -20,22 +20,28 @@ pub(super) fn formats() -> Formats {
 }
 
 /// Shaders that fill Bevy's G-buffer and shadow maps. Meshlets without a material get a plain
-/// matte surface. Pass how to change the colours of voxels and far meshes, if an app does.
+/// matte surface. Supply `recolor` to apply the app's colour function.
 pub(super) fn programs(recolor: Option<Recolor>) -> Programs {
-    let [mut model, mut far] = [shaders::MODEL, shaders::FAR].map(Cow::from);
+    let mut sources = [shaders::MODEL, shaders::EARLY_MODEL, shaders::FAR].map(Cow::from);
     if let Some(own) = &recolor {
-        let sources = [shaders::RECOLORED_MODEL, shaders::RECOLORED_FAR];
-        [model, far] = sources.map(|source| format!("{source}\n{}", own.source).into());
+        let recolored = [
+            shaders::RECOLORED_MODEL,
+            shaders::EARLY_RECOLORED_MODEL,
+            shaders::RECOLORED_FAR,
+        ];
+        sources = recolored.map(|source| format!("{source}\n{}", own.source).into());
     }
-    let early_depth = Some(match &recolor {
-        Some(own) => format!("{}\n{}", shaders::EARLY_RECOLORED_MODEL, own.source).into(),
-        None => shaders::EARLY_MODEL.into(),
-    });
-    let resources = recolor.map(|own| own.resources);
+    let [model, early_model, far] = sources;
+    let (resources, table, materials) = match recolor {
+        Some(own) => (Some(own.resources), Some(own.table), own.materials),
+        None => default(),
+    };
     Programs {
+        materials,
         placements: Some(draw::PlacementTable {
             selection: shaders::PICK,
             stride: shaders::PLACEMENT_BYTES,
+            data: table,
         }),
         meshlets: Program {
             source: shaders::MESHLETS.into(),
@@ -63,7 +69,7 @@ pub(super) fn programs(recolor: Option<Recolor>) -> Programs {
         voxels: draw::VoxelProgram {
             source: model,
             vertex: "corner",
-            early_depth,
+            early_depth: Some(early_model),
             clipped: "clipped",
             camera: "camera",
             shadow: "shadow",

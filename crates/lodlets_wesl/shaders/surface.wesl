@@ -24,14 +24,19 @@ public struct Surface {
     transmission_color:vec3f,
     // Use the base colour alone, without lighting.
     unlit:bool,
+    // Material ID assigned by name, or 0 for an unassigned material. Far meshes blend materials and
+    // always use `MIXED`.
+    material:u32,
 }
+// Reserved ID for the blended material of a far mesh.
+public const MIXED:u32=65536u;
 
 // Default finish for a standalone field. Matches the constants in model.rs.
 public const VOXEL_ROUGHNESS=0.82;
 public const VOXEL_REFLECTANCE=77./255.;
 // A plain matte surface.
 public fn matte(color:vec3f,normal:vec3f)->Surface{
-    return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.),0.,0.,0.,vec3f(1.),false);
+    return Surface(color,1.,normal,VOXEL_ROUGHNESS,0.,VOXEL_REFLECTANCE,1.,vec3f(0.),0.,0.,0.,vec3f(1.),false,0u);
 }
 
 // Debug colours distinguish meshlets, voxels and far meshes.
