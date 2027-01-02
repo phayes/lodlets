@@ -244,7 +244,7 @@ parts:
 | `preset` | Use it for | What happens with distance |
 | --- | --- | --- |
 | `foliage` | Separate leaves and needles | Keeps at least 80% of the area, grows surviving leaves toward 90% and switches to opaque voxels at `switch_scale: 2`. |
-| `twigs` | Thin branches, sprigs and stems | Switches with the leaves and keeps the same 80% area limit. No growth. |
+| `twigs` | Thin branches, sprigs and stems | Switches with the leaves, also at `switch_scale: 2`, and keeps the same 80% area limit. No growth. |
 | `wood` | Trunks, roots and thick branches | Keeps triangles with the 80% area limit. Can join a shared set later. |
 | `grass` | Grass and shrubs placed as whole patches | Each placement switches independently to compact, opaque voxels. Keeps 80% of the area without growth. |
 | `cards` | Flat cutouts such as fences | Switches to voxels with directional coverage and `opaque: false` so the sheet can look thin edge-on. |
@@ -375,14 +375,27 @@ from 1 to 32. Each level doubles the width. For example, `finest: 0.05` with `le
 gives widths of 0.05, 0.10 and 0.20. Leave both out if the model uses only triangles.
 
 **The finest size decides how soon a part can turn into voxels.** In an image 1080 pixels
-high with a 45° view and high [quality](#choose-a-quality), the change is halfway at about
-1,300 times that size:
+high with a 45° view and the default `MAX` [quality](#choose-a-quality), the change is halfway at
+about 1,300 times that size, divided by the part's `switch_scale`. These distances are for 1, but
+[some presets](#part-presets) set 2:
 
 | Finest voxel | Halfway to voxels at |
 | ---: | ---: |
 | 2.5 cm | 33 m |
 | 5 cm | 65 m |
 | 10 cm | 130 m |
+
+For another image height, field of view or quality, work it out like this:
+
+```text
+halfway = finest × (image height ÷ 2) ÷ tan(vertical field of view ÷ 2) ÷ (switch_scale × voxel_switch)
+```
+
+- `voxel_switch` comes from the [quality](#choose-a-quality). It's 1 for `MAX` and 2 for the other presets.
+- For a [shared set](#draw-whole-trees-as-voxels), use the set's own `finest` and `switch_scale`.
+- If the app draws the model larger or smaller, multiply the result by that scale.
+- The distance is to the nearest point of the box around the part, not to its middle.
+- The change is gradual. It starts at about 0.8 times this distance and ends at about 1.3 times.
 
 Many small triangles are slow to draw at a middle distance. If a model is slow there, add a
 finer size. Drawing one pine at three times its height took 5.6 ms with voxels from 2.5 cm
