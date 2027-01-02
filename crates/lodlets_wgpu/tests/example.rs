@@ -1369,12 +1369,13 @@ fn custom(module: &str) -> String {
     compiler.compile_module(&module).unwrap().to_string()
 }
 
-#[test]
-#[ignore = "uses a native wgpu adapter"]
-fn triangles_and_voxels_read_the_numbers_of_their_tree() {
-    let (device, queue) = open();
-    let source = tree::bake((&device, &queue)).unwrap();
-    let mut shaders = programs(&device).unwrap();
+/// The number of leaves in [`numbered`].
+const LEAF: u16 = 200;
+
+/// Starts the example with the shaders for triangles and voxels in `tests/custom`.
+fn numbered(device: &w::Device, queue: &w::Queue) -> App {
+    let source = tree::bake((device, queue)).unwrap();
+    let mut shaders = programs(device).unwrap();
     let triangles = Program {
         source: custom("triangles").into(),
         vertex: "vertex",
@@ -1395,9 +1396,15 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         shadow: "shadow",
         resources: None,
     };
-    const LEAF: u16 = 200;
     shaders.programs.materials = [("Leaf".to_owned(), LEAF)].into();
-    let mut app = App::new((&device, &queue), shaders, &source, SIZE).unwrap();
+    App::new((device, queue), shaders, &source, SIZE).unwrap()
+}
+
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn triangles_and_voxels_read_the_numbers_of_their_tree() {
+    let (device, queue) = open();
+    let mut app = numbered(&device, &queue);
 
     // Each third of the image contains one tree. Its ID comes from the example's `custom` field.
     let trees = [-8., 0., 8.].map(|x| Mat4::from_translation(Vec3::new(x, 0., 0.)));
@@ -1406,20 +1413,64 @@ fn triangles_and_voxels_read_the_numbers_of_their_tree() {
         scene.trees = &trees;
         draw(&mut app, &scene);
         let image: Vec<[u8; 4]> = read(&device, &queue, &app.screen.colors[1]);
-        let (mut covered, mut leaves) = ([0; 3], [0; 3]);
+        let (mut wood, mut leaves) = ([0; 3], [0; 3]);
         for (i, pixel) in image.iter().enumerate().filter(|(_, p)| p[3] == 255) {
             let tree = i % SIZE.x as usize * 3 / SIZE.x as usize;
             assert_eq!(pixel[0], tree as u8, "{mode:?}");
-            assert!([0, LEAF as u8].contains(&pixel[1]), "{mode:?}: {pixel:?}");
-            covered[tree] += usize::from(pixel[2] == blue);
-            leaves[tree] += usize::from(pixel[2] == blue && pixel[1] != 0);
+            // Only the leaves have voxels. The wood stays triangles.
+            match pixel[1] {
+                0 => {
+                    assert_eq!(pixel[2], 0, "{mode:?}: {pixel:?}");
+                    wood[tree] += 1;
+                }
+                number => {
+                    assert_eq!([number, pixel[2]], [LEAF as u8, blue], "{mode:?}");
+                    leaves[tree] += 1;
+                }
+            }
         }
-        eprintln!("{mode:?}: {covered:?} pixels, {leaves:?} of leaves");
-        assert!(covered.iter().all(|&n| n > 1000));
-        // Both the leaves and the wood are in view.
-        for (all, leaves) in covered.iter().zip(leaves) {
-            assert!(leaves > all / 2 && leaves + 50 < *all);
-        }
+        eprintln!("{mode:?}: {wood:?} pixels of wood, {leaves:?} of leaves");
+        assert!(wood.iter().all(|&n| n > 50) && leaves.iter().all(|&n| n > 1000));
+    }
+}
+
+/// The shader for voxel shadows hides the tree with the number 1, in shadow maps that are drawn in
+/// every frame and in stored ones.
+#[test]
+#[ignore = "uses a native wgpu adapter"]
+fn voxel_shadows_read_the_numbers_of_their_tree() {
+    let (device, queue) = open();
+    let mut app = numbered(&device, &queue);
+    for store in [false, true] {
+        // The example numbers its trees from zero. Trees at 1000 are outside the shadow map.
+        let mut shadow = |places: [f32; 3]| {
+            let trees = places.map(|x| Mat4::from_translation(Vec3::new(x, 0., 0.)));
+            let mut scene = Scene {
+                shadow_reach: 14.,
+                trees: &trees,
+                ..scene(camera(20.), HandoffMode::Voxels, 1.)
+            };
+            scene.settings.store_shadows = store;
+            for _ in 0..10 {
+                draw(&mut app, &scene);
+            }
+            assert_eq!(app.stored, store);
+            read::<f32>(&device, &queue, &app.screen.shadow)
+        };
+        let hidden = shadow([-8., 0., 8.]);
+        let missing = shadow([-8., 1000., 8.]);
+        let shown = shadow([0., 1000., 8.]);
+
+        let covered = |own: &[f32]| own.iter().filter(|&&d| d > 0.).count();
+        let differ = |a: &[f32], b: &[f32]| {
+            let pairs = a.iter().zip(b);
+            pairs.filter(|(a, b)| (**a > 0.) != (**b > 0.)).count()
+        };
+        let (casters, wrong) = (covered(&missing), differ(&hidden, &missing));
+        eprintln!("stored: {store}, {wrong} of {casters} pixels differ");
+        assert!(casters > 1000 && wrong < casters / 100);
+        // Trees with other numbers do cast shadows there.
+        assert!(differ(&hidden, &shown) > casters / 4);
     }
 }
 

@@ -166,19 +166,33 @@ pub struct Combine<'a> {
 #[derive(Default)]
 pub(super) struct Combined {
     pub custom: [u32; 4],
-    from: Option<(u64, Vec<[u32; 4]>)>,
+    /// [`Combine::version`], or `None` before the first result.
+    version: Option<u64>,
+    /// The numbers of each copy.
+    customs: Vec<[u32; 4]>,
 }
 
 impl Combined {
     /// Runs the function if the version or any copy's numbers changed. Always pass the same
-    /// copies in the same order.
-    pub fn update(&mut self, combine: Combine, copies: &[JoinedCopy]) {
-        let customs = copies.iter().map(|own| own.custom).collect();
-        let from = Some((combine.version, customs));
-        if self.from != from {
-            self.custom = (combine.function)(copies);
-            self.from = from;
+    /// copies in the same order. `list` is space that several calls can share.
+    pub fn update(
+        &mut self,
+        combine: Combine,
+        copies: impl Iterator<Item = JoinedCopy> + Clone,
+        list: &mut Vec<JoinedCopy>,
+    ) {
+        let version = Some(combine.version);
+        let customs = copies.clone().map(|own| own.custom);
+        if self.version == version && customs.eq(self.customs.iter().copied()) {
+            return;
         }
+
+        list.clear();
+        list.extend(copies);
+        self.customs.clear();
+        self.customs.extend(list.iter().map(|own| own.custom));
+        self.version = version;
+        self.custom = (combine.function)(list);
     }
 }
 
@@ -284,7 +298,8 @@ impl Ready {
 struct Group {
     settings: Option<FarGroup>,
     recipe: Recipe,
-    /// The custom numbers of each member of `recipe`. They don't affect the mesh itself.
+    /// The custom numbers of each member of `recipe`, or nothing if no function combines them.
+    /// They don't affect the mesh itself.
     customs: Vec<[u32; 4]>,
     /// Weak references let replaced models release their buffers immediately.
     models: Vec<Weak<DrawModel>>,
@@ -307,8 +322,9 @@ struct Group {
 }
 
 impl Group {
-    /// Brings the custom numbers of the finished mesh up to date.
-    fn combine(&mut self, combine: Option<Combine>) {
+    /// Brings the custom numbers of the finished mesh up to date. `list` is space that several
+    /// calls can share.
+    fn combine(&mut self, combine: Option<Combine>, list: &mut Vec<JoinedCopy>) {
         let Some(ready) = &mut self.ready else { return };
         let Some(combine) = combine else {
             ready.combined = Combined::default();
@@ -316,7 +332,7 @@ impl Group {
         };
         // The mesh can lack members that joined after it was built. Both lists are sorted by key.
         let mut all = self.recipe.members.iter().zip(&self.customs);
-        let shown = ready.recipe.members.iter().filter_map(|member| {
+        let shown = ready.recipe.members.iter().filter_map(move |member| {
             let (_, &custom) = all.find(|(own, _)| own.key == member.key)?;
             Some(JoinedCopy {
                 object: member.key.0,
@@ -325,8 +341,7 @@ impl Group {
                 custom,
             })
         });
-        let shown: Vec<_> = shown.collect();
-        ready.combined.update(combine, &shown);
+        ready.combined.update(combine, shown, list);
     }
 
     /// Prioritize visible groups, then the strongest camera demand.
@@ -507,8 +522,9 @@ impl Groups {
         if self.groups.values().all(|g| g.ready.is_none()) {
             self.atlas.clear();
         }
+        let mut list = vec![];
         for group in self.groups.values_mut() {
-            group.combine(combine);
+            group.combine(combine, &mut list);
         }
         let totals = self.totals();
         // Clear last frame's requests before cameras register new ones.
@@ -541,6 +557,7 @@ impl Groups {
             settings,
             pitch_scale,
             mut members,
+            combine,
             loading,
             ..
         } = update;
@@ -567,7 +584,9 @@ impl Groups {
             let group = self.groups.entry(id).or_default();
             group.settings = Some(settings);
             group.customs.clear();
-            group.customs.extend(own.iter().map(|own| own.2));
+            if combine.is_some() {
+                group.customs.extend(own.iter().map(|own| own.2));
+            }
             let calm = group.recipe == recipe && !loading.contains(&id);
             group.calm = if calm {
                 group.calm.saturating_add(1)
@@ -1576,22 +1595,23 @@ mod tests {
             custom: [custom, 0, 0, 0],
         };
         let mut copies: Vec<_> = (0..10_000).map(|i| copy(i, 1)).collect();
-        let mut combined = Combined::default();
+        let (mut combined, mut list) = (Combined::default(), vec![]);
+        let mut update = |copies: &[JoinedCopy], version| {
+            list.clear();
+            combined.update(combine(version), copies.iter().copied(), &mut list);
+            (calls.take(), combined.custom[0], list.len())
+        };
 
-        // Nothing changes in the second frame.
-        for _ in 0..2 {
-            combined.update(combine(0), &copies);
-            assert_eq!((calls.get(), combined.custom[0]), (1, 10_000));
-        }
+        // The second frame changes nothing, so it doesn't even list the copies.
+        assert_eq!(update(&copies, 0), (1, 10_000, 10_000));
+        assert_eq!(update(&copies, 0), (0, 10_000, 0));
         // All copies change at once, then one leaves, then the function changes.
         copies.iter_mut().for_each(|own| own.custom[0] = 2);
-        combined.update(combine(0), &copies);
-        assert_eq!((calls.get(), combined.custom[0]), (2, 20_000));
+        assert_eq!(update(&copies, 0), (1, 20_000, 10_000));
         copies.pop();
-        combined.update(combine(0), &copies);
-        assert_eq!((calls.get(), combined.custom[0]), (3, 19_998));
-        combined.update(combine(1), &copies);
-        assert_eq!(calls.get(), 4);
+        assert_eq!(update(&copies, 0), (1, 19_998, 9_999));
+        assert_eq!(update(&copies, 1), (1, 19_998, 9_999));
+        assert_eq!(update(&copies, 1), (0, 19_998, 0));
     }
 
     /// Count stable frames before a group can start with `used` meshlets already in the atlas.

@@ -141,8 +141,8 @@ pub struct Tile {
     /// Scene slots of all objects in this tile, in arbitrary order.
     pub slots: Vec<u32>,
     pub common: Common,
-    /// Changes whenever an object of the tile is replaced or drawn in another way. No two tiles
-    /// have the same version.
+    /// Changes whenever an object of the tile is replaced or takes another shape. Custom numbers
+    /// alone don't change it. No two tiles have the same version.
     pub version: u64,
     /// Where the list of slots is on the GPU.
     place: Place,
@@ -227,8 +227,9 @@ impl Tiles {
         self.lists
     }
 
-    /// Updates tile membership for slots in `changed` and `redrawn`. Slots may repeat. Tiles
-    /// containing a redrawn object also get a new [`Tile::version`].
+    /// Updates tile membership for slots in `changed` and `reshaped`. Slots may repeat. Tiles
+    /// containing a reshaped object also get a new [`Tile::version`]. Pass [`Scene::changed`] and
+    /// [`Scene::reshaped`], with any slots whose model changed in both.
     ///
     /// For each drawable object, `about` supplies its world-space bounding sphere and the
     /// [`Place::since`] value for its voxel sizes. Return `None` if the object draws nothing.
@@ -237,7 +238,7 @@ impl Tiles {
     pub fn update(
         &mut self,
         scene: &Scene,
-        (changed, redrawn): (&[u32], &[u32]),
+        (changed, reshaped): (&[u32], &[u32]),
         about: impl Fn(u32) -> Option<(Vec4, u64)>,
     ) -> Vec<(u32, u32)> {
         self.homes.resize(scene.slots(), NONE);
@@ -249,10 +250,10 @@ impl Tiles {
             positions: vec![],
         };
 
-        // Process both lists so a redraw can also change tile membership.
+        // Process both lists because either can change tile membership.
         let mut replaced = false;
         let kept = changed.iter().map(|&slot| (slot, false));
-        for (slot, renew) in kept.chain(redrawn.iter().map(|&slot| (slot, true))) {
+        for (slot, renew) in kept.chain(reshaped.iter().map(|&slot| (slot, true))) {
             // Check the ID even when a replacement object reuses the same slot and tile.
             let id = scene.get(slot).map(|own| own.object.id);
             replaced |= std::mem::replace(&mut self.ids[slot as usize], id) != id;
@@ -542,7 +543,7 @@ mod tests {
                 let center = own.object.world.w_axis.truncate();
                 (own.object.look == Some(0)).then(|| (center.extend(1.), own.born))
             };
-            let slots = (scene.changed(), scene.redrawn());
+            let slots = (scene.changed(), scene.reshaped());
             let changed = self.tiles.update(scene, slots, about);
             assert!(changed.windows(2).all(|pair| pair[0].0 < pair[1].0));
             self.list.resize(self.tiles.listed() as usize, NONE);
@@ -687,6 +688,14 @@ mod tests {
             assert_eq!(strengths(&tiles), expected);
         }
         assert_eq!(tiles.versions(), old);
+
+        // New colours don't change shadows, but a new seed can.
+        scene.edit(ObjectId(1), |own| own.custom = [1, 2, 3, 4]);
+        assert_eq!(tiles.update(&mut scene), [0; 0]);
+        assert_eq!(tiles.versions(), old);
+        scene.edit(ObjectId(1), |own| own.seed = 9);
+        tiles.update(&mut scene);
+        assert_ne!(tiles.versions(), old);
 
         // Moving the last object out of tile 1 should remove that tile.
         scene.edit(ObjectId(2), |own| own.world.w_axis.x = 3.);

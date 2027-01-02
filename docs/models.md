@@ -671,6 +671,8 @@ their colours, and snow that covers leaves but not trunks. To see it, run
   voxel stores the average colour of what is inside it, and multiplying the average gives the
   same result as multiplying each part. A change that depends on a threshold, or on the exact
   normal, can look a little different on each side of the switch.
+- **Write plain WGSL,** without `import`, `@if` or `enable`. If the function doesn't compile, no
+  model is drawn and the log says why.
 - **Colours are linear**, not sRGB.
 - **`custom` holds four whole numbers for each copy**, from `LodModel::custom`. To store a decimal
   number, use `f32::to_bits` in Rust and `bitcast<f32>` in the shader. You can change them in any

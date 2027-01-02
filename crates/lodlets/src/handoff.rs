@@ -1061,7 +1061,7 @@ mod tests {
                 let mut changed = bounds.update(&scene, last, &shapes);
                 changed.extend(scene.changed());
                 let about = |slot| Some((bounds.of(slot)?, 0));
-                tiles.update(&scene, (&changed, scene.redrawn()), about);
+                tiles.update(&scene, (&changed, scene.reshaped()), about);
                 last = Some(scene.frame());
 
                 for k in 0..60 {

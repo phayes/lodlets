@@ -578,8 +578,9 @@ impl Chunks {
         }
 
         // Give each patch the numbers that the app chooses for its members.
+        let mut list = vec![];
         for patch in self.active.values_mut() {
-            let Some(combine) = combine else { continue };
+            let Some(combine) = combine else { break };
             let members = patch.slots.iter().map(|&slot| {
                 let own = &scene
                     .get(slot)
@@ -593,7 +594,7 @@ impl Chunks {
                     custom: own.custom,
                 }
             });
-            patch.combined.update(combine, &members.collect::<Vec<_>>());
+            patch.combined.update(combine, members, &mut list);
             let first = patch.slots[0];
             if let Some(Some(own)) = self.overrides.get_mut(&first)
                 && own.custom != patch.combined.custom

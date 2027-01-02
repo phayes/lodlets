@@ -178,7 +178,7 @@ mod tests {
         }
         scene.advance();
         let about = |slot| Some((sphere(&scene, slot), 0));
-        tiles.update(&scene, (scene.changed(), scene.redrawn()), about);
+        tiles.update(&scene, (scene.changed(), scene.reshaped()), about);
         (scene, tiles)
     }
 

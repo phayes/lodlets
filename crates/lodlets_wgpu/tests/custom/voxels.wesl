@@ -23,5 +23,9 @@ fn camera(in: Box) -> Output {
     return Output(vec4f(0.), vec4f(own, 255., 255.) / 255., vec2f(0.), hit.depth);
 }
 
+// The object with the number 1 casts no shadow.
 @fragment
-fn shadow(in: Box) -> @builtin(frag_depth) f32 { return shadow_hit(in); }
+fn shadow(in: Box) -> @builtin(frag_depth) f32 {
+    if object_words(in).x == 1u { discard; }
+    return shadow_hit(in);
+}

@@ -43,6 +43,8 @@ pub struct Scene {
     changed: Vec<u32>,
     /// Those that shaders can tell apart from the last frame.
     redrawn: Vec<u32>,
+    /// Those of `redrawn` where more than the custom numbers changed.
+    reshaped: Vec<u32>,
     pending: bool,
     frame: u64,
     id: u64,
@@ -59,6 +61,7 @@ impl Default for Scene {
             moving: vec![],
             changed: vec![],
             redrawn: vec![],
+            reshaped: vec![],
             pending: false,
             frame: 0,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -143,10 +146,12 @@ impl Scene {
         self.changed.sort_unstable();
         self.changed.dedup();
         self.redrawn.clear();
+        self.reshaped.clear();
         let (slots, moving) = (&mut self.slots, &mut self.moving);
         for &slot in &self.changed {
             let Some(own) = &mut slots[slot as usize] else {
                 self.redrawn.push(slot);
+                self.reshaped.push(slot);
                 continue;
             };
             let now = own.object;
@@ -159,9 +164,13 @@ impl Scene {
             if moved || (last.strength, last.mode) != (now.strength, now.mode) {
                 moving.push(slot);
             }
-            let same = (last.world, old_previous) == (now.world, own.previous)
-                && (last.custom, last.seed) == (now.custom, now.seed);
-            if shown.is_none() || !same {
+            let same =
+                (last.world, old_previous) == (now.world, own.previous) && last.seed == now.seed;
+            let reshaped = shown.is_none() || !same;
+            if reshaped {
+                self.reshaped.push(slot);
+            }
+            if reshaped || last.custom != now.custom {
                 self.redrawn.push(slot);
             }
         }
@@ -203,6 +212,12 @@ impl Scene {
     /// place for voxel sizes. A change of strength, for example, needs no new row.
     pub fn redrawn(&self) -> &[u32] {
         &self.redrawn
+    }
+
+    /// Those of [`Self::redrawn`] that changed in more than their custom numbers. Shadows stored
+    /// from earlier frames are still right for all other slots.
+    pub fn reshaped(&self) -> &[u32] {
+        &self.reshaped
     }
 
     /// The number of slots, including empty ones.
@@ -317,30 +332,34 @@ mod tests {
             scene.edit(ObjectId(1), change);
             let frames = [0; 3].map(|_| {
                 scene.advance();
-                (scene.changed().len(), scene.redrawn().len())
+                let (redrawn, reshaped) = (scene.redrawn().len(), scene.reshaped().len());
+                (scene.changed().len(), redrawn, reshaped)
             });
             let own = scene.get(1).unwrap();
             assert_eq!(own.last_strength, own.object.strength);
             frames
         };
+        let none = (0, 0, 0);
         // The next frame changes too when something depends on the last one.
-        let twice = [(1, 0), (1, 0), (0, 0)];
+        let twice = [(1, 0, 0), (1, 0, 0), none];
         assert_eq!(found(|own| own.strength = 0.5), twice);
         assert_eq!(found(|own| own.mode = HandoffMode::Mesh), twice);
-        assert_eq!(found(|own| own.world = at(5.)), [(1, 1), (1, 1), (0, 0)]);
-        let once = [(1, 0), (0, 0), (0, 0)];
+        let moved = [(1, 1, 1), (1, 1, 1), none];
+        assert_eq!(found(|own| own.world = at(5.)), moved);
+        let once = [(1, 0, 0), none, none];
         assert_eq!(found(|own| own.reach = 1.), once);
         assert_eq!(found(|own| own.shadows = false), once);
         assert_eq!(found(|own| own.error_scale = 2.), once);
-        let once = [(1, 1), (0, 0), (0, 0)];
-        assert_eq!(found(|own| own.seed = 4), once);
-        assert_eq!(found(|own| own.custom = [0, 0, 0, 2]), once);
+        assert_eq!(found(|own| own.seed = 4), [(1, 1, 1), none, none]);
+        // Custom numbers need a new row, but leave stored shadows alone.
+        let custom = [(1, 1, 0), none, none];
+        assert_eq!(found(|own| own.custom = [0, 0, 0, 2]), custom);
         scene.edit(ObjectId(1), |own| own.strength = 0.25);
         scene.advance();
         assert_eq!(scene.get(1).unwrap().last_strength, 0.5);
         scene.remove(ObjectId(1));
         scene.advance();
-        assert_eq!(scene.redrawn(), [1]);
+        assert_eq!((scene.redrawn(), scene.reshaped()), (&[1][..], &[1][..]));
     }
 
     #[test]

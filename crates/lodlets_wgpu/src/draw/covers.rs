@@ -179,7 +179,7 @@ mod tests {
                 let place = scene.get(slot)?.object.world.w_axis.truncate();
                 Some((Vec4::from((place, 1.)), 0))
             };
-            tiles.update(scene, (scene.changed(), scene.redrawn()), about);
+            tiles.update(scene, (scene.changed(), scene.reshaped()), about);
             let ready = meshes.iter().map(|&(id, number, members)| {
                 let keys = members.iter().map(|&id| (ObjectId(id), 7));
                 (group(id), number, keys)

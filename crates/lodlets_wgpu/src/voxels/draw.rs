@@ -723,6 +723,7 @@ impl Pipelines {
         let common = [
             buffer_entry(0, BOTH, uniform, Some(VIEW)),
             buffer_entry(2, BOTH, READ, None),
+            buffer_entry(3, BOTH, READ, None),
             buffer_entry(18, VERTEX, READ, None),
             buffer_entry(19, BOTH, uniform, Some(16)),
         ];
@@ -738,9 +739,8 @@ impl Pipelines {
         };
         let finishes = buffer_entry(20, FRAGMENT, READ, None);
         let previous = buffer_entry(1, FRAGMENT, uniform, Some(PREVIOUS));
-        let rows = buffer_entry(3, FRAGMENT, READ, None);
         let views = [
-            group(&[&common[..], &[previous, rows, depth, finishes]].concat()),
+            group(&[&common[..], &[previous, depth, finishes]].concat()),
             group(&common),
         ];
         let field = group(&[buffer_entry(0, FRAGMENT, READ, None)]);
@@ -1416,6 +1416,7 @@ impl Frame {
         let shadow = vec![
             part_of(0, targets.view, VIEW),
             whole(&(2, &items)),
+            whole(&(3, rows)),
             whole(&(18, &entries)),
             part_of(19, &starts, 16),
         ];
@@ -1425,7 +1426,6 @@ impl Frame {
             bind(&pipelines.views[1], &entries)
         });
         let mut camera = shadow.clone();
-        camera.push(whole(&(3, rows)));
         camera.push(whole(&(20, &palettes)));
         camera.push(part_of(1, targets.previous, PREVIOUS));
         camera.push(w::BindGroupEntry {

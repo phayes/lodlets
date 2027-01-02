@@ -188,24 +188,24 @@ impl Tables {
         let mut moved = table.homes.update(scene, last, looks);
 
         // Sort the objects into tiles again where anything about them has changed.
-        let mut redrawn = table.bounds.update(scene, last, shapes);
-        redrawn.extend(&moved);
+        let mut reshaped = table.bounds.update(scene, last, shapes);
+        reshaped.extend(&moved);
         let everything: Vec<_>;
         let changed = match last {
             Some(frame) if frame == now => &[],
             Some(frame) if frame + 1 == now => {
-                redrawn.extend(scene.redrawn());
+                reshaped.extend(scene.reshaped());
                 scene.changed()
             }
             _ => {
                 everything = (0..slots).collect();
-                redrawn.clone_from(&everything);
+                reshaped.clone_from(&everything);
                 &everything
             }
         };
         let (homes, bounds) = (&table.homes, &table.bounds);
         let about = |slot| Some((bounds.of(slot)?, homes.of(slot)?.since));
-        let listed = table.tiles.update(scene, (changed, &redrawn), about);
+        let listed = table.tiles.update(scene, (changed, &reshaped), about);
         let old_size = table.members.size();
         let bytes = 4 * u64::from(table.tiles.listed());
         let usage = U::COPY_DST | U::COPY_SRC;

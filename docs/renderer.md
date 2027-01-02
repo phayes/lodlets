@@ -240,7 +240,7 @@ in the shader. You can change them in any frame.
 | --- | --- |
 | Pixel shader for triangles | `object_words(in)` in `lodlets::draw::meshlets`, for cameras |
 | Vertex shader for triangles | `rest(instance, index).custom`, also for shadow maps |
-| Voxels | `object_words(in)` in `lodlets::draw::voxlets` |
+| Voxels | `object_words(in)` in `lodlets::draw::voxlets`, also for shadow maps |
 | Far meshes | `object_words(in)` in `lodlets::draw::far`, for the whole mesh |
 
 - **A far mesh has one set of numbers,** because it joins many objects. Set `Update::combine` to
@@ -270,7 +270,9 @@ async fn open_model(
 ```
 
 Make one `Loader` for your app, and call `start` with a model on a background thread. Then call
-`advance` once per frame until it returns the model. Nothing waits for the GPU in between.
+`advance` once per frame until it returns the model. Nothing waits for the GPU in between. The
+first call of `start` compiles your shaders. If one is wrong, that call and all later ones return
+the error.
 
 A model comes from a `.lodlets` file, or from `ModelBaker` if your app makes its own triangles.
 

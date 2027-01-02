@@ -43,6 +43,7 @@ use clap::Parser;
 use lodlets::ModelPlan;
 use lodlets_wgpu::ModelBaker;
 use std::{
+    f32::consts::TAU,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -143,7 +144,7 @@ fn start(
             0.,
             -(z as f32) + shift(),
         );
-        let turn = Quat::from_rotation_y(6.28 * random(&mut state));
+        let turn = Quat::from_rotation_y(TAU * random(&mut state));
         let size = 0.8 + 0.4 * random(&mut state);
         let group = (z / BLOCK * blocks + x / BLOCK) * SPECIES.len() as u32 + species;
         commands.spawn((

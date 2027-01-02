@@ -511,10 +511,14 @@ fn shown(check: &mut Check, baker: &ModelBaker) -> Result<()> {
             check.app.update();
             let expected = Vec3::new(0.25, 0.5, 0.75).powf(1. / 2.2);
             let image = check.read()?;
-            let wrong = image.iter().filter(|p| p[0] != 0);
-            let wrong = wrong.filter(|p| (stored(p) - expected).abs().max_element() > 0.012);
-            let wrong = wrong.count();
-            ensure!(wrong == 0, "{name}: {wrong} pixels are a frame late");
+            let covered: Vec<_> = image.iter().filter(|p| p[0] != 0).collect();
+            let right = covered.iter();
+            let right = right.filter(|p| (stored(p) - expected).abs().max_element() <= 0.012);
+            let (right, covered) = (right.count(), covered.len());
+            ensure!(
+                covered > 1000 && right == covered,
+                "{name}: only {right} of {covered} pixels show the change in the next frame"
+            );
         }
 
         // Debug colours must stay readable.
@@ -570,6 +574,11 @@ fn motion(check: &mut Check, baker: &ModelBaker) -> Result<()> {
                 let last = step().to_matrix().inverse().transform_point3(now);
                 let expected = screen(now) - screen(last);
                 let own = Vec2::new(f32::from_bits(p[1]), f32::from_bits(p[2]));
+                ensure!(
+                    own.is_finite() && expected.is_finite(),
+                    "{} scaled by {scale}: pixel {i} moves by {own} instead of {expected}",
+                    case.name
+                );
                 worst = worst.max((own - expected).abs().max_element());
                 furthest = furthest.max(expected.length());
                 covered += 1;
@@ -600,22 +609,39 @@ fn alike_everywhere(check: &mut Check, baker: &ModelBaker) -> Result<()> {
         let mut means = vec![];
         for case in [TRIANGLES, VOXELS, FAR] {
             let models = case.spawn(check, &asset, subject, [r, g, b, 0])?;
-            let mut mean = |mode: f32| -> Result<Vec3> {
+            let mut covered = |mode: f32| -> Result<Vec<Vec3>> {
                 choose(check, mode * Vec4::W);
                 let image = far::view(check, &shot)?;
-                let covered: Vec<_> = image.iter().filter(|p| p[0] != 0).collect();
+                let covered: Vec<_> = image.iter().filter(|p| p[0] != 0).map(stored).collect();
                 ensure!(covered.len() > 1000, "only {} pixels", covered.len());
-                let sum: Vec3 = covered.iter().map(|p| stored(p).powf(2.2)).sum();
-                Ok(sum / covered.len() as f32)
+                Ok(covered)
             };
-            let (plain, tinted, snowy) = (mean(0.)?, mean(6.)?, mean(7.)?);
+            let images = [covered(0.)?, covered(6.)?, covered(7.)?];
             let name = format!("{subject_name}, {}", case.name);
+
+            // Both images round to 256 steps, and the tint scales the rounding of the first.
+            let scale = tint.powf(1. / 2.2);
+            let most = (0.5 * scale + 0.6) / 255.;
+            ensure!(
+                images[0].len() == images[1].len(),
+                "{name}: the shape changed"
+            );
+            for (plain, tinted) in images[0].iter().zip(&images[1]) {
+                let expected = (plain * scale).min(Vec3::ONE);
+                ensure!(
+                    (tinted - expected).abs().cmple(most).all(),
+                    "{name}: {plain} became {tinted} instead of {expected}"
+                );
+            }
+
+            let [plain, tinted, snowy] = images.map(|image| {
+                let sum: Vec3 = image.iter().map(|own| own.powf(2.2)).sum();
+                sum / image.len() as f32
+            });
             println!(
                 "  {name}: {plain} becomes {tinted}, {} times",
                 tinted / plain
             );
-            let wrong = (tinted / plain / tint - 1.).abs().max_element();
-            ensure!(wrong < 0.02, "{name}: the tint is {wrong} off");
             means.push((name, plain, tinted, snowy));
             far::despawn(check, models);
         }

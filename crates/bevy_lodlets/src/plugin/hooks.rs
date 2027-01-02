@@ -189,7 +189,9 @@ impl LodMovement {
 ///   without this plugin.
 /// - Cameras with [`ShowRepresentations`](crate::ShowRepresentations) ignore the function.
 ///
-/// If the function doesn't compile, wgpu reports an error when the first model loads.
+/// Write plain WGSL, without `import`, `@if` or `enable`. Two compilers read it, one for voxels
+/// and far meshes and one for triangles. If it doesn't compile, no model is drawn, the log says
+/// why, and [`LodModelStats::failed`](crate::LodModelStats::failed) counts the models.
 pub struct LodColorPlugin {
     recolor: Cow<'static, str>,
     materials: HashMap<String, u16>,
@@ -525,4 +527,72 @@ fn upload(
     let new = Table::buffer(device, &rows.0);
     table.group.set(Table::group(device, &table.layout, &new));
     table.buffer.set(new);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LodModelStats, LodletsPlugin};
+    use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
+    use bevy::{app::PluginsState, log::LogPlugin, window::ExitCondition, winit::WinitPlugin};
+    use lodlets::ModelFile;
+    use std::time::{Duration, Instant};
+
+    /// Loads a model in an app with this colour function. Returns how many models are ready and
+    /// how many failed.
+    fn load(recolor: &'static str) -> (usize, usize) {
+        let window = WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        };
+        let plugins = DefaultPlugins
+            .set(window)
+            .disable::<LogPlugin>()
+            .disable::<PipelinedRenderingPlugin>()
+            .disable::<WinitPlugin>();
+        let mut app = App::new();
+        app.add_plugins((plugins, LodletsPlugin, LodColorPlugin::new(recolor)));
+        while app.plugins_state() == PluginsState::Adding {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../lodlets/tests/fixtures/card.lodlets"
+        );
+        let file = ModelFile::read(file).unwrap();
+        let mut assets = app.world_mut().resource_mut::<Assets<LodModelAsset>>();
+        let asset = assets.add(LodModelAsset::from(file));
+        app.world_mut().spawn(LodModel::new(asset));
+
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            app.update();
+            let exit = app.should_exit();
+            assert!(exit.is_none(), "{recolor} stopped the app: {exit:?}");
+            let stats = *app.sub_app(RenderApp).world().resource::<LodModelStats>();
+            if stats.ready + stats.failed > 0 {
+                return (stats.ready, stats.failed);
+            }
+            assert!(Instant::now() < end, "{recolor} never loads: {stats:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_broken_colour_function_does_not_stop_the_app() {
+        let good = "fn recolor(surface: LodSurface) -> vec3f { return surface.color; }";
+        assert_eq!(load(good), (1, 0));
+        for broken in [
+            "fn recolor( {",
+            "fn recolor(surface: LodSurface) -> vec3f { return 1u; }",
+            "fn another(surface: LodSurface) -> vec3f { return surface.color; }",
+        ] {
+            assert_eq!(load(broken), (0, 1), "{broken}");
+        }
+    }
 }

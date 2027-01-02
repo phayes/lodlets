@@ -1,7 +1,7 @@
 //! Turns a baked model into something to draw.
 use super::{
     draw::{self, Program, Shader},
-    gpu::Formats,
+    gpu::{Formats, guarded},
     handoff::Handoff,
     meshes::{MeshSource, Meshes, PartSource, PlacementSource, Surface},
     streamer::{StreamedVoxels, Streamer},
@@ -10,8 +10,9 @@ use super::{
 use crate::{GpuModel, ModelLayout, Wrap};
 use anyhow::{Context, Result};
 use lodlets::rules::HandoffMode;
+use pollster::block_on;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -37,6 +38,37 @@ pub struct Programs {
     /// exactly, including capitals. Materials that aren't listed have the number 0. Far meshes
     /// blend materials and always have `lodlets::surface::MIXED`.
     pub materials: HashMap<String, u16>,
+}
+
+impl Programs {
+    /// Lists what keeps the sources from compiling, one mistake per line. Each comes with the
+    /// line of the source that it is in.
+    pub(super) fn mistakes(&self, device: &w::Device) -> String {
+        let voxels = &self.voxels;
+        let sources = [&voxels.source, &self.meshlets.source, &self.far.source];
+        let mut found = BTreeSet::new();
+        for source in sources.into_iter().chain(&voxels.early_depth) {
+            // The caller already knows that something failed, so only keep the details.
+            _ = guarded(device, || {
+                let module = device.create_shader_module(w::ShaderModuleDescriptor {
+                    label: Some("LODlets mistakes"),
+                    source: w::ShaderSource::Wgsl(source.clone()),
+                });
+                for own in block_on(module.get_compilation_info()).messages {
+                    if own.message_type != w::CompilationMessageType::Error {
+                        continue;
+                    }
+                    // Lines count from one.
+                    let line = own.location.map(|own| own.line_number.saturating_sub(1));
+                    let line = line.and_then(|line| source.lines().nth(line as usize));
+                    let line = line.map_or("", str::trim);
+                    found.insert(format!("{} in `{line}`", own.message.trim()));
+                }
+                Ok(())
+            });
+        }
+        found.into_iter().collect::<Vec<_>>().join("\n")
+    }
 }
 
 /// Everything compiled for drawing models.

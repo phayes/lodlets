@@ -1028,6 +1028,54 @@ fn camera_pages_do_not_redraw_shadows_using_only_roots() {
     assert!(bed.app.streamed.loaded > 0);
 }
 
+/// Shaders can come from the user of an app, so mistakes in them mustn't stop it.
+#[test]
+#[ignore = "requires a GPU"]
+fn models_report_shaders_that_do_not_compile() {
+    use lodlets_wgpu::draw::{Formats, Loader, Programs};
+    let (d, q) = open();
+    let card = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lodlets/tests/fixtures/card.lodlets"
+    );
+    let source = Source::File(ModelFile::read(card).unwrap());
+    let start = |programs: Programs, tries: usize| {
+        let formats = Formats {
+            colors: screen::COLORS.to_vec(),
+            depth: screen::DEPTH,
+            words: [0; 2],
+        };
+        let loader = Loader::new(formats, programs, None);
+        let errors = (0..tries).map(|_| {
+            let error = loader.start(&source, (&d, &q)).err();
+            error.map(|error| format!("{error:#}"))
+        });
+        let errors: Vec<_> = errors.collect();
+        assert_eq!(loader.pipelines().is_some(), errors[0].is_none());
+        errors
+    };
+    let good = programs(&d).unwrap().programs;
+    assert_eq!(start(good.clone(), 1), [None]);
+
+    // One has a mistake in its syntax and the other returns the wrong type.
+    for broken in [
+        "fn app_broken( {",
+        "fn app_broken() -> vec3f { return 1u; }",
+    ] {
+        let [mut voxels, mut far] = [good.clone(), good.clone()];
+        voxels.voxels.source = format!("{}\n{broken}", good.voxels.source).into();
+        voxels.voxels.early_depth = None;
+        far.far.source = format!("{}\n{broken}", good.far.source).into();
+        for programs in [voxels, far] {
+            // Every model reports the error, not only the first.
+            for error in start(programs, 2) {
+                let error = error.expect("the model loaded with a broken shader");
+                assert!(error.contains("app_broken"), "{error}");
+            }
+        }
+    }
+}
+
 /// A patch is all-or-nothing across builds, moves and an abrupt budget cut.
 #[test]
 #[ignore = "requires a GPU"]
@@ -1203,4 +1251,10 @@ fn world_chunks_keep_the_originals_until_ready() {
     assert_eq!((builds, count), (seen.0, 1));
     assert_eq!(sorted(customs), [[7, 0, 0, 1], [53, 0, 0, 2]]);
     assert_eq!(tick(&mut scene, 1).2, 1, "a new version runs it again");
+
+    // An object outside the chunk doesn't concern the function.
+    scene.edit(ObjectId(1), |object| object.custom[0] = 9);
+    let (_, customs, count) = tick(&mut scene, 1);
+    assert_eq!(count, 0, "another object changed");
+    assert_eq!(sorted(customs), [[9, 0, 0, 1], [53, 0, 0, 2]]);
 }
