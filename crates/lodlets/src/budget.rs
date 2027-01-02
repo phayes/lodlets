@@ -43,8 +43,8 @@ pub struct Budget {
     pub minimum: Option<ViewQuality>,
     /// Optional extra time for low screen motion.
     pub sharpen: Sharpen,
-    /// Bypasses the 256 MiB minimum for this repository's checks only.
-    /// Keep this off in applications. Very small limits can make the GPU stop responding.
+    /// Allows tests to set a memory budget below 256 MiB. Leave this off in applications.
+    /// Very small budgets can slow down rendering.
     #[doc(hidden)]
     pub tiny_memory_for_checks: bool,
 }
