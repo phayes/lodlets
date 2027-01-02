@@ -22,7 +22,7 @@ pub struct Entry {
     pub born: u64,
     /// The object as the last frame showed it, or `None` if it's new.
     shown: Option<Object>,
-    /// Whether the object's custom values are all that changed in the last frame that changed it.
+    /// True if the last update to this object changed only its custom values.
     recolored: bool,
     /// Whether the slot is already in [`Scene::edited`].
     edited: bool,
@@ -188,9 +188,10 @@ impl Scene {
         }
     }
 
-    /// Returns views whose shadows might differ from the last frame. Calls `see` with each changed
-    /// object's current and previous transforms. Skips objects where only the custom values
-    /// changed. Adding or removing an object selects all views.
+    /// Returns the views that may need new shadows since the last frame.
+    /// Adding or removing an object selects all views. Changes to custom values alone
+    /// do not select any views. For other changes, `see` checks the current transform
+    /// and, if it differs, the previous one so the old shadow can be cleared.
     pub fn touched(&self, see: impl Fn(&Object, Mat4) -> Seen) -> Seen {
         let mut all = Seen::NONE;
         for &slot in &self.changed {
@@ -391,13 +392,14 @@ mod tests {
         scene.edit(id, |own| own.custom[3] = 1);
         assert!(!touched(&mut scene));
 
-        // Any other change counts, also together with new values.
+        // Other changes still trigger a shadow check, even when custom values change too.
         scene.edit(id, |own| own.shadows = false);
         assert!(touched(&mut scene));
         scene.edit(id, |own| (own.custom[3], own.error_scale) = (2, 2.));
         assert!(touched(&mut scene));
 
-        // These two affect the next frame as well, even if the values change in that one.
+        // Moving the object or changing its strength also triggers a shadow check in the
+        // next frame, even if only custom values change then.
         let changes: [fn(&mut Object); 2] = [|own| own.world = at(5.), |own| own.strength = 0.5];
         for change in changes {
             scene.edit(id, change);

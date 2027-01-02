@@ -937,7 +937,8 @@ fn shadows_that_stay_the_same_are_stored() {
         assert_eq!(redrawn(&trees, 10, 0.), count, "tree {i} moves");
     }
 
-    // New custom values keep the shadows of all trees until the look gets a new version.
+    // Changing the custom value alone reuses stored shadows. Increasing the tree look
+    // version triggers one redraw.
     app.mark = 1;
     assert_eq!(redraws(&mut app, &trees, 10, 0.), 0, "new custom values");
     app.look_version = 1;

@@ -335,7 +335,7 @@ pub struct Chunks {
 struct Active {
     look: usize,
     slots: Vec<u32>,
-    /// The looks of the objects in this patch, each listed once in increasing order.
+    /// Sorted list of unique look indices used by the objects in this patch.
     sources: Vec<usize>,
     /// Shared shader values for all objects in this patch.
     combined: Combined,
@@ -580,7 +580,7 @@ impl Chunks {
             next += 1;
         }
 
-        // List the looks of each new patch, and of those with a changed object.
+        // Collect look indices for new patches and refresh the list when a member changes.
         let changed = scene.changed().iter();
         let changed = changed.filter_map(|slot| self.membership.slots.get(slot));
         let changed: HashSet<_> = changed.collect();
@@ -670,7 +670,8 @@ impl Chunks {
         looks.resize_with(end, || None);
         for (key, p) in &self.active {
             let model = &self.ready[key].model;
-            // A new version of any source look can change the shadow of the whole chunk.
+            // Include each source look's version so a change can trigger a shadow redraw
+            // for the entire chunk.
             let mut version = DefaultHasher::new();
             for &source in &p.sources {
                 let look = looks[source].as_ref();

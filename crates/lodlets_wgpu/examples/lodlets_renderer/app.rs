@@ -73,10 +73,10 @@ pub struct App {
     pub streamed: StreamStats,
     /// How much memory far meshes may use, in bytes.
     pub far_bytes: u64,
-    /// The second custom value of every tree. The example's own shaders don't read it.
+    /// The second custom value shared by all trees. The example shaders ignore it.
     pub mark: u32,
-    /// Change this when the custom values alter the shape of shadows, so that stored ones are
-    /// drawn again.
+    /// Increase this version when custom values change the shadows trees cast.
+    /// This tells the renderer to redraw stored shadows.
     pub look_version: u64,
     /// What the last frame drew.
     pub counts: Counts,

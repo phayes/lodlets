@@ -1258,7 +1258,8 @@ fn world_chunks_keep_the_originals_until_ready() {
     assert_eq!(count, 0, "another object changed");
     assert_eq!(sorted(customs), [[9, 0, 0, 1], [53, 0, 0, 2]]);
 
-    // Stored shadows of the chunk go by its look version, so it must follow that of the source.
+    // The chunk's look version must change when the source look's version changes
+    // so the renderer knows when to redraw stored shadows.
     let version = |chunks: &Chunks, version| {
         let source = looks[0].clone().map(|model| Look {
             model,
