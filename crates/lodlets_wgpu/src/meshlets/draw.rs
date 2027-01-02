@@ -1113,7 +1113,7 @@ impl Frame {
     /// Records camera and shadow draws. If [`Self::skips`] is true, draw the remaining
     /// objects that can hide meshlets, update depth, then call [`Self::record_hidden`].
     ///
-    /// `choose` is called before each round of choosing meshlets. Large scenes need several.
+    /// Calls `choose` before each round of selecting meshlets to draw, so it may run several times.
     /// Let `target` open a render pass for the requested view, possibly several times. For
     /// shadow maps, its last argument tells whether the pass draws objects that move. They never
     /// share a pass with those that stay still. Use `see` to refresh [`Uploads::last`] with the

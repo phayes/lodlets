@@ -21,7 +21,7 @@ fn change(value: f32) -> String {
     format!("{sign}{}", ms(value.abs()))
 }
 
-/// Describe the settings of a measured scene and how many copies it really had.
+/// Return “Original” or describe the baked model's settings and copy count.
 fn settings(scene: &Scene) -> String {
     let view = &scene.view;
     if !view.baked {
@@ -52,8 +52,9 @@ fn settings(scene: &Scene) -> String {
     text
 }
 
-/// Show one-second averages, a comparison and five seconds of history.
-/// Set `baked` while the baked model is shown, because only that one can be split.
+/// Show one-second averages, a saved comparison and five seconds of frame history.
+/// Pass the active budget and set `baked` when showing the baked model. A GPU time
+/// limit disables the breakdown by drawing step.
 pub(super) fn strip(ui: &mut Ui, timings: &mut Timings, baked: bool, budget: &LodBudget) {
     let graph_width = (ui.available_width() * 0.34).clamp(160., 420.);
     ui.horizontal(|ui| {
@@ -257,7 +258,7 @@ fn differences_show_their_sign_and_name_the_settings() {
     scene.view.baked = true;
     assert_eq!(settings(&scene), "Max");
 
-    // The name tells how many copies were there, not how many were asked for.
+    // The label counts only copies present when the frame was timed.
     scene.view.quality = ViewQuality::LOW;
     scene.view.crowd.copies = 10_000;
     scene.shown = 400;

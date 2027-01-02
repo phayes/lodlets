@@ -208,10 +208,11 @@ impl StepReport {
     }
 }
 
-/// Returns the milliseconds from each timestamp to the one before it, added up by step name.
-/// `period` is the number of nanoseconds per tick.
+/// Totals milliseconds by step name. Each step ends at its named timestamp and begins
+/// at the previous one. Pass matching names and timestamps starting with `start`, and
+/// the GPU's nanoseconds per tick as `period`.
 fn durations(names: &[&'static str], stamps: &[u64], period: f32) -> Vec<(&'static str, f64)> {
-    // A new start marker excludes the gap between models or cameras.
+    // Skip the gap before each new model or camera.
     let steps = stamps.windows(2).zip(&names[1..]);
     let steps = steps.filter(|&(_, &name)| name != "start");
     sums(steps.map(|(pair, &name)| {
@@ -448,13 +449,13 @@ mod tests {
             "start",
             "choose voxels",
         ];
-        // The 1,000 ticks before the second start belong to no step.
+        // Skip the 1,000 ticks between the last draw and the next start.
         let stamps = [5_000, 7_000, 10_000, 11_000, 15_000];
         assert_eq!(
             durations(&names, &stamps, 1000.),
             [("choose voxels", 6.), ("draw camera voxels", 3.)]
         );
-        // Clocks that run backwards count as no time.
+        // An end time earlier than the start gives a duration of zero.
         assert_eq!(durations(&names[..2], &[9, 4], 1.), [("choose voxels", 0.)]);
         assert_eq!(durations(&names[..1], &[9], 1.), []);
     }

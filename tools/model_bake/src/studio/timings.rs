@@ -44,18 +44,18 @@ pub fn install(app: &mut App) {
         );
 }
 
-/// Everything about a preview frame that can change how long it takes.
+/// Preview details used to decide which frames to compare.
 #[derive(Clone, Default, PartialEq)]
 pub struct Scene {
-    /// Counts the models opened in Studio.
+    /// Changes each time Studio opens a model.
     pub opened: u64,
-    /// Counts the bakes.
+    /// Changes each time Studio opens or bakes a model.
     pub bake: u64,
-    /// Copies in the scene, which can be fewer than requested.
+    /// Number of copies present so far, even while more are loading.
     pub shown: u32,
-    /// Width and height of the preview in physical pixels.
+    /// Preview width and height in screen pixels.
     pub size: UVec2,
-    /// The GPU times of the parts are measured too.
+    /// Whether Studio times triangles, voxels and shadows separately.
     pub split: bool,
     pub budget: LodBudget,
     pub chunks: Option<LodChunks>,
@@ -63,8 +63,8 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Leaves out the settings that people compare, such as the quality. If what remains differs
-    /// between two scenes, their times differ for other reasons too.
+    /// Reset settings such as quality so a comparison can flag other changes,
+    /// such as a different model or camera angle.
     fn without_settings(&self) -> Self {
         Self {
             budget: default(),
@@ -81,7 +81,7 @@ impl Scene {
         }
     }
 
-    /// Returns whether two scenes differ at most in where the camera is.
+    /// Check whether the scenes match when camera position and aim are ignored.
     fn same_but_camera(&self, other: &Self) -> bool {
         let still = |scene: &Self| {
             let view = View {
@@ -100,37 +100,37 @@ impl Scene {
     }
 }
 
-/// GPU times of the parts in one frame.
+/// GPU time by type of drawing work for one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Parts {
-    /// Not measured, or the measurement failed.
+    /// No breakdown was requested or the measurement failed.
     #[default]
     Missing,
-    /// The frame had too many drawing steps to time them all.
+    /// The frame exceeded the number of steps the GPU timer can record.
     Incomplete,
-    /// Milliseconds for triangles, voxels and shadows.
+    /// GPU milliseconds spent on triangles, voxels and shadows, in that order.
     Times([f32; 3]),
 }
 
-/// How long one frame took.
+/// One timing in milliseconds, paired with the scene it measures.
 struct Sample {
-    /// When the frame was drawn, in seconds.
+    /// Frame time in seconds since startup.
     at: f64,
     scene: Arc<Scene>,
     ms: f32,
     parts: Parts,
 }
 
-/// The last few seconds of one kind of measurement, oldest first.
+/// Recent samples for one timer, from oldest to newest.
 #[derive(Default)]
 pub struct Series(VecDeque<Sample>);
 
-/// Averages in milliseconds over frames of the same scene.
+/// Average and slowest frame times in milliseconds for the selected frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recent {
     pub mean: f32,
     pub slowest: f32,
-    /// Averages in [`PARTS`] order, or `None` if the latest frame has no times for its parts.
+    /// Mean milliseconds in [`PARTS`] order. `None` if the last matching frame lacks a breakdown.
     pub parts: Option<[f32; 4]>,
 }
 
@@ -143,8 +143,8 @@ impl Series {
         }
     }
 
-    /// Averages the matching frames of the last second. Returns `None` if there are none or if
-    /// the latest frame was drawn before `oldest`, in seconds.
+    /// Average matching frames in the second ending at the latest sample. Returns `None`
+    /// if no frames match or the latest sample predates `oldest` (seconds since startup).
     fn average(&self, oldest: f64, matches: impl Fn(&Scene) -> bool) -> Option<Recent> {
         let last = self.0.back().filter(|last| last.at >= oldest)?;
         let window = self.0.iter().filter(|own| last.at - own.at <= WINDOW);
@@ -153,7 +153,7 @@ impl Series {
             return None;
         }
 
-        // Compare the parts only with the whole time of the frames they come from.
+        // Compute Rest for each frame with a complete breakdown before averaging.
         let split = own.iter().filter_map(|own| match own.parts {
             Parts::Times([a, b, c]) => Some([a, b, c, (own.ms - a - b - c).max(0.)]),
             _ => None,
@@ -190,9 +190,9 @@ pub struct Timings {
     pub frame: Series,
     /// CPU time spent loading detail and preparing draw commands in LODlets.
     pub cpu: Series,
-    /// The scene in the latest frame sent to the renderer.
+    /// Scene most recently sent to the renderer.
     pub scene: Arc<Scene>,
-    /// The model, copies and view of the next frame.
+    /// Preview details for the next frame.
     next: Scene,
     pub remembered: Option<Remembered>,
 }
@@ -212,12 +212,11 @@ pub struct Difference {
     pub whole: f32,
     pub percent: f32,
     pub parts: Option<[f32; 4]>,
-    /// More than the settings changed, which can affect the result.
+    /// A change such as camera movement may also explain the timing difference.
     pub moved: bool,
 }
 
-/// Labels for the groups of GPU measurements, in display order. The last one is what remains
-/// of the whole frame.
+/// GPU timing labels in display order. Rest covers time outside the first three groups.
 pub const PARTS: [&str; 4] = ["Triangles", "Voxels", "Shadows", "Rest"];
 
 /// Group a drawing step by name. Shadows take priority. Unrelated steps return `None`.
@@ -230,7 +229,7 @@ fn part(step: &str) -> Option<usize> {
     }
 }
 
-/// Add up the steps of one frame in milliseconds for triangles, voxels and shadows.
+/// Total one frame's named steps in milliseconds for triangles, voxels and shadows.
 fn group(steps: &[(&'static str, f64)]) -> [f32; 3] {
     let mut sums = [0.; 3];
     for &(step, ms) in steps {
@@ -252,15 +251,15 @@ impl Timings {
         }
     }
 
-    /// Samples from before this time in seconds are out of date. GPU results arrive a few
-    /// frames late, so slow frames get longer.
+    /// Earliest acceptable time for the latest sample, in seconds since startup.
+    /// Allow extra time for GPU results when frames take longer.
     fn oldest(&self) -> f64 {
         let frame = self.frame.0.back().map_or(0., |last| last.ms);
         self.now - WINDOW - MOST_WAITING as f64 * f64::from(frame) * 1e-3
     }
 
-    /// Average the last second of `series`, using only frames that match the latest one in
-    /// everything but the camera. Returns `None` if nothing was measured recently.
+    /// Average the last second of `series` for the latest measured scene, ignoring camera
+    /// movement. Returns `None` if the series is empty or out of date.
     pub fn recent(&self, series: &Series) -> Option<Recent> {
         let last = &series.0.back()?.scene;
         series.average(self.oldest(), |scene| {
@@ -268,22 +267,22 @@ impl Timings {
         })
     }
 
-    /// Returns whether the latest frame had too many drawing steps to time its parts.
+    /// Returns true if the latest GPU sample is still current and exceeded the step limit.
     pub fn incomplete(&self) -> bool {
         let last = self.gpu.0.back();
         last.is_some_and(|last| last.at >= self.oldest() && last.parts == Parts::Incomplete)
     }
 
-    /// Average the last second of the main series over frames of exactly the current scene.
-    /// Returns `None` while the camera moves or copies arrive.
+    /// Average the last second of GPU or frame times for the current scene, including
+    /// the exact camera view. Returns `None` if no recent measurements match.
     pub fn current(&self) -> Option<Recent> {
         let own = &self.scene;
         let same = |scene: &Scene| std::ptr::eq(scene, &**own) || *scene == **own;
         self.main().1.average(self.oldest(), same)
     }
 
-    /// Save the recent averages of the current scene for comparison. Keeps the previous
-    /// comparison if that scene has no samples yet.
+    /// Save the current scene's averages for comparison. If no recent frames match,
+    /// keep the previous comparison.
     pub fn remember(&mut self) {
         if let Some(recent) = self.current() {
             self.remembered = Some(Remembered {
@@ -294,7 +293,7 @@ impl Timings {
         }
     }
 
-    /// Compare the current scene with the saved one. Returns `None` if either has no samples.
+    /// Return the change since the saved measurement, or `None` if either average is missing.
     pub fn difference(&self) -> Option<Difference> {
         let old = self.remembered.as_ref()?;
         let new = self.current()?;
@@ -308,7 +307,7 @@ impl Timings {
     }
 }
 
-/// Record the time since the last frame, which belongs to the scene of that frame.
+/// Record the interval between frames against the scene shown in the earlier frame.
 fn frames(mut timings: ResMut<Timings>, time: Res<Time<Real>>) {
     if !timings.shown {
         return;
@@ -323,7 +322,7 @@ fn frames(mut timings: ResMut<Timings>, time: Res<Time<Real>>) {
     timings.frame.push(sample);
 }
 
-/// Note what this frame draws, before the controls change the view for the next one.
+/// Record the scene before the controls change the next frame's view.
 fn observe(mut timings: ResMut<Timings>, studio: Res<Studio>, progress: Res<Progress>) {
     if timings.shown {
         timings.next = Scene {
@@ -345,7 +344,7 @@ struct Probe {
     timer: Option<GpuTimer>,
     steps: StepTimes,
     split: bool,
-    /// The scene of the frame being drawn and when its drawing started, in seconds.
+    /// Scene being drawn. `now` gives its start time in seconds since startup.
     scene: Arc<Scene>,
     now: f64,
     waiting: VecDeque<Measured>,
@@ -410,7 +409,7 @@ fn exchange(
         return;
     }
 
-    // The renderer has just finished the last frame, so its CPU time is complete.
+    // The CPU measurements belong to the previous frame.
     let (now, last) = (timings.now, timings.scene.clone());
     if let Some(probe) = &probe {
         let cpu: f64 = probe.steps.take_cpu().iter().map(|(_, ms)| ms).sum();
@@ -422,7 +421,7 @@ fn exchange(
         });
     }
 
-    // Extra timing passes would count against the GPU time limit.
+    // Keep the cost of separate measurements out of the GPU time budget.
     let split = timings.split && settings.budget.target().is_none();
     let scene = Scene {
         size,
@@ -435,7 +434,6 @@ fn exchange(
         timings.scene = Arc::new(scene);
     }
 
-    // Changing Split needs other timers.
     let device = device.wgpu_device();
     let Some(mut probe) = probe.filter(|probe| probe.split == split) else {
         let steps = if split {
@@ -460,7 +458,7 @@ fn exchange(
     probe.scene = timings.scene.clone();
     probe.now = now;
 
-    // Read GPU results in frame order. Each belongs to the frame it was measured in.
+    // Keep delayed results in the order the frames were drawn.
     let period = queue.get_timestamp_period();
     while let Some(frame) = probe.waiting.front_mut() {
         if !frame.arrived(period) {
@@ -517,7 +515,7 @@ fn finish(
 mod tests {
     use super::*;
 
-    /// Draw a frame of `scene` that took the GPU `ms` milliseconds at `at` seconds.
+    /// Add a simulated GPU time of `ms` milliseconds. Pass `at` in seconds since startup.
     fn draw(timings: &mut Timings, at: f64, scene: &Scene, ms: f32, parts: Parts) {
         timings.now = at;
         timings.scene = Arc::new(scene.clone());
@@ -545,7 +543,7 @@ mod tests {
         assert_eq!(timings.gpu.points(10.).count(), 3);
         assert_eq!(timings.gpu.points(10.).next(), Some((1., 50.)));
 
-        // Old values disappear, but results of slow frames may take longer to arrive.
+        // At 400 ms per frame, the same delay still falls within the wait for GPU results.
         timings.now = 11.2;
         assert_eq!(timings.recent(&timings.gpu), None);
         timings.frame.push(Sample {
@@ -567,7 +565,7 @@ mod tests {
         assert_eq!(timings.recent(&timings.gpu).unwrap().mean, 15.);
         assert_eq!(timings.current().unwrap().mean, 10.);
 
-        // Times of the old settings don't count as times of the new ones.
+        // The old average remains available until the first frame at the new quality setting.
         scene.view.quality = ViewQuality::LOW;
         timings.scene = Arc::new(scene.clone());
         assert_eq!(timings.recent(&timings.gpu).unwrap().mean, 15.);
@@ -602,7 +600,7 @@ mod tests {
         };
         assert_eq!(timings.difference(), Some(expected));
 
-        // More of the 10,000 copies arrive, or something else changes along with the settings.
+        // Each of these changes can affect timing independently of quality.
         expected.moved = true;
         let changes: [fn(&mut Scene); 5] = [
             |scene| scene.shown = 4500,
@@ -619,7 +617,7 @@ mod tests {
             assert_eq!(timings.difference(), Some(expected), "change {i}");
         }
 
-        // Nothing is compared until the current scene has been measured.
+        // The original scene no longer has a sample in the last second.
         timings.scene = Arc::new(scene);
         assert!(timings.difference().is_none());
     }
@@ -638,14 +636,14 @@ mod tests {
             .init_resource::<Timings>()
             .add_systems(Update, observe);
 
-        // Nothing is noted while the panel is closed.
+        // A closed panel skips scene updates.
         app.update();
         assert!(app.world().resource::<Timings>().next == Scene::default());
         app.world_mut().resource_mut::<Timings>().shown = true;
         app.update();
         let next = &app.world().resource::<Timings>().next;
         assert_eq!((next.opened, next.bake, next.shown), (2, 7, 4000));
-        // Turning the turntable on moves the camera but changes nothing else.
+        // Only the resulting camera position matters for timing.
         assert!(!next.view.spin && next.view.crowd.copies == 10_000);
     }
 
@@ -661,10 +659,10 @@ mod tests {
         assert_eq!(split(&timings), None);
         draw(&mut timings, 0.1, &scene, 10., Parts::Times([1., 2., 3.]));
         draw(&mut timings, 0.2, &scene, 12., Parts::Times([3., 2., 1.]));
-        // The slow first frame has no parts, so it doesn't count as Rest.
+        // Exclude the 100 ms frame from Rest because it has no breakdown.
         assert_eq!(split(&timings), Some([2., 2., 2., 5.]));
 
-        // Old parts don't stay when the latest frame has none.
+        // Hide the breakdown as soon as a frame lacks one.
         draw(&mut timings, 0.3, &scene, 10., Parts::Missing);
         assert_eq!(split(&timings), None);
         assert!(!timings.incomplete());

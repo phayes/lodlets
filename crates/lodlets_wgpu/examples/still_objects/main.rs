@@ -98,7 +98,7 @@ const FAR_BYTES: u64 = 24 << 30;
 const PATIENCE: Duration = Duration::from_secs(400);
 /// Frames before timing starts.
 const WARMUP: usize = 12;
-/// Maximum number of steps timed per frame. The example stops with an error if there are more.
+/// A frame needs one timestamp to start and one per step. Exceeding this limit stops the example.
 const MOST_MARKS: u32 = 1024;
 /// Maximum number of GPU passes timed per frame.
 const MOST_PASSES: u32 = 256;

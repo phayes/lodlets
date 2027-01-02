@@ -48,8 +48,7 @@ pub struct Timer {
 #[derive(Clone)]
 struct Steps {
     times: StepTimes,
-    /// The last frame's number and its GPU step reports, one per camera, for [`Timer::steps`]
-    /// to collect.
+    /// Latest frame number and one pending GPU timing report per camera.
     reports: Arc<Mutex<(u32, Vec<StepReport>)>>,
 }
 fn buffer(d: &w::Device, size: u64, usage: U) -> w::Buffer {
@@ -188,8 +187,9 @@ impl Timer {
         let own = self.steps.as_ref();
         own.map_or_else(Vec::new, |own| own.times.take_cpu())
     }
-    /// How long each step of drawing the models took in the last frame, in milliseconds, for all
-    /// cameras together. Call this after every frame. Empty if the device can't tell.
+    /// Call after each frame with the rendering device and its timestamp period in nanoseconds
+    /// per tick. Waits for the GPU and totals milliseconds per step across all cameras.
+    /// Returns an empty list without reports and an error if a report is incomplete or unreadable.
     pub fn steps(&self, d: &w::Device, period: f32) -> Result<Vec<(&'static str, f64)>> {
         let Some(own) = &self.steps else {
             return Ok(vec![]);
@@ -202,7 +202,6 @@ impl Timer {
         );
         d.poll(w::PollType::wait_indefinitely())?;
 
-        // Add up the cameras' times for each step.
         let mut all: Vec<(&'static str, f64)> = vec![];
         for report in &mut reports {
             let own = Context::context(report.take(period)?, "the steps never arrived")?;

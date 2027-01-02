@@ -1357,7 +1357,7 @@ impl Renderer {
             bindings,
         };
         if let Some(meshlets) = meshlets {
-            // Mark each switch between meshlet selection, camera drawing and shadow drawing.
+            // End the timed step when the work switches between selection, camera and shadows.
             let choosing = ("choose meshlets", 0, None);
             let step = Cell::new(choosing);
             let turn = |e: &mut w::CommandEncoder, next: (&'static str, usize, _)| {

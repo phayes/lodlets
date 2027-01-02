@@ -125,7 +125,7 @@ impl Canvas for Screen<'_> {
         let Some((times, device)) = self.times else {
             return;
         };
-        // Wait for the texture that the step drew to last.
+        // Wait for the last write to the shadow or camera texture before timing the step's end.
         let shadow_map = view.checked_sub(1).and_then(|light| {
             let views = &self.lights[light].0.depth_attachment.depth_stencil_views;
             views.depth_only_view().map(|view| &**view)
